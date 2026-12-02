@@ -43,6 +43,13 @@ Forever uses the retail-style auction house on the 12.1.5 API, with rulesets ins
 - About 1 in 8 AH items (mostly old-world greens and blues) is missing from `static-forever-us` (search and direct lookup both 404). `static-classic1x-us` (Classic Era) has them and matches Forever where both have an item; `static-classic-us` and retail give different vendor prices. The collector falls back to Classic Era. **Verified 1 Dec 2026.**
 - Existing open-source TypeScript client with Forever support: blizzard\_api (Deno, Node, Bun). ([Blizzard forums](https://us.forums.blizzard.com/en/blizzard/t/wow-forever-api-what-works-so-far-plus-a-ts-client/60334)) Not used: the collector needs only five endpoints and a streaming body, so it has its own ~150-line client. **[impl]**
 
+**Profession data (verified 2 Dec 2026)** **[impl]**
+
+- Blizzard API (`static-forever-us`): `/data/wow/profession/index` → 12 professions (+ a "Test Profession [DNT]" to ignore); each has one skill tier (`/data/wow/profession/{id}/skill-tier/{tier}`, listed as 1–75) with categories of recipes; 2,495 recipes total. `/data/wow/recipe/{id}` gives `crafted_item`, `reagents [{reagent:{id}, quantity}]`, `crafted_quantity`; no cooldown, source or skill-up data. Forever changed recipes from classic (e.g. Runed Copper Rod needs Mote of Magic, item 247786), so never assume classic data.
+- Recipe items (item class "Recipe") have `preview_item.spells[].spell.id` (the taught spell, e.g. 17187), `preview_item.requirements.skill.level` (e.g. Alchemy 275) and optional `requirements.reputation`. A recipe with a recipe item is item-taught; without one, trainer-taught.
+- Client game tables (DB2) for Forever are on wago.tools as product `wowf` (build 1.60.1.71139, 25 Nov 2026), CSV at `https://wago.tools/db2/<Table>/csv?build=<build>`. `SkillLineAbility.ID` equals the API recipe id; it gives `Spell` (in-game spell id), `SkillLine`, `TrivialSkillLineRankLow/High` (green/gray thresholds), `AcquireMethod` (0 normal 2503, 1 auto-learned 33, 3 other 15). `SpellCategories.Category` + `SpellCooldowns.CategoryRecoveryTime` give shared cooldowns: category 310 "Transmute - Alchemy" = Arcanite (47 h), Legionite (spell 1317279), the elemental transmutes and Refined Scale of Onyxia; Mooncloth has its own 95 h; Iron to Gold and Mithril to Truesilver their own 1 h. Plan: snapshot these tables into the repo with a script pinned to a build (no runtime dependency on wago.tools).
+- Not available anywhere in client/API data: vendor inventories, drop sources, trainer costs. Plan: the addon records trainer and merchant windows it sees; unseen sources stay "item-taught, source unknown".
+
 **In-game client**
 
 - Interface version 16001; Mainline auction UI on the 12.1.5 API set. ([wowforeveraddons](https://wowforeveraddons.com/addons/auctionator))
@@ -392,7 +399,8 @@ The largest risk is that Blizzard's Forever API is undocumented and may change s
 - [ ] Will Hardcore get a ruleset and auctions? Its houses are polled (empty) and will fill in on their own if it does.
 - [x] Does any client API report the character's ruleset? Yes: `C_GameRules` game rules (see Addon). PvP and Roleplay confirmed in game; RP-PvP and Normal still inferred.
 - [ ] Forever install folder name on Windows. It is `_forever_` on macOS; setup accepts any `_*forever*_`.
-- [ ] Source for Forever recipe and reagent data.
+- [x] Source for Forever recipe and reagent data: the API (recipes, reagents) plus DB2 tables via wago.tools (spell ids, skill-up ranges, cooldowns). See Profession data.
+- [ ] Recipe sources (vendor / drop / quest): not in any data; learn from trainer and merchant windows in game.
 - [ ] Seed farming rates (units/hour per zone).
 
 **Testing**
