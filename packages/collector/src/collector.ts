@@ -26,12 +26,16 @@ import { streamAuctions } from './ingest/stream';
 import type { Logger } from './log';
 import { buildDataFile, selectPublishHouses, writeOutputs } from './publish/build';
 import { ensureStaticItems } from './static/items';
+import { refreshRecipes } from './static/recipes';
 
 /** Share of auctions in a snapshot allowed to fail validation before the snapshot is rejected. */
 const MAX_INVALID_SHARE = 0.01;
 const HOUSE_REFRESH_SECONDS = DAY;
 const STATIC_LOOKUPS_PER_RUN = 5000;
 const FEED_CONCURRENCY = 3;
+/** Recipes change only with game patches; refetch weekly, and retry a failed refresh daily. */
+const RECIPE_REFRESH_SECONDS = 7 * DAY;
+const RECIPE_RETRY_SECONDS = DAY;
 
 export type CollectorConfig = Pick<
   Config,
@@ -251,6 +255,7 @@ export class Collector {
       } catch (e) {
         this.log.warn('static item lookup failed; will retry next run', { err: e as Error });
       }
+      await this.maybeRefreshRecipes(now);
       published = this.publish(now);
     }
     await this.maybeBackup(now);
@@ -277,9 +282,27 @@ export class Collector {
       items: Object.values(data.houses).reduce((s, h) => s + Object.keys(h.items).length, 0),
       kb: Math.round(lua.bytes / 1024),
       historyDays: data.historyDays,
+      recipes: Object.keys(data.recipes).length,
     });
     if (lua.bytes > 3 * 1024 * 1024) this.log.warn('data file is over the 3 MB target; narrow PUBLISH_HOUSES', { bytes: lua.bytes });
     return true;
+  }
+
+  /**
+   * Weekly recipe refresh (about 2,500 requests). A failure, including an unexpected shape,
+   * keeps the stored recipes and retries in a day; it never halts price publishing.
+   */
+  async maybeRefreshRecipes(now: number): Promise<void> {
+    const last = Number(getMeta(this.db, 'recipes_fetched_at') ?? 0);
+    const tried = Number(getMeta(this.db, 'recipes_attempted_at') ?? 0);
+    if (now - last < RECIPE_REFRESH_SECONDS || now - tried < RECIPE_RETRY_SECONDS) return;
+    setMeta(this.db, 'recipes_attempted_at', String(now));
+    try {
+      await refreshRecipes(this.db, this.deps.client, now, this.log);
+      setMeta(this.db, 'recipes_fetched_at', String(now));
+    } catch (e) {
+      this.log.error('recipe refresh failed; keeping the stored recipes, retrying in a day', { err: e as Error });
+    }
   }
 
   /** Nightly SQLite backup to BACKUP_DIR, keeping the newest BACKUP_KEEP files. */

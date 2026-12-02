@@ -1,6 +1,6 @@
 # WoW Forever AH Planner — Design Spec
 
-Nov 29, 2026 · Jacob · updated Nov 30, 2026 with decisions made while building phase 1 (marked **[impl]**)
+Nov 29, 2026 · Jacob · updated Nov 30, 2026 with decisions made while building phase 1, and Dec 2, 2026 for phase 2a (marked **[impl]**)
 
 ## Overview
 
@@ -47,7 +47,8 @@ Forever uses the retail-style auction house on the 12.1.5 API, with rulesets ins
 
 - Blizzard API (`static-forever-us`): `/data/wow/profession/index` → 12 professions (+ a "Test Profession [DNT]" to ignore); each has one skill tier (`/data/wow/profession/{id}/skill-tier/{tier}`, listed as 1–75) with categories of recipes; 2,495 recipes total. `/data/wow/recipe/{id}` gives `crafted_item`, `reagents [{reagent:{id}, quantity}]`, `crafted_quantity`; no cooldown, source or skill-up data. Forever changed recipes from classic (e.g. Runed Copper Rod needs Mote of Magic, item 247786), so never assume classic data.
 - Recipe items (item class "Recipe") have `preview_item.spells[].spell.id` (the taught spell, e.g. 17187), `preview_item.requirements.skill.level` (e.g. Alchemy 275) and optional `requirements.reputation`. A recipe with a recipe item is item-taught; without one, trainer-taught.
-- Client game tables (DB2) for Forever are on wago.tools as product `wowf` (build 1.60.1.71139, 25 Nov 2026), CSV at `https://wago.tools/db2/<Table>/csv?build=<build>`. `SkillLineAbility.ID` equals the API recipe id; it gives `Spell` (in-game spell id), `SkillLine`, `TrivialSkillLineRankLow/High` (green/gray thresholds), `AcquireMethod` (0 normal 2503, 1 auto-learned 33, 3 other 15). `SpellCategories.Category` + `SpellCooldowns.CategoryRecoveryTime` give shared cooldowns: category 310 "Transmute - Alchemy" = Arcanite (47 h), Legionite (spell 1317279), the elemental transmutes and Refined Scale of Onyxia; Mooncloth has its own 95 h; Iron to Gold and Mithril to Truesilver their own 1 h. Plan: snapshot these tables into the repo with a script pinned to a build (no runtime dependency on wago.tools).
+- Client game tables (DB2) for Forever are on wago.tools as product `wowf` (build 1.60.1.71139, 25 Nov 2026), CSV at `https://wago.tools/db2/<Table>/csv?build=<build>`. `SkillLineAbility.ID` equals the API recipe id; it gives `Spell` (in-game spell id), `SkillLine`, `TrivialSkillLineRankLow/High` (green/gray thresholds), `AcquireMethod` (0 normal 2503, 1 auto-learned 33, 3 other 15). `SpellCategories.Category` + `SpellCooldowns.CategoryRecoveryTime` give shared cooldowns: category 310 "Transmute - Alchemy" = Arcanite (47 h), Legionite (spell 1317279), the elemental transmutes and Refined Scale of Onyxia; Mooncloth has its own 95 h; Iron to Gold and Mithril to Truesilver their own 1 h. **[impl]** `pnpm --filter @fahp/collector snapshot:wago` (pinned build in `scripts/snapshot-wago.ts`) writes `src/static/wowf-recipes.json`: per recipe id, `[spell, skillLine, yellow, gray, cooldown s, cooldown category]` for the 12 professions (2,667 rows, 85 KB). 2,494 of 2,495 API recipes join; the miss is "Smelt Copper (Test)". `TrivialSkillLineRankLow` is where a recipe turns yellow and `High` where it turns gray (Elixir of Minor Strength 55 / 95, Arcanite 275 / 290); green is the midpoint, the classic rule (verify in game). `MinSkillLineRank` is 1 everywhere, so the orange (learn) level is not in the tables. Two spells are taught by identical recipes in two professions (Synthetic Gordok Ogre Suit: Tailoring and Leatherworking; Obsidian Reaver twice in Blacksmithing).
+- **[impl]** Recipe API shapes, all 2,495 surveyed: 183 have no `crafted_item` (180 enchants, 3 engineering), 9 explosives give `crafted_quantity: { minimum, maximum }` (the file carries the mean), every reagent quantity is an integer.
 - Not available anywhere in client/API data: vendor inventories, drop sources, trainer costs. Plan: the addon records trainer and merchant windows it sees; unseen sources stay "item-taught, source unknown".
 
 **In-game client**
@@ -149,6 +150,7 @@ Houses are grouped by faction and ordered by id; area n of each faction gets the
 - `item_day`: daily rollup of both, kept forever. Hourly rows kept 30 days.
 - `listing_state`: the previous snapshot's auctions per house and feed (id, item key, quantity, time left, first seen), gzip, used only for diffing; overwritten each run.
 - `static_item`: name, quality, vendor sell, purchase price, stackable.
+- `recipe` **[impl]**: API recipe id, profession, name, crafted item (0 if none), quantity, reagents (JSON). Refetched weekly in full (about 2,500 requests, under a minute) and replaced in one transaction; a failed or mis-shaped refresh keeps the stored set, logs, and retries a day later without halting price publishing.
 - Raw JSON is never kept, so disk stays small (estimate under 2 GB/year; confirm after week one).
 - Nightly `db.backup()` to `BACKUP_DIR`, keeping 7. Copying backups off the VM is still to do (see roadmap).
 
@@ -167,6 +169,8 @@ Cancellations and undercut-relists inflate sales, so treat them as an upper boun
 **Derived metrics per item per house**
 
 - Market value: take the cheapest 15% of supply, extend toward 30% while the next price is within 20% of the previous, then take the quantity-weighted median. **[impl]**
+- `mvMed`: median of the hourly market value over the last 72 hours. **[impl]** Added after the first real data showed sold-out markets: Coal on Roleplay Alliance had 254 sales a day but only a 2g listing left in the latest snapshot, so `mv` was 2g. The planner prices sales at the lower of the two.
+- Order-book depth: `p10` and `p25` of the latest snapshot (quantity-weighted), so the planner can size buys. **[impl]**
 - Trend: mean market value of the last 3 days vs the 14-day mean, percent (needs 4+ days).
 - Volatility: coefficient of variation of daily market value over 14 days (needs 3+ days).
 - Daily volume and sell-through, with confidence (above).
@@ -195,20 +199,22 @@ FAHP_Data = {
   generatedAt = 1764470400,      -- unix seconds
   region = "us",
   historyDays = 9,               -- "learning" badge below 3
-  itemFields = { "mv", "min", "qty", "soldPerDay", "sellThru", "trendPct", "vol", "conf" },
+  itemFields = { "mv", "min", "qty", "soldPerDay", "sellThru", "trendPct", "vol", "conf", "p10", "p25", "mvMed" },
+  recipeFields = { "item", "qty", "reagents", "skillLine", "yellow", "gray", "cooldown", "cdCategory" },
   houses = {
     ["normal-alliance"] = {
       id = 111, ruleset = "normal", faction = "alliance", cut = 0.05,
       snapshotAt = 1764468000,
       items = {
-        -- [itemKey] = { mv, min, qty, sold/day, sellThru, trend%, vol, conf }
-        ["2589"] = { 28, 25, 532, 410, 0.62, -4, 0.11, 0.9 },
+        -- [itemKey] = { mv, min, qty, sold/day, sellThru, trend%, vol, conf, p10, p25, mvMed }
+        ["2589"] = { 28, 25, 532, 410, 0.62, -4, 0.11, 0.9, 26, 27, 28 },
       },
       hourly = { ["2589"] = { 19, 20, 18, 21 } },  -- best UTC hours to sell, best first
     },
   },
   static = { ["2589"] = { vendorSell = 13, vendorBuy = 0, stackable = true } },
-  recipes = { -- spellId = { outputItem, outputQty, { [reagentItem] = qty } }
+  recipes = { -- spellId = { item, qty, { [reagentItem] = qty }, skillLine, yellow, gray, cooldown, cdCategory }
+    ["17187"] = { 12360, 1, { ["12359"] = 1, ["12363"] = 1 }, 171, 275, 290, 169200, 310 },
   },
 }
 ```
@@ -216,7 +222,8 @@ FAHP_Data = {
 - **[impl] Physical layout:** the file first assigns the header with empty `houses`/`static`/`recipes`, then fills each large map in chunks of 2000 entries, each chunk inside its own function (`do local t = … local function fill() t["2589"]={…} … end fill() end`). That keeps every function far below Lua 5.1's constant limit (and LuaJIT's 2^16, used in tests). A test proves an unchunked 60k-item file fails and the chunked one loads.
 - Arrays instead of named fields per item cut size roughly in half; `itemFields` is the header row, and the addon reads positions by name from it.
 - All prices in copper per unit, matching Blizzard. `cut` is per house (community-reported 5% faction / 15% Blackwater, to confirm).
-- `recipes` comes from a static table maintained in the repo (verified against the client, e.g. via wago.tools); the API does not expose Forever recipes reliably. Empty in phase 1.
+- `recipes` **[impl]** (minor 1): every profession recipe from the API, keyed by the spell id the client uses, joined with the DB2 snapshot (see Profession data). Published whether or not its items trade, since crafting plans need soulbound outputs and vendor reagents too. About 2,490 recipes, 170 KB.
+- **Minor 1 [impl]:** item fields `p10`, `p25`, `mvMed` appended; recipe fields after `reagents` appended; `recipeFields` header. All additive: an addon from minor 0 reads fields by name and ignores the rest.
 - The schema lives in `packages/shared/src/schema.ts`; the collector validates its own output before writing.
 
 ## Sync (Windows and macOS)
@@ -236,6 +243,8 @@ The server serves the file over HTTPS (Caddy with automatic Let's Encrypt, or a 
 The addon (`ForeverAHPlanner`, interface 16001) detects everything it can about your account, builds the four plans, and walks you through one step at a time, re-checking live prices before each buy or post.
 
 **Phase 1 [impl]:** loads and checks the data file (version, age, learning), resolves the character's faction house + Blackwater, `/fahp status`, `/fahp ruleset <name|auto>`, `/fahp reset`.
+
+**Phase 2a [impl]:** the planner engine (`Planner/Market.lua`, `Candidates.lua`, `Plans.lua`, pure Lua) and a plan window (`UI/PlanWindow.lua`). `/fahp plans` toggles the window: one tab per plan, a summary (profit, risk, capital, play time, time to sell, strengths, main risk) and the ordered steps; "Replan" rebuilds from current gold. `/fahp plans chat` prints the plans to chat, and is also the fallback if the window fails to build on this client. `/fahp set target|window|capital|session|travel <n>` sets the plans' inputs (gold, days, gold, minutes, minutes); new settings are merged into older saved variables. Planning uses only the current character's gold; bags, alts and crafting arrive in 2c. A smoke test runs Core and the UI offline against stubbed WoW globals.
 
 **Ruleset detection [impl]:** `GetRealmName()` is empty on Forever (realm id 0). The ruleset comes from game rules: `C_GameRules.IsGameRuleActive(Enum.GameRule.X)` for `HardcoreRuleset` (10), `RPRuleset` (214), `PvPRuleset` (213). Hardcore → hardcore; RP + PvP → rp-pvp; RP → rp; PvP → pvp; none → normal. Verified 2 Dec 2026 in game for PvP (PvP true, RP and Hardcore false) and Roleplay (`/fahp status` resolved rp-alliance by detection); RP-PvP, Normal and Hardcore are inferred. `C_GameRules.GetCurrentGameModeRecordID()` also differs (PvP 14, Roleplay 16; six modes listed: 8, 14, 15, 16, 18, 4) but is unlabeled, so it is not used. `/fahp ruleset <name>` overrides detection per character; `auto` clears it. Each character's detected ruleset and faction are saved at login for multi-character plans.
 
@@ -258,7 +267,7 @@ The addon (`ForeverAHPlanner`, interface 16001) detects everything it can about 
 - Plan picker: the four plans as cards with expected profit, capital, time, risk and a one-line strength.
 - Plan view: a "Do next" step on top, then Ready now (in recommended order) and Waiting on (each wait's condition and estimate), with a running gold total.
 - Step panel docked to the AH frame: item, target price, quantity, and one button (Buy / Post / Cancel / Craft) that you click.
-- Slash commands: `/fahp`, `/fahp plans`, `/fahp status` (data age, house), `/fahp ruleset`, `/fahp reset`.
+- Slash commands: `/fahp`, `/fahp plans [chat]`, `/fahp set`, `/fahp status` (data age, house), `/fahp ruleset`, `/fahp reset`.
 
 **Step types**
 
@@ -317,6 +326,23 @@ E[\text{profit}] = q \cdot \big( p_{\text{sell}} \cdot (1 - c) \cdot P(\text{sol
 ```
 
 Here q = quantity you can sell before the market saturates (capped by daily volume × days), c = AH cut, d = deposit, and P(sold) comes from sell-through. Selling price assumes you undercut the current lowest by one step and never posts below market value × 0.9.
+
+**As implemented in phase 2a [impl]** (`Planner/Market.lua`, `Candidates.lua`; constants at the top of each file):
+
+- Every candidate is "buy on house A, sell to B": a **flip** (A = B), **arbitrage** (faction house ↔ Blackwater, both ways) or **vendor** (B is a vendor). Crafts and farms join in 2c/2d.
+- **Market value** for selling is `value = min(mv, mvMed)`. Sale price = lowest listing − 1c, clamped to [0.9 × value, value]. For a flip the "lowest" is the next listing after our buy.
+- **Buy side:** the cheap end of the order book is a piecewise-linear curve through (0, min), (10% of qty, p10), (25% of qty, p25); nothing beyond p25 is assumed buyable. Buy cost is the area under it. Old files without p10/p25 get one unit at min.
+- **Quantity** q = min(units at or below the max buy price, sell cap). Sell cap = ⌊0.25 × soldPerDay × days⌋, or 1 when at least one sale is expected in the window.
+- **P(sold)** relists each 24 h post up to 3 times within the window: P = 1 − (1 − sellThru)^n. Each failed post loses the deposit. Units still unsold at the end keep their vendor value (not zero, as the core formula assumes).
+- **Deposit** = 15% of vendor sell price per 12 h, so 30% per 24 h post (the retail rule; unverified on Forever).
+- **Risk** per unit = 0.5 × vol × √(days held) × price + 0.2 × (1 − conf) × price × P. Days held = q / (0.5 × soldPerDay), between 6 h and the window. Low confidence counts as risk rather than being cut off (cut-off only below conf 0.05), so plans appear while data is learning, with that flagged.
+- **Max buy price** = (net per unit − risk per unit) / 1.10 (a 10% margin; vendor 2%). An action must clear 5s of profit after risk.
+- **Arbitrage guards** (added after the first in-game look, 2 Dec 2026): never buy above the source house's own value; and when the source market is busier (more sold per day and more listed), reject a destination value over 3× the source's. Real data showed Gold Bar at 12s on Alliance (700 sold a day) against "2g 10s" on Blackwater (7 listed), and a 99c → 60s crate; a lasting gap that size against a liquid market means the destination's price or sales are not real. A cheap one-off listing on thin Blackwater resold on busy Alliance is still allowed.
+- **Time:** 1 min per buy, 0.5 min per expected post, 0.5 min per vendor sale, plus one Blackwater round trip per plan that needs one. The trip defaults to 8 min (Stormwind to Booty Bay and back, per the user) and is a setting (`/fahp set travel`), since it depends on where you are and which neutral AH (Booty Bay, Gadgetzan, Everlook) is closest. Later: estimate it from the character's zone.
+- **Selection:** greedy on each plan's score, at most 20 actions, one action per (item, source house) and per (item, sink house). An action that doesn't fit the remaining gold is shrunk to what does. Quickest gold's target is profit to make, not a balance to reach (decided with the user; the window and `/fahp set` say so). It tries windows of 1, 2, 3, 5 and 7 days and keeps the first that reaches the target (profit after risk, a stand-in for P(reach) ≥ 0.8), scoring profit per day until sold. Most gold scores profit per gold spent. Low risk keeps vendor sales and items with sell-through ≥ 0.5, vol ≤ 0.15 and conf ≥ 0.3, counts risk double, and caps capital at `/fahp set capital` (default a quarter of your gold). Gold per hour scores profit per active minute within the session.
+- **Steps** (2a, a fixed order rather than the full graph): at your faction AH buy everything, post what sells there, vendor; go to Blackwater, post what you brought, buy, post, vendor; come back and post what you bought there. Each step stores its assumption for 2b's live check: max buy price, post price with a floor below which the sale loses money, vendor price.
+- **Strengths and main risk** are picked from computed facts (time to sell, play time, gold per hour, vendor share, buy-in, return, spread). The main risk is the first that applies: learning data, stale data, volatility, low confidence, Blackwater trip, slow sellers, else "cheap listings may be gone".
+- Known gap: inferred sales count cancellations, so thin markets (Blackwater especially) can show sale rates their prices don't support. Live checks (2b) and the learning period soften this; tuning against your own sales is roadmap item 3.
 
 **Candidate generators**
 
@@ -392,7 +418,9 @@ The largest risk is that Blizzard's Forever API is undocumented and may change s
 
 **Open questions**
 
-- [ ] Exact AH cut and deposit rules for faction houses vs Blackwater in Forever (using 5% / 15%).
+- [ ] Exact AH cut and deposit rules for faction houses vs Blackwater in Forever (using 5% / 15% cut, and a deposit of 15% of vendor price per 12 h). Decided: 2b reads the real deposit in game.
+- [x] Travel time to the Blackwater AH: about 8 min round trip from Stormwind to Booty Bay (user); a setting, since it varies by location. Estimating it from the character's zone is a later refinement.
+- [x] Do all neutral AHs share one house? Yes: Booty Bay, Gadgetzan and Everlook all use the ruleset's one Blackwater house (confirmed by the user, 2 Dec 2026).
 - [x] Confirm the house id → ruleset/faction mapping against in-game prices. Confirmed for Roleplay Alliance (119: Iron Bar 3s 65c in game = API, 1 Dec 2026); the rest match by listing volume. Recheck before publishing another ruleset.
 - [x] Does the auction data depend on the ruleset id in the URL? No: identical auctions via ruleset 1 and 2.
 - [x] Which item fields change value on Forever? Bonus lists (random suffixes) do; modifier type 28 and `context` don't.
@@ -412,8 +440,8 @@ The largest risk is that Blizzard's Forever API is undocumented and may change s
 
 **Roadmap**
 
-1. Collector + data file + sync (data starts accumulating). **Built; needs a first deploy and API verification.**
-2. Addon detection + planner + step UI.
+1. Collector + data file + sync (data starts accumulating). **Built and deployed 2 Dec 2026.**
+2. Addon detection + planner + step UI: 2a planner core + plan list (**built**), 2b AH step panel + live checks, 2c detection + crafting, 2d investments + scheduling.
 3. Tuning with real sales: discount factors, farming rates.
 4. Later: web dashboard and price alerts (push or Discord webhook); off-VM backups.
 

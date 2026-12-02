@@ -107,6 +107,18 @@ const MIGRATIONS: string[] = [
     value TEXT NOT NULL
   );
   `,
+  // 2: profession recipes from the static API, replaced as a whole on each refresh
+  `
+  CREATE TABLE recipe (
+    id INTEGER PRIMARY KEY, -- API recipe id = DB2 SkillLineAbility.ID
+    profession_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    item_id INTEGER NOT NULL, -- 0 when the recipe makes no item
+    qty REAL NOT NULL, -- units per cast; mean of a min/max range
+    reagents TEXT NOT NULL, -- JSON { "itemId": qty }
+    fetched_at INTEGER NOT NULL
+  );
+  `,
 ];
 
 export function openDb(path: string): DB {

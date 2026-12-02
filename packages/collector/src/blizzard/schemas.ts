@@ -76,3 +76,37 @@ export const itemSearchSchema = z.looseObject({
   pageCount: z.number().int().optional(),
   results: z.array(z.looseObject({ data: staticItemSchema })).default([]),
 });
+
+// Professions and recipes (static namespace). Verified 2 Dec 2026: 12 professions plus a
+// "Test Profession [DNT]", one skill tier each, 2,495 recipes.
+
+const ref = z.looseObject({ id: z.number().int().positive(), name: localized.optional() });
+
+export const professionIndexSchema = z.looseObject({ professions: z.array(ref).min(1) });
+
+export const professionSchema = z.looseObject({
+  id: z.number().int().positive(),
+  name: localized.optional(),
+  skill_tiers: z.array(ref).default([]),
+});
+
+export const skillTierSchema = z.looseObject({
+  id: z.number().int().positive(),
+  categories: z.array(z.looseObject({ recipes: z.array(ref).default([]) })).default([]),
+});
+
+/** `crafted_quantity` is { value } for most recipes and { minimum, maximum } for explosives. */
+const craftedQuantity = z.union([
+  z.looseObject({ value: z.number().positive() }),
+  z.looseObject({ minimum: z.number().positive(), maximum: z.number().positive() }),
+]);
+
+export const recipeApiSchema = z.looseObject({
+  id: z.number().int().positive(),
+  name: localized.optional(),
+  /** Absent for recipes that make no item (most enchants). */
+  crafted_item: ref.optional(),
+  crafted_quantity: craftedQuantity.optional(),
+  reagents: z.array(z.looseObject({ reagent: ref, quantity: z.number().int().positive() })).default([]),
+});
+export type RecipeApi = z.infer<typeof recipeApiSchema>;

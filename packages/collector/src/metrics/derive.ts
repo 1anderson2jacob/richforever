@@ -5,6 +5,8 @@ import type { DB } from '../db/db';
 
 export const WINDOW_DAYS = 14;
 export const HOURLY_WINDOW_DAYS = 30;
+/** Window for mvMed, the median of hourly market values. */
+export const MEDIAN_WINDOW_HOURS = 72;
 /** Coverage after which confidence stops growing with more observed hours. */
 const FULL_COVERAGE_HOURS = 7 * 24;
 /** Sale events an item needs before its best selling hours are published. */
@@ -63,12 +65,13 @@ export function deriveHouse(db: DB, houseId: number, opts: DeriveOptions): House
   const snapshotAt = Math.max(...latestByFeed.map((r) => r.lm));
   const latestHour = Math.min(...latestByFeed.map((r) => hourStart(r.lm)));
 
-  const latest = new Map<string, { min_buyout: number | null; mv: number | null; qty: number }>();
+  interface LatestRow {
+    item_key: string; min_buyout: number | null; p10: number | null; p25: number | null; mv: number | null; qty: number;
+  }
+  const latest = new Map<string, LatestRow>();
   const latestRows = db.prepare(`
-    SELECT item_key, min_buyout, mv, qty, MAX(hour) AS hour FROM item_hour
-    WHERE house_id = ? AND hour >= ? GROUP BY item_key`).all(houseId, latestHour) as {
-    item_key: string; min_buyout: number | null; mv: number | null; qty: number;
-  }[];
+    SELECT item_key, min_buyout, p10, p25, mv, qty, MAX(hour) AS hour FROM item_hour
+    WHERE house_id = ? AND hour >= ? GROUP BY item_key`).all(houseId, latestHour) as LatestRow[];
   for (const r of latestRows) latest.set(r.item_key, r);
 
   const today = dayStart(opts.now);
@@ -83,6 +86,7 @@ export function deriveHouse(db: DB, houseId: number, opts: DeriveOptions): House
     l.push(r);
   }
 
+  const mvMed = medianHourlyMv(db, houseId, latestHour - (MEDIAN_WINDOW_HOURS - 1) * HOUR);
   const covHours = coverageHours(db, houseId, windowStart);
   const covDays = covHours / 24;
   const coverageFrac = Math.min(1, covHours / FULL_COVERAGE_HOURS);
@@ -124,10 +128,39 @@ export function deriveHouse(db: DB, houseId: number, opts: DeriveOptions): House
       trendPct: round(trendPct, 1),
       vol: round(vol, 3),
       conf: round(clamp(conf, 0, 1), 2),
+      // Depth of the cheap end of the order book, so the planner can size buys. 0 when the
+      // item is not listed now (like min).
+      p10: now?.p10 ?? 0,
+      p25: now?.p25 ?? 0,
+      mvMed: mvMed.get(key) ?? mv,
     });
   }
 
   return { snapshotAt, items, hourly: bestHours(db, houseId, opts.now, items) };
+}
+
+/**
+ * Median of each item's hourly market value since `from`. Robust to a snapshot where the cheap
+ * supply sold out and only an overpriced listing is left, which drags the latest mv far above
+ * what the item sells for.
+ */
+function medianHourlyMv(db: DB, houseId: number, from: number): Map<string, number> {
+  const series = new Map<string, number[]>();
+  const rows = db.prepare('SELECT item_key, mv FROM item_hour WHERE house_id = ? AND hour >= ? AND mv IS NOT NULL').iterate(houseId, from) as Iterable<{
+    item_key: string; mv: number;
+  }>;
+  for (const r of rows) {
+    let l = series.get(r.item_key);
+    if (!l) series.set(r.item_key, (l = []));
+    l.push(r.mv);
+  }
+  const out = new Map<string, number>();
+  for (const [key, l] of series) {
+    l.sort((a, b) => a - b);
+    const m = l.length >> 1;
+    out.set(key, l.length % 2 ? l[m]! : Math.round((l[m - 1]! + l[m]!) / 2));
+  }
+  return out;
 }
 
 /** Best UTC hours to sell: sales per covered hour, for items with enough observed sales. */

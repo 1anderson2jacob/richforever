@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { FORMAT_VERSION, ITEM_FIELDS } from './format';
+import { FORMAT_VERSION, ITEM_FIELDS, RECIPE_FIELDS } from './format';
 import { FACTIONS, RULESETS, isHouseKey } from './houses';
 
 const copper = z.number().int().nonnegative();
@@ -17,6 +17,9 @@ export const itemRowSchema = z.tuple([
   z.number(), // trendPct
   z.number().nonnegative(), // vol
   z.number().min(0).max(1), // conf
+  copper, // p10
+  copper, // p25
+  copper, // mvMed
 ]);
 
 export const houseDataSchema = z.object({
@@ -38,12 +41,24 @@ export const staticItemSchema = z.object({
   stackable: z.boolean(),
 });
 
-/** spellId -> [outputItemId, outputQty, { [reagentItemId]: qty }] */
+const skill = z.number().int().nonnegative();
+
+/** spellId -> RECIPE_FIELDS: [item, qty, reagents, skillLine, yellow, gray, cooldown, cdCategory] */
 export const recipeSchema = z.tuple([
-  z.number().int().positive(),
-  z.number().positive(),
-  z.record(z.string().regex(/^\d+$/), z.number().int().positive()),
+  z.number().int().nonnegative(), // item (0 = makes no item)
+  z.number().nonnegative(), // qty
+  z.record(z.string().regex(/^\d+$/), z.number().int().positive()), // reagents
+  z.number().int().positive(), // skillLine
+  skill, // yellow
+  skill, // gray
+  z.number().int().nonnegative(), // cooldown seconds
+  z.number().int().nonnegative(), // cdCategory
 ]);
+
+const headerRow = (fields: readonly string[], name: string) =>
+  z.array(z.string()).refine((a) => a.length === fields.length && a.every((f, i) => f === fields[i]), {
+    message: `${name} must be ${fields.join(',')}`,
+  });
 
 export const dataFileSchema = z.object({
   version: z.literal(FORMAT_VERSION),
@@ -52,11 +67,8 @@ export const dataFileSchema = z.object({
   region: z.enum(['us', 'eu', 'kr', 'tw']),
   /** Whole days of history behind the numbers; the addon shows "learning" below LEARNING_DAYS. */
   historyDays: z.number().int().nonnegative(),
-  itemFields: z
-    .array(z.string())
-    .refine((a) => a.length === ITEM_FIELDS.length && a.every((f, i) => f === ITEM_FIELDS[i]), {
-      message: `itemFields must be ${ITEM_FIELDS.join(',')}`,
-    }),
+  itemFields: headerRow(ITEM_FIELDS, 'itemFields'),
+  recipeFields: headerRow(RECIPE_FIELDS, 'recipeFields'),
   // Plain boolean refine: a type-guard refine makes zod infer an exhaustive record of every key.
   houses: z.record(z.string().refine((k): boolean => isHouseKey(k), 'invalid house key'), houseDataSchema),
   static: z.record(z.string().regex(/^\d+$/), staticItemSchema),

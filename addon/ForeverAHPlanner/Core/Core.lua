@@ -1,5 +1,5 @@
--- Addon bootstrap: saved variables, data-file check on login, slash commands.
--- Planning and the step UI arrive in roadmap phase 2.
+-- Addon bootstrap: saved variables, data-file check on login, slash commands, and the bridge
+-- from game state (gold, houses, settings) to the pure planner.
 
 local ADDON_NAME, ns = ...
 local Compat, DataFile = ns.Compat, ns.DataFile
@@ -14,8 +14,11 @@ local function defaults()
         chars = {},
         settings = {
             changeProfessions = "no", -- "no" | "alts" | "any"
-            timeBudgetMinutes = 60,
-            maxCapitalCopper = 0, -- 0 = no cap
+            timeBudgetMinutes = 60, -- session length for the gold-per-hour plan
+            maxCapitalCopper = 0, -- low-risk plan's capital cap; 0 = a quarter of your gold
+            goldTargetCopper = 100 * 10000, -- quickest-gold target: profit to make, not a balance
+            windowDays = 3, -- most-gold-by-deadline window
+            travelMinutes = 8, -- round trip to a Blackwater AH from where you trade
         },
     }
 end
@@ -86,6 +89,103 @@ local function printStatus()
         DataFile.FormatAge(Compat.Now() - own.snapshotAt), neutral and "yes" or "not in file"))
 end
 
+--- Everything the planner needs from the game, then all four plans. Returns
+--- { plans, env, own, footer } or { error = text }.
+function ns.BuildPlans()
+    local own, neutral, check, err = currentHouses()
+    if not check.ok then
+        return { error = DataFile.ReasonText(check.reason) }
+    elseif err == "ruleset-unknown" then
+        return { error = "Pick your ruleset first: /fahp ruleset <name>" }
+    elseif err == "house-missing" or not own then
+        return { error = "Your auction house is not in the data file. /fahp status shows why." }
+    end
+    local data = FAHP_Data
+    local settings = ForeverAHPlannerDB.settings
+    local env = {
+        data = data,
+        own = own,
+        neutral = neutral,
+        gold = Compat.PlayerMoney(),
+        goldTarget = settings.goldTargetCopper,
+        windowDays = settings.windowDays,
+        maxCapital = settings.maxCapitalCopper,
+        sessionMinutes = settings.timeBudgetMinutes,
+        travelMinutes = settings.travelMinutes,
+        historyDays = data.historyDays or 0,
+        learningDays = DataFile.LEARNING_DAYS,
+        learning = check.learning,
+        stale = check.stale,
+    }
+    local footer = string.format("Data %s old, %d days of history, gold %s", DataFile.FormatAge(check.age),
+        env.historyDays, DataFile.FormatMoneyShort(env.gold))
+    return { plans = ns.Plans.BuildAll(env), env = env, own = own, footer = footer }
+end
+
+--- Plans as chat lines, for when the window can't open.
+local function printPlans()
+    local result = ns.BuildPlans()
+    if not result.plans then
+        Compat.Print(result.error)
+        return
+    end
+    local money = DataFile.FormatMoneyShort
+    for _, kind in ipairs(ns.Plans.ORDER) do
+        local p = result.plans[kind]
+        Compat.Print(string.format("%s: profit %s, capital %s, %d actions. %s", p.title, money(p.profit), money(p.capital),
+            #p.actions, p.mainRisk))
+    end
+    local lines = ns.PlanWindow.StepLines(result.plans.most, result.env.travelMinutes)
+    for i = 1, math.min(#lines, 8) do
+        Compat.Print("  " .. lines[i])
+    end
+end
+
+local function openPlans(arg)
+    if arg == "chat" then
+        printPlans()
+        return
+    end
+    local ok, err = ns.PlanWindow.Toggle()
+    if not ok then
+        Compat.Print("The plan window failed to open (" .. tostring(err) .. "). Plans in chat instead:")
+        printPlans()
+    end
+end
+
+--- /fahp set [target|window|capital|session] <number>: the plans' inputs.
+local SETTINGS = {
+    target = { key = "goldTargetCopper", scale = 10000, min = 1, max = 1000000, unit = "gold",
+        help = "profit the quickest-gold plan aims to make, on top of the gold you have" },
+    window = { key = "windowDays", scale = 1, min = 1, max = 14, unit = "days", help = "most-gold plan's deadline" },
+    capital = { key = "maxCapitalCopper", scale = 10000, min = 0, max = 1000000, unit = "gold",
+        help = "low-risk plan's spending cap (0 = a quarter of your gold)" },
+    session = { key = "timeBudgetMinutes", scale = 1, min = 5, max = 600, unit = "min", help = "gold-per-hour plan's session" },
+    travel = { key = "travelMinutes", scale = 1, min = 0, max = 120, unit = "min",
+        help = "round trip to your nearest Blackwater AH (Booty Bay, Gadgetzan, Everlook)" },
+}
+local SETTING_ORDER = { "target", "window", "capital", "session", "travel" }
+
+local function setOption(arg)
+    local settings = ForeverAHPlannerDB.settings
+    local name, value = string.match(arg or "", "^(%a*)%s*(%S*)$")
+    local def = SETTINGS[string.lower(name or "")]
+    local n = tonumber(value)
+    if not def or not n then
+        for _, k in ipairs(SETTING_ORDER) do
+            local d = SETTINGS[k]
+            Compat.Print(string.format("/fahp set %s <%s>: %s (now %s)", k, d.unit, d.help, settings[d.key] / d.scale))
+        end
+        return
+    end
+    if n < def.min or n > def.max then
+        Compat.Print(string.format("%s must be between %s and %s %s.", name, def.min, def.max, def.unit))
+        return
+    end
+    settings[def.key] = math.floor(n * def.scale + 0.5)
+    Compat.Print(string.format("%s set to %s %s.", name, n, def.unit))
+end
+
 local RULESETS = { "pvp", "normal", "hardcore", "rp", "rp-pvp" }
 
 --- /fahp ruleset <name> overrides detection for this character; /fahp ruleset auto clears it.
@@ -112,14 +212,16 @@ local function handleSlash(msg)
     if cmd == "" or cmd == "status" then
         printStatus()
     elseif cmd == "plans" then
-        Compat.Print("Plans arrive in the next phase. /fahp status shows what data is loaded.")
+        openPlans(string.lower(arg))
+    elseif cmd == "set" then
+        setOption(arg)
     elseif cmd == "ruleset" then
         setRuleset(string.lower(arg))
     elseif cmd == "reset" then
         ForeverAHPlannerDB = defaults()
         Compat.Print("Saved settings reset.")
     else
-        Compat.Print("Commands: /fahp status | /fahp plans | /fahp ruleset <name|auto> | /fahp reset")
+        Compat.Print("Commands: /fahp status | /fahp plans [chat] | /fahp set | /fahp ruleset <name|auto> | /fahp reset")
     end
 end
 
@@ -130,6 +232,13 @@ frame:SetScript("OnEvent", function(self, event, arg1)
     if event == "ADDON_LOADED" and arg1 == ADDON_NAME then
         if type(ForeverAHPlannerDB) ~= "table" or ForeverAHPlannerDB.version ~= DB_VERSION then
             ForeverAHPlannerDB = defaults()
+        end
+        -- Settings added since the saved copy was made.
+        local saved = ForeverAHPlannerDB.settings
+        for k, v in pairs(defaults().settings) do
+            if saved[k] == nil then
+                saved[k] = v
+            end
         end
         self:UnregisterEvent("ADDON_LOADED")
     elseif event == "PLAYER_LOGIN" then

@@ -77,8 +77,49 @@ export class FakeApi {
       return found ? json(found) : new Response('not found', { status: 404 });
     }
 
+    const r = this.recipeResponse(p);
+    if (r !== undefined) return r === null ? new Response('not found', { status: 404 }) : json(r);
+
     return new Response('not found', { status: 404 });
   };
+
+  /** Recipe responses by id, shaped like the real ones (verified 2 Dec 2026). */
+  recipes = new Map<number, unknown>([
+    // Transmute: Arcanite (spell 17187 in the client-table snapshot)
+    [9840, { id: 9840, name: 'Transmute: Arcanite', crafted_item: { id: 12360, name: 'Arcanite Bar' }, crafted_quantity: { value: 1 },
+      reagents: [{ reagent: { id: 12359, name: 'Thorium Bar' }, quantity: 1 }, { reagent: { id: 12363, name: 'Arcane Crystal' }, quantity: 1 }] }],
+    // Coarse Dynamite: a min/max quantity
+    [2427, { id: 2427, name: 'Coarse Dynamite', crafted_item: { id: 4365 }, crafted_quantity: { minimum: 1, maximum: 4 },
+      reagents: [{ reagent: { id: 4364 }, quantity: 3 }, { reagent: { id: 2589 }, quantity: 1 }] }],
+    // Enchant Bracer - Minor Deflect: no crafted item
+    [4293, { id: 4293, name: 'Enchant Bracer - Minor Deflect', crafted_quantity: { value: 1 }, reagents: [{ reagent: { id: 10938 }, quantity: 1 }] }],
+    // Smelt Copper (Test): not in the client tables, so never published
+    [53851, { id: 53851, name: 'Smelt Copper (Test)', crafted_item: { id: 2840 }, crafted_quantity: { value: 1 }, reagents: [{ reagent: { id: 2770 }, quantity: 1 }] }],
+  ]);
+
+  private recipeResponse(p: string): unknown | null | undefined {
+    const professions: Record<number, { name: string; tier: number; recipes: number[] }> = {
+      171: { name: 'Alchemy', tier: 2937, recipes: [9840] },
+      202: { name: 'Engineering', tier: 2941, recipes: [2427] },
+      333: { name: 'Enchanting', tier: 2940, recipes: [4293] },
+      186: { name: 'Mining', tier: 2946, recipes: [53851] },
+      2933: { name: 'Test Profession [DNT]', tier: 2934, recipes: [999999] },
+    };
+    if (p === '/data/wow/profession/index') return { professions: Object.entries(professions).map(([id, v]) => ({ id: Number(id), name: v.name })) };
+    let m = /^\/data\/wow\/profession\/(\d+)$/.exec(p);
+    if (m) {
+      const v = professions[Number(m[1])];
+      return v ? { id: Number(m[1]), name: v.name, skill_tiers: [{ id: v.tier, name: v.name }] } : null;
+    }
+    m = /^\/data\/wow\/profession\/(\d+)\/skill-tier\/(\d+)$/.exec(p);
+    if (m) {
+      const v = professions[Number(m[1])];
+      return v ? { id: v.tier, categories: [{ name: 'All', recipes: v.recipes.map((id) => ({ id, name: `Recipe ${id}` })) }] } : null;
+    }
+    m = /^\/data\/wow\/recipe\/(\d+)$/.exec(p);
+    if (m) return this.recipes.get(Number(m[1])) ?? null;
+    return undefined;
+  }
 }
 
 export const auction = (id: number, itemId: number, qty: number, unit: number, tl: FakeAuction['time_left'] = 'VERY_LONG'): FakeAuction => ({

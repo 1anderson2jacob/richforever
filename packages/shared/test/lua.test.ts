@@ -53,7 +53,7 @@ local h = d.houses["normal-alliance"]
 print(d.version, d.region, #d.itemFields, d.itemFields[5])
 print(h.id, h.faction, h.cut, h.items["2589"][1], h.items["2589"][5], h.items["19019:6654.1"][1])
 print(h.hourly["2589"][1], d.static["2589"].vendorSell, tostring(d.static["2589"].stackable))
-print(d.recipes["17187"][1], d.recipes["17187"][3]["12363"])
+print(d.recipes["17187"][1], d.recipes["17187"][3]["12363"], d.recipes["17187"][7], #d.recipeFields, d.recipes["3931"][2])
 local n = 0 for _ in pairs(h.items) do n = n + 1 end print(n)
 `,
     );
@@ -61,15 +61,15 @@ local n = 0 for _ in pairs(h.items) do n = n + 1 end print(n)
       `1\tus\t${ITEM_FIELDS.length}\tsellThru`,
       '111\talliance\t0.05\t28\t0.62\t5000000',
       '19\t13\ttrue',
-      '12360\t1',
-      '5',
+      '12360\t1\t169200\t8\t2.5',
+      '10',
     ]);
   });
 
   it.skipIf(!LUA_BIN)('stays under the per-function constant limit for large files', () => {
     // 60k items with all-distinct numbers would overflow a single function's constant table.
     const items: DataFile['houses'][string]['items'] = {};
-    for (let i = 1; i <= 60000; i++) items[String(i)] = [i * 7 + 1, i * 7 + 2, i * 7 + 3, i + 0.5, 0.5, i % 97, 0.1, 0.9];
+    for (let i = 1; i <= 60000; i++) items[String(i)] = [i * 7 + 1, i * 7 + 2, i * 7 + 3, i + 0.5, 0.5, i % 97, 0.1, 0.9, i * 7 + 4, i * 7 + 5, i * 7 + 6];
     const big: DataFile = {
       ...sampleData,
       houses: { 'pvp-horde': { ...sampleData.houses['normal-alliance']!, ruleset: 'pvp', faction: 'horde', items, hourly: {} } },

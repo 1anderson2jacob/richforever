@@ -11,4 +11,8 @@ Data\ForeverAHData.lua
 
 Core\Compat.lua
 Core\DataFile.lua
+Planner\Market.lua
+Planner\Candidates.lua
+Planner\Plans.lua
+UI\PlanWindow.lua
 Core\Core.lua

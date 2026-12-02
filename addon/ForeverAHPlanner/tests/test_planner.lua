@@ -1,0 +1,174 @@
+-- Tests for Planner/Candidates.lua and Planner/Plans.lua against the sample data file.
+-- Expected numbers are worked by hand from tests/fixtures (see the comments).
+
+return function(t)
+    local GOLD = 10000 -- copper per gold
+
+    local function context(ns, data, days)
+        return ns.Candidates.Context(data, data.houses["normal-alliance"], data.houses["normal-blackwater"], days)
+    end
+
+    local function find(list, key, src, sink)
+        for _, c in ipairs(list) do
+            if c.key == key and c.src == src and c.sink == sink then
+                return c
+            end
+        end
+    end
+
+    local function env(_, data, overrides)
+        local e = {
+            data = data, own = data.houses["normal-alliance"], neutral = data.houses["normal-blackwater"],
+            gold = 100 * GOLD, goldTarget = 1 * GOLD, windowDays = 3, maxCapital = 0, sessionMinutes = 60,
+            historyDays = 9, learningDays = 3, learning = false, stale = false,
+        }
+        for k, v in pairs(overrides or {}) do
+            e[k] = v
+        end
+        return e
+    end
+
+    t.it("finds a flip where the floor sits well below market value", function()
+        local ns, data = t.fresh()
+        -- Mageweave: mv 1500, min 600, p10 1300, p25 1450, 400 listed, 120 sold/day, sell-through 0.6.
+        -- 3 days: cap 90; sale at 0.9 x mv = 1350 sells with p 0.936; net/unit ~1169.6 minus risk
+        -- ~133.2 -> buy up to 942 -> 19 units (942 is 19.5 units up the 600 -> 1300 slope).
+        local c = ns.Candidates.Evaluate(context(ns, data, 3), "4338", "own", "own")
+        t.eq(c.kind, "flip")
+        t.eq(c.maxBuy, 942)
+        t.eq(c.qty, 19)
+        t.eq(c.cost, 14559) -- (600 + 932.5) / 2 x 19, rounded up
+        t.eq(c.sellPrice, 1350)
+        t.near(c.profit, 7663, 2)
+        t.near(c.risk, 1681, 2)
+        t.eq(c.capital, 14559 + 19 * 75) -- plus one deposit per unit
+        t.eq(c.neutral, false)
+    end)
+
+    t.it("buys listings below the vendor price to sell to a vendor", function()
+        local ns, data = t.fresh()
+        -- A green: one listed at 1500, vendor pays 3000. Too slow to flip on the AH.
+        local list = ns.Candidates.Generate(context(ns, data, 3))
+        local c = find(list, "15226", "own", "vendor")
+        t.eq(c.kind, "vendor")
+        t.eq({ c.qty, c.cost, c.profit, c.risk, c.days }, { 1, 1500, 1500, 0, 0 })
+        t.eq(find(list, "15226", "own", "own"), nil)
+    end)
+
+    t.it("finds cross-faction arbitrage after both cuts", function()
+        local ns, data = t.fresh()
+        -- Golden Pearl: 28000 here, Blackwater lowest 55000 (cut 15%, 2 sold/day) -> 1 unit.
+        local list = ns.Candidates.Generate(context(ns, data, 3))
+        local c = find(list, "13926", "own", "neutral")
+        t.eq(c.kind, "arbitrage")
+        t.eq(c.qty, 1)
+        t.eq(c.sellPrice, 54999)
+        t.eq(c.cost, 28125)
+        t.eq(c.maxBuy, 30000) -- capped at this house's market value
+        t.near(c.profit, 12575, 2)
+        t.eq(c.neutral, true)
+        -- Nothing else in the sample clears the margins after cuts: Arcanite, Thorium and Linen
+        -- are listed too close to their market value, and Coal's 2g "market" is a troll
+        -- listing (its 3-day median is 11s), so Blackwater coal at 9s 50c is no bargain.
+        t.eq(find(list, "3857", "neutral", "own"), nil)
+        -- Gold Bar: 12s here with 700 sold a day, "2g 10s" on Blackwater with 7 listed. A gap
+        -- that size against a busy market isn't real.
+        t.eq(find(list, "3577", "own", "neutral"), nil)
+        t.eq(#list, 3)
+    end)
+
+    t.it("shrinks a candidate to fit a budget", function()
+        local ns, data = t.fresh()
+        local c = ns.Candidates.Evaluate(context(ns, data, 3), "4338", "own", "own", 10)
+        t.eq(c.qty, 10)
+        t.eq(c.cost, 6875)
+    end)
+
+    t.it("builds all four plans with steps, strengths and a main risk", function()
+        local ns, data = t.fresh()
+        local plans = ns.Plans.BuildAll(env(ns, data))
+        for _, kind in ipairs(ns.Plans.ORDER) do
+            local p = plans[kind]
+            t.truthy(p and p.title, kind)
+            t.truthy(#p.strengths >= 1 and #p.strengths <= 3, kind .. " strengths")
+            t.truthy(type(p.mainRisk) == "string", kind .. " risk")
+        end
+        local most = plans.most
+        t.eq(#most.actions, 3)
+        t.eq(most.mainRisk, "Needs a trip to the Blackwater auction house")
+        local types = {}
+        for _, s in ipairs(most.steps) do
+            types[#types + 1] = s.type .. ":" .. (s.key or s.where)
+        end
+        -- Ranked by profit per gold: vendor 1.0, Mageweave flip ~0.37, Golden Pearl ~0.21.
+        t.eq(types, { "buy:15226", "buy:4338", "buy:13926", "vendor:15226", "post:4338", "travel:neutral", "post:13926" })
+        t.eq(most.steps[5].depends, { 2 })
+    end)
+
+    t.it("stops the quickest plan once the target is reached", function()
+        local ns, data = t.fresh()
+        local p = ns.Plans.BuildAll(env(ns, data, { goldTarget = 1000 })).quickest
+        t.eq(p.reached, true)
+        t.eq(#p.actions, 1)
+        local far = ns.Plans.BuildAll(env(ns, data, { goldTarget = 1000 * GOLD })).quickest
+        t.eq(far.reached, nil)
+        t.eq(far.mainRisk, "Can't make 1000g profit with your gold and today's listings")
+    end)
+
+    t.it("keeps every plan within the gold on hand", function()
+        local ns, data = t.fresh()
+        local plans = ns.Plans.BuildAll(env(ns, data, { gold = 10000 }))
+        for _, kind in ipairs(ns.Plans.ORDER) do
+            t.truthy(plans[kind].capital <= 10000, kind)
+        end
+        -- Vendor buy (1500) first, then Mageweave shrunk from 19 to 10 units to fit 8500.
+        local most = plans.most
+        t.eq(#most.actions, 2)
+        t.eq(most.actions[2].qty, 10)
+        local none = ns.Plans.BuildAll(env(ns, data, { gold = 0 }))
+        t.eq(#none.most.actions, 0)
+        t.eq(none.most.riskLevel, "none")
+        t.eq(none.most.strengths, {})
+        t.eq(none.most.mainRisk, "No gold on this character to invest")
+    end)
+
+    t.it("fits the per-hour plan into the session, counting the Blackwater trip", function()
+        local ns, data = t.fresh()
+        local p = ns.Plans.BuildAll(env(ns, data, { sessionMinutes = 10 })).perhour
+        t.truthy(p.minutes <= 10)
+        t.eq(p.neutral, false) -- Golden Pearl only pays over 3 days, so no trip
+    end)
+
+    t.it("counts the Blackwater trip time you set", function()
+        local ns, data = t.fresh()
+        local default = ns.Plans.BuildAll(env(ns, data)).most
+        local near = ns.Plans.BuildAll(env(ns, data, { travelMinutes = 2 })).most -- e.g. next to Gadgetzan
+        t.eq(default.neutral, true)
+        t.near(default.minutes - near.minutes, 6, 1e-9) -- default 8 min
+    end)
+
+    t.it("low-risk plan caps capital at a quarter of your gold by default", function()
+        local ns, data = t.fresh()
+        local p = ns.Plans.BuildAll(env(ns, data, { gold = 40000 })).lowrisk
+        t.eq(p.capitalCap, 10000)
+        t.truthy(p.capital <= 10000)
+        local capped = ns.Plans.BuildAll(env(ns, data, { gold = 40000, maxCapital = 2000 })).lowrisk
+        t.eq(capped.capitalCap, 2000)
+        t.eq(#capped.actions, 1) -- only the vendor buy fits
+    end)
+
+    t.it("warns about learning data before anything else", function()
+        local ns, data = t.fresh()
+        local p = ns.Plans.BuildAll(env(ns, data, { learning = true, historyDays = 1 })).most
+        t.eq(p.mainRisk, "Sale rates still learning (1 of 3 days of data)")
+    end)
+
+    t.it("formats short money amounts", function()
+        local ns = t.fresh()
+        t.eq(ns.DataFile.FormatMoneyShort(1234567), "123g 45s")
+        t.eq(ns.DataFile.FormatMoneyShort(4567), "45s 67c")
+        t.eq(ns.DataFile.FormatMoneyShort(-95), "-95c")
+        t.eq(ns.DataFile.FormatMoneyShort(1000000), "100g")
+        t.eq(ns.DataFile.FormatMoneyShort(2200), "22s")
+    end)
+end

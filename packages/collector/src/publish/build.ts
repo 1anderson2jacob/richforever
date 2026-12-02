@@ -10,6 +10,7 @@ import {
   FORMAT_MINOR,
   FORMAT_VERSION,
   ITEM_FIELDS,
+  RECIPE_FIELDS,
   VENDOR_ITEMS,
   dataFileSchema,
   houseKey,
@@ -22,6 +23,7 @@ import type { House } from '../blizzard/houses';
 import type { Region } from '../blizzard/client';
 import type { DB } from '../db/db';
 import { deriveHouse } from '../metrics/derive';
+import { publishedRecipes } from '../static/recipes';
 
 export const LUA_FILE = 'ForeverAHData.lua';
 export const JSON_FILE = 'data.json';
@@ -52,9 +54,12 @@ export function buildDataFile(db: DB, houses: House[], opts: BuildOptions): Data
     region: opts.region,
     historyDays,
     itemFields: [...ITEM_FIELDS],
+    recipeFields: [...RECIPE_FIELDS],
     houses: {},
     static: {},
-    recipes: {},
+    // All profession recipes, whether or not their items trade: crafting plans need reagents
+    // and outputs that may be soulbound.
+    recipes: publishedRecipes(db),
   };
 
   const itemIds = new Set<number>();

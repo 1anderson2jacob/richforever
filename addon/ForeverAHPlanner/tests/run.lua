@@ -55,6 +55,13 @@ function t.eq(actual, expected, msg)
     end
 end
 
+function t.near(actual, expected, tolerance, msg)
+    if type(actual) ~= "number" or math.abs(actual - expected) > tolerance then
+        error(string.format("%sexpected %s +/- %s, got %s", msg and (msg .. ": ") or "", tostring(expected),
+            tostring(tolerance), tostring(actual)), 2)
+    end
+end
+
 function t.truthy(v, msg)
     if not v then
         error(msg or "expected a truthy value", 2)
@@ -71,16 +78,21 @@ function t.it(name, fn)
     end
 end
 
+t.loadAddonFile = loadAddonFile
+
 --- Fresh namespace with the pure modules loaded, plus the sample data file.
 function t.fresh()
     local ns = {}
     loadAddonFile("Core/DataFile.lua", ns)
+    loadAddonFile("Planner/Market.lua", ns)
+    loadAddonFile("Planner/Candidates.lua", ns)
+    loadAddonFile("Planner/Plans.lua", ns)
     FAHP_Data = nil
     dofile("tests/fixtures/ForeverAHData.lua")
     return ns, FAHP_Data
 end
 
-local files = { "tests/test_datafile.lua" }
+local files = { "tests/test_datafile.lua", "tests/test_market.lua", "tests/test_planner.lua", "tests/test_ui_smoke.lua" }
 for _, f in ipairs(files) do
     local register = dofile(f)
     register(t)

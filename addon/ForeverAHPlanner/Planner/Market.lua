@@ -1,0 +1,196 @@
+-- Market model for one item in one house: what buying costs, what selling fetches, and how
+-- likely and how fast it sells. Pure Lua 5.1 (no WoW API) so tests/run.lua can run it.
+-- The formulas are in docs/spec.md, "Planning engine".
+
+local _, ns = ...
+ns = ns or {}
+
+local Market = {}
+ns.Market = Market
+
+-- Tunables. Values marked "unverified" are open questions in docs/spec.md.
+Market.FLOOR_MV = 0.9 -- never post below 0.9 x market value
+Market.UNDERCUT = 1 -- copper below the current lowest listing
+Market.DEPOSIT_RATE = 0.15 -- share of vendor sell price per unit per 12 h posted (retail rule; unverified)
+Market.POST_HOURS = 24 -- auction duration the planner assumes
+Market.MAX_POSTS = 3 -- relists counted inside one window
+Market.MARKET_SHARE = 0.25 -- most of an item's daily sales one plan may take
+Market.SELL_SHARE = 0.5 -- share of buyers we expect to catch while we are the lowest listing
+Market.RISK_WEIGHT = 0.5 -- price risk = weight x volatility x sqrt(days held) x price
+Market.UNCERTAINTY_WEIGHT = 0.2 -- extra risk when sale-rate confidence is low
+
+local function clamp(x, lo, hi)
+    if x < lo then
+        return lo
+    elseif x > hi then
+        return hi
+    end
+    return x
+end
+Market.clamp = clamp
+
+--- Item id from an item key ("2589" or "19019:6654.1").
+function Market.ItemId(key)
+    return tonumber(string.match(key, "^(%d+)"))
+end
+
+--- Named view of an item row with safe defaults (nil when the house doesn't have the item).
+--- `value` is what the planner prices sales against: the lower of the latest market value and
+--- its 3-day hourly median (mvMed), so a sold-out market whose only listing is overpriced
+--- can't fake a high price. Files from before format minor 1 have no p10/p25/mvMed; Depth then
+--- assumes one unit at min and value is mv.
+function Market.View(fieldIndex, house, key)
+    local row = house and house.items[key]
+    if not row then
+        return nil
+    end
+    local function f(name)
+        local i = fieldIndex[name]
+        return i and row[i] or nil
+    end
+    local mv = f("mv") or 0
+    local med = f("mvMed")
+    return {
+        key = key,
+        mv = mv,
+        value = (med and med > 0 and med < mv) and med or mv,
+        min = f("min") or 0,
+        qty = f("qty") or 0,
+        soldPerDay = f("soldPerDay") or 0,
+        sellThru = f("sellThru") or 0,
+        trendPct = f("trendPct") or 0,
+        vol = f("vol") or 0,
+        conf = f("conf") or 0,
+        p10 = f("p10"),
+        p25 = f("p25"),
+    }
+end
+
+--- The cheap end of the order book as points { units, price }: the price of the marginal
+--- unit after `units` have been bought. Built from min, p10 and p25 (10% and 25% of the
+--- listed quantity); nothing past p25 is assumed to be buyable. Empty when nothing is listed.
+function Market.Depth(it)
+    if it.min <= 0 or it.qty <= 0 then
+        return {}
+    end
+    local q = it.qty
+    if not (it.p10 and it.p10 > 0 and it.p25 and it.p25 > 0) then
+        return { { 0, it.min }, { 1, it.min } }
+    end
+    local u10 = math.min(q, math.max(1, 0.10 * q))
+    local u25 = math.min(q, math.max(u10, 0.25 * q))
+    local p10 = math.max(it.p10, it.min)
+    local p25 = math.max(it.p25, p10)
+    return { { 0, it.min }, { u10, p10 }, { u25, p25 } }
+end
+
+--- Units buyable with every unit at or below `price`.
+function Market.UnitsAtOrBelow(depth, price)
+    if #depth == 0 or price < depth[1][2] then
+        return 0
+    end
+    for i = 2, #depth do
+        local u0, p0 = depth[i - 1][1], depth[i - 1][2]
+        local u1, p1 = depth[i][1], depth[i][2]
+        if price < p1 then
+            return u0 + (price - p0) / (p1 - p0) * (u1 - u0)
+        end
+    end
+    return depth[#depth][1]
+end
+
+--- Price of the marginal unit after buying `units` (the next listing's price).
+function Market.PriceAt(depth, units)
+    if #depth == 0 then
+        return nil
+    end
+    for i = 2, #depth do
+        local u0, p0 = depth[i - 1][1], depth[i - 1][2]
+        local u1, p1 = depth[i][1], depth[i][2]
+        if units <= u1 then
+            if u1 == u0 then
+                return p1
+            end
+            return p0 + (p1 - p0) * (units - u0) / (u1 - u0)
+        end
+    end
+    return depth[#depth][2]
+end
+
+--- Total copper to buy `units` from the cheapest listings up (area under the depth curve).
+function Market.Cost(depth, units)
+    local total, i = 0, 2
+    while units > 0 and i <= #depth do
+        local u0, p0 = depth[i - 1][1], depth[i - 1][2]
+        local u1, p1 = depth[i][1], depth[i][2]
+        local take = math.min(units, u1 - u0)
+        if take > 0 then
+            local pEnd = p0 + (p1 - p0) * take / (u1 - u0)
+            total = total + (p0 + pEnd) / 2 * take
+            units = units - take
+        end
+        i = i + 1
+    end
+    return math.ceil(total)
+end
+
+--- Posting price: undercut the lowest listing by one step, never below 0.9 x market value
+--- and never above market value (`value`, see View). `lowest` defaults to the current minimum.
+function Market.SellPrice(it, lowest)
+    lowest = lowest or it.min
+    local value = it.value or it.mv
+    local floorPrice = math.floor(Market.FLOOR_MV * value)
+    local p = value
+    if lowest and lowest > 0 then
+        p = math.min(lowest - Market.UNDERCUT, value)
+    end
+    return math.max(floorPrice, p)
+end
+
+--- Chance one unit sells within `days`, relisting after each expiry, plus the expected
+--- number of failed posts (each loses its deposit) and of posts in total.
+function Market.SellChance(it, days)
+    local st = clamp(it.sellThru, 0, 1)
+    local n = clamp(math.floor(days * 24 / Market.POST_HOURS), 1, Market.MAX_POSTS)
+    local fail = 1 - st
+    local failed, posts, f = 0, 0, 1
+    for _ = 1, n do
+        posts = posts + f
+        f = f * fail
+        failed = failed + f
+    end
+    return 1 - f, failed, posts
+end
+
+--- Deposit per unit per post, from the vendor sell price.
+function Market.Deposit(vendorSell)
+    return math.floor(Market.DEPOSIT_RATE * (Market.POST_HOURS / 12) * (vendorSell or 0))
+end
+
+--- Most units one plan should sell within `days` without moving the market: 25% of expected
+--- sales, or a single unit when at least one sale is expected in the window.
+function Market.SellCap(it, days)
+    local expected = it.soldPerDay * days
+    local cap = math.floor(Market.MARKET_SHARE * expected)
+    if cap < 1 and expected >= 1 then
+        cap = 1
+    end
+    return cap
+end
+
+--- Expected days until `units` sell, between 6 hours and the window.
+function Market.DaysToSell(it, units, days)
+    if it.soldPerDay <= 0 then
+        return days
+    end
+    return clamp(units / (Market.SELL_SHARE * it.soldPerDay), 0.25, days)
+end
+
+--- Risk per unit in copper: price swings over the days held, plus uncertainty in the sale data.
+function Market.RiskPerUnit(it, price, pSold, daysHeld)
+    local priceRisk = Market.RISK_WEIGHT * it.vol * math.sqrt(daysHeld) * price
+    local dataRisk = Market.UNCERTAINTY_WEIGHT * (1 - clamp(it.conf, 0, 1)) * price * pSold
+    return priceRisk + dataRisk
+end
+
+return Market

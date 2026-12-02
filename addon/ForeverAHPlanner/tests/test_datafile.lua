@@ -49,7 +49,7 @@ return function(t)
         for _ in pairs(data.houses["normal-alliance"].items) do
             n = n + 1
         end
-        t.eq(n, 5)
+        t.eq(n, 10)
         t.eq(data.recipes["17187"][1], 12360)
     end)
 

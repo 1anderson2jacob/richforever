@@ -148,11 +148,56 @@ describe('Collector end to end', () => {
     expect(json.static['2589']).toEqual({ vendorSell: 13, vendorBuy: 0, stackable: true });
     expect(json.static['3371']).toEqual({ vendorSell: 1, vendorBuy: 20, stackable: true }); // curated vendor item
 
+    // Recipes are keyed by the client's spell id, with skill and cooldown data from the snapshot.
+    expect(json.recipes['17187']).toEqual([12360, 1, { '12359': 1, '12363': 1 }, 171, 275, 290, 169200, 310]);
+    expect(json.recipes['3931']).toEqual([4365, 2.5, { '4364': 3, '2589': 1 }, 202, 90, 105, 0, 0]);
+    expect(json.recipes['7428']).toEqual([0, 0, { '10938': 1 }, 333, 80, 120, 0, 0]);
+    expect(Object.keys(json.recipes)).toHaveLength(3); // test profession and unmatched recipe left out
+    expect(readItemRow(na.items['2589'] as ItemRow).p10).toBe(25);
+
     if (LUA_BIN) {
       const lua = readFileSync(join(out, LUA_FILE), 'utf8');
       const printed = runLua(lua + '\nprint(FAHP_Data.houses["normal-alliance"].items["2589"][2])');
       expect(printed.trim()).toBe('25');
     }
+  });
+
+  it('publishes the 3-day median market value next to a spiked latest one', async () => {
+    for (let h = 0; h < 10; h++) {
+      hour(h, 500);
+      await collector.pollOnce();
+    }
+    // Cheap Linen sells out; only an overpriced stack is left in the latest snapshot.
+    const at = T0 + 10 * H;
+    api.setFeed(111, 'commodities', at, [auction(2, 2589, 200, 900)]);
+    now = at + 600;
+    await collector.pollOnce();
+    const json = dataFileSchema.parse(JSON.parse(readFileSync(join(dir, 'out', 'data.json'), 'utf8')));
+    const linen = readItemRow(json.houses['normal-alliance']!.items['2589'] as ItemRow);
+    expect(linen.mv).toBe(900);
+    expect(linen.mvMed).toBe(25);
+  });
+
+  it('refreshes recipes weekly and keeps them when a refresh fails', async () => {
+    hour(0, 500);
+    await collector.pollOnce();
+    const recipeCalls = () => api.calls.filter((p) => p.startsWith('/data/wow/recipe/')).length;
+    expect(recipeCalls()).toBe(4);
+    hour(1, 490);
+    await collector.pollOnce();
+    expect(recipeCalls()).toBe(4); // not again within the week
+
+    api.recipes.set(9840, { id: 9840, reagents: 'none' }); // shape change
+    hour(24 * 7 + 1, 480);
+    const r = await collector.pollOnce();
+    expect(r.published).toBe(true); // prices still publish
+    expect(collector.status.halted).toBeNull();
+    const json = dataFileSchema.parse(JSON.parse(readFileSync(join(dir, 'out', 'data.json'), 'utf8')));
+    expect(json.recipes['17187']).toBeDefined(); // previous set kept
+    const calls = recipeCalls();
+    hour(24 * 7 + 2, 470);
+    await collector.pollOnce();
+    expect(recipeCalls()).toBe(calls); // retried after a day, not every poll
   });
 
   it('skips unchanged feeds and does not republish', async () => {

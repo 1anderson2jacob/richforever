@@ -161,4 +161,20 @@ function DataFile.FormatMoney(copper)
     return string.format("%dc", c)
 end
 
+--- Copper -> two most significant units, dropping a zero second unit: "12g 34s", "100g",
+--- "34s 56c", "22s", "56c" (negative keeps its sign).
+function DataFile.FormatMoneyShort(copper)
+    local sign = copper < 0 and "-" or ""
+    copper = math.floor(math.abs(copper) + 0.5)
+    local g = math.floor(copper / 10000)
+    local s = math.floor((copper % 10000) / 100)
+    local c = copper % 100
+    if g > 0 then
+        return s > 0 and string.format("%s%dg %ds", sign, g, s) or string.format("%s%dg", sign, g)
+    elseif s > 0 then
+        return c > 0 and string.format("%s%ds %dc", sign, s, c) or string.format("%s%ds", sign, s)
+    end
+    return string.format("%s%dc", sign, c)
+end
+
 return DataFile

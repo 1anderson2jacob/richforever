@@ -53,6 +53,22 @@ function Compat.ItemName(itemId)
     return nil
 end
 
+--- Ask the client to load an item's data; GET_ITEM_INFO_RECEIVED fires when it arrives.
+function Compat.RequestItem(itemId)
+    if C_Item and C_Item.RequestLoadItemDataByID then
+        pcall(C_Item.RequestLoadItemDataByID, itemId)
+    end
+end
+
+--- Run fn after `seconds`.
+function Compat.After(seconds, fn)
+    if C_Timer and C_Timer.After then
+        C_Timer.After(seconds, fn)
+    else
+        fn()
+    end
+end
+
 function Compat.Print(msg)
     DEFAULT_CHAT_FRAME:AddMessage("|cff33ff99Forever AH Planner|r: " .. tostring(msg))
 end

@@ -2,13 +2,13 @@
 
 WoW: Forever auction house planner. A collector on a free Linux VM records every house hourly from Blizzard's API, a small sync (Windows or macOS) copies the resulting data file into your AddOns folder, and an in-game addon turns it into ranked gold-making plans with step-by-step guidance.
 
-Design: [docs/spec.md](docs/spec.md). Status: roadmap phase 1 (collector, data file, sync, addon skeleton) is built; plans and the step UI come next.
+Design: [docs/spec.md](docs/spec.md). Status: phase 1 (collector, data file, sync) is built and deployed; phase 2a (planner engine and plan list) is built; the AH step panel with live checks comes next.
 
 | Part | Where | What it does |
 | --- | --- | --- |
 | Collector | `packages/collector` | Polls the API, keeps history in SQLite, infers sales, serves the data file |
 | Sync | `packages/sync` | Every 15 minutes: `fahp-sync.exe` via Task Scheduler (Windows), or Node via launchd (macOS) |
-| Addon | `addon/ForeverAHPlanner` | Loads the data at login; `/fahp status` |
+| Addon | `addon/ForeverAHPlanner` | Loads the data at login; `/fahp plans` shows the four plans, `/fahp set` their inputs, `/fahp status` the data |
 | Shared | `packages/shared` | Data-file schema and Lua writer |
 
 ## Develop
