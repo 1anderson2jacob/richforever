@@ -1,0 +1,14 @@
+## Interface: 16001
+## Title: Forever AH Planner
+## Notes: Ranked gold-making plans from hourly auction house data, with step-by-step guidance.
+## Author: Jacob
+## Version: @project-version@
+## SavedVariables: ForeverAHPlannerDB
+## IconTexture: Interface\Icons\INV_Misc_Coin_02
+
+# Written by fahp-sync; absent until the first sync (the addon then says so).
+Data\ForeverAHData.lua
+
+Core\Compat.lua
+Core\DataFile.lua
+Core\Core.lua

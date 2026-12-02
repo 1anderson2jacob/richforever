@@ -1,0 +1,27 @@
+name: Release addon
+
+# Tag addon-v1.2.3 -> GitHub Release with ForeverAHPlanner-1.2.3.zip (the addon folder only).
+on:
+  push:
+    tags: ['addon-v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package
+        run: |
+          VERSION="${GITHUB_REF_NAME#addon-v}"
+          mkdir -p build
+          cp -r addon/ForeverAHPlanner build/
+          rm -rf build/ForeverAHPlanner/tests build/ForeverAHPlanner/Data/ForeverAHData.lua
+          sed -i "s/@project-version@/${VERSION}/" build/ForeverAHPlanner/ForeverAHPlanner.toc
+          (cd build && zip -r "../ForeverAHPlanner-${VERSION}.zip" ForeverAHPlanner)
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: ForeverAHPlanner-${{ env.VERSION }}.zip

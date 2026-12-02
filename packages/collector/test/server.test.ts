@@ -1,0 +1,72 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Server } from 'node:http';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { Status } from '../src/collector';
+import { silentLogger } from '../src/log';
+import { createAppServer } from '../src/server';
+
+const TOKEN = 't'.repeat(40);
+let dir: string;
+let server: Server;
+let base: string;
+const status: Status = {
+  startedAt: 0, lastPollAt: 100, lastPollUpdatedFeeds: 2, lastPublishAt: 1000, lastPublishBytes: 10, halted: null, feedErrors: {},
+};
+
+beforeAll(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'fahp-srv-'));
+  server = createAppServer({ outputDir: dir, syncToken: TOKEN, status: () => status, log: silentLogger, staleAfterSeconds: 3600, now: () => 1500 });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+
+afterAll(() => {
+  server.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const auth = { Authorization: `Bearer ${TOKEN}` };
+
+describe('server', () => {
+  it('requires the bearer token', async () => {
+    expect((await fetch(`${base}/v1/addon-data.lua`)).status).toBe(401);
+    expect((await fetch(`${base}/v1/addon-data.lua`, { headers: { Authorization: 'Bearer nope' } })).status).toBe(401);
+  });
+
+  it('returns 503 before anything is published', async () => {
+    expect((await fetch(`${base}/v1/addon-data.lua`, { headers: auth })).status).toBe(503);
+  });
+
+  it('serves the file with an ETag and honors If-None-Match', async () => {
+    writeFileSync(join(dir, 'ForeverAHData.lua'), 'FAHP_Data = {}\n');
+    const r1 = await fetch(`${base}/v1/addon-data.lua`, { headers: auth });
+    expect(r1.status).toBe(200);
+    expect(await r1.text()).toBe('FAHP_Data = {}\n');
+    const etag = r1.headers.get('etag')!;
+    expect(etag).toMatch(/^"[0-9a-f]{32}"$/);
+
+    const r2 = await fetch(`${base}/v1/addon-data.lua`, { headers: { ...auth, 'If-None-Match': etag } });
+    expect(r2.status).toBe(304);
+
+    writeFileSync(join(dir, 'ForeverAHData.lua'), 'FAHP_Data = {version=1}\n');
+    const r3 = await fetch(`${base}/v1/addon-data.lua`, { headers: { ...auth, 'If-None-Match': etag } });
+    expect(r3.status).toBe(200);
+    expect(r3.headers.get('etag')).not.toBe(etag);
+  });
+
+  it('reports health without auth', async () => {
+    const r = await fetch(`${base}/healthz`);
+    expect(r.status).toBe(200);
+    expect(await r.json()).toMatchObject({ ok: true, stale: false });
+    status.halted = 'shape mismatch';
+    expect((await fetch(`${base}/healthz`)).status).toBe(503);
+    status.halted = null;
+  });
+
+  it('404s unknown paths', async () => {
+    expect((await fetch(`${base}/v1/other`, { headers: auth })).status).toBe(404);
+  });
+});

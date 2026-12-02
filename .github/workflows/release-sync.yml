@@ -1,0 +1,28 @@
+name: Release sync
+
+# Tag sync-v1.2.3 -> GitHub Release with fahp-sync.exe (Node single-executable app).
+on:
+  push:
+    tags: ['sync-v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @fahp/sync test
+      - run: pnpm --filter @fahp/sync build:exe
+      - name: Smoke test
+        run: packages/sync/dist/fahp-sync.exe status; if ($LASTEXITCODE -ne 2) { exit 1 } else { exit 0 }
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: packages/sync/dist/fahp-sync.exe

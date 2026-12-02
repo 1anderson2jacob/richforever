@@ -1,0 +1,20 @@
+node_modules/
+dist/
+coverage/
+*.log
+.DS_Store
+
+# Secrets and local runtime data
+.env
+.env.*
+!.env.example
+data/
+*.sqlite
+*.sqlite-*
+*.db
+
+# Written by the sync on the player's machine; never committed or shipped in the addon zip
+addon/ForeverAHPlanner/Data/ForeverAHData.lua
+
+# Claude Code local settings
+.claude/settings.local.json

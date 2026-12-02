@@ -1,0 +1,26 @@
+{
+  "name": "@fahp/collector",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Polls the WoW Forever auction houses, keeps history in SQLite and publishes the addon data file",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "start": "tsx src/main.ts",
+    "probe": "tsx src/probe.ts",
+    "build": "node build.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fahp/shared": "workspace:*",
+    "better-sqlite3": "^12.11.1",
+    "stream-json": "^1.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/stream-json": "^1.7.8",
+    "esbuild": "^0.25.0"
+  }
+}

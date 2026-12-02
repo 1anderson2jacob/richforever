@@ -1,0 +1,43 @@
+# Collector + Caddy (automatic HTTPS). On the VM:
+#   cp .env.example .env && edit .env
+#   docker compose up -d
+#
+# Without a domain, use a Cloudflare Tunnel to the collector instead of Caddy:
+# comment out the caddy service and run `cloudflared tunnel` pointed at http://localhost:8080.
+
+services:
+  collector:
+    image: ghcr.io/${GHCR_OWNER:-1anderson2jacob}/fahp-collector:${COLLECTOR_TAG:-latest}
+    build:
+      context: ..
+      dockerfile: deploy/collector.Dockerfile
+    env_file: .env
+    volumes:
+      - collector-data:/data
+    # Only Caddy talks to it; bind to localhost for debugging with curl on the VM.
+    ports:
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+  caddy:
+    image: caddy:2
+    depends_on: [collector]
+    env_file: .env
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
+    mem_limit: 128m
+
+volumes:
+  collector-data:
+  caddy-data:
+  caddy-config:

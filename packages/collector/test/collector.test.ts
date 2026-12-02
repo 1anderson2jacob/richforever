@@ -1,0 +1,194 @@
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { dataFileSchema, readItemRow, type ItemRow } from '@fahp/shared';
+import { ApiError, BlizzardClient } from '../src/blizzard/client';
+import { mapHouses } from '../src/blizzard/houses';
+import { Collector, type CollectorConfig } from '../src/collector';
+import { configSchema } from '../src/config';
+import { openDb, type DB } from '../src/db/db';
+import { silentLogger } from '../src/log';
+import { LUA_FILE } from '../src/publish/build';
+import { FakeApi, HOUSE_INDEX, auction, itemAuction } from './fake-api';
+import { LUA_BIN, runLua } from '../../shared/test/lua-runtime';
+
+const T0 = Date.UTC(2026, 10, 20, 0, 0, 0) / 1000; // midnight UTC
+const H = 3600;
+
+function makeClient(api: FakeApi) {
+  return new BlizzardClient({
+    region: 'us', clientId: 'id', clientSecret: 'secret', fetch: api.fetch,
+    sleep: async () => {}, apiBase: 'https://us.api.test', oauthUrl: 'https://oauth.test/token',
+  });
+}
+
+describe('house mapping', () => {
+  const areaRulesets = ['pvp', 'normal', 'hardcore', 'rp', 'rp-pvp'] as const;
+
+  it('groups houses by faction and orders areas by id', () => {
+    const hs = mapHouses(HOUSE_INDEX, { areaRulesets: [...areaRulesets], overrides: {} });
+    const byId = Object.fromEntries(hs.map((h) => [h.id, h.key]));
+    expect(byId[110]).toBe('pvp-alliance');
+    expect(byId[111]).toBe('normal-alliance');
+    expect(byId[119]).toBe('rp-alliance');
+    expect(byId[114]).toBe('normal-horde');
+    expect(byId[117]).toBe('normal-blackwater');
+  });
+
+  it('applies overrides and rejects duplicate keys', () => {
+    const hs = mapHouses(HOUSE_INDEX, { areaRulesets: [...areaRulesets], overrides: { 110: 'hardcore-alliance', 112: 'pvp-alliance' } });
+    expect(hs.find((h) => h.id === 110)!.key).toBe('hardcore-alliance');
+    expect(() => mapHouses(HOUSE_INDEX, { areaRulesets: [...areaRulesets], overrides: { 110: 'normal-alliance' } })).toThrow(/both map/);
+  });
+});
+
+describe('BlizzardClient', () => {
+  it('retries 429/5xx with backoff and caches the token', async () => {
+    const api = new FakeApi();
+    api.failNext = { path: /ruleset\/index/, status: 503, times: 2 };
+    const c = makeClient(api);
+    const { rulesetIndexSchema } = await import('../src/blizzard/schemas');
+    const r = await c.getJson('/data/wow/ruleset/index', {}, rulesetIndexSchema);
+    expect(r.data.rulesets).toHaveLength(2);
+    await c.getJson('/data/wow/ruleset/index', {}, rulesetIndexSchema);
+    expect(api.calls.filter((p) => p === '/token')).toHaveLength(1);
+  });
+
+  it('gives up after maxAttempts and does not retry 404', async () => {
+    const api = new FakeApi();
+    api.failNext = { path: /ruleset\/index/, status: 500, times: 99 };
+    const c = makeClient(api);
+    await expect(c.request('/data/wow/ruleset/index', {})).rejects.toBeInstanceOf(ApiError);
+    expect(api.calls.filter((p) => p.includes('ruleset/index'))).toHaveLength(5);
+    await expect(c.request('/nope', {})).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('treats an unchanged Last-Modified as not modified even if the server ignores If-Modified-Since', async () => {
+    const api = new FakeApi();
+    api.ignoreIfModifiedSince = true;
+    api.setFeed(111, 'items', T0, []);
+    const c = makeClient(api);
+    const r = await c.getStream('/data/wow/ruleset/1/auctions/111', {}, T0);
+    expect(r.status).toBe('not-modified');
+  });
+});
+
+describe('Collector end to end', () => {
+  let api: FakeApi;
+  let db: DB;
+  let dir: string;
+  let now: number;
+  let collector: Collector;
+
+  beforeEach(() => {
+    api = new FakeApi();
+    db = openDb(':memory:');
+    dir = mkdtempSync(join(tmpdir(), 'fahp-'));
+    now = T0;
+    const env = configSchema.parse({
+      BLIZZARD_CLIENT_ID: 'x', BLIZZARD_CLIENT_SECRET: 'y', SYNC_TOKEN: 'z'.repeat(32),
+      RULESETS: 'normal', PUBLISH_HOUSES: 'normal-alliance', OUTPUT_DIR: join(dir, 'out'), BACKUP_DIR: join(dir, 'bk'),
+    });
+    const config: CollectorConfig = env;
+    api.staticItems.set(2589, { id: 2589, name: 'Linen Cloth', sell_price: 13, purchase_price: 0, is_stackable: true });
+    api.staticItems.set(3371, { id: 3371, name: 'Empty Vial', sell_price: 1, purchase_price: 20, is_stackable: true });
+    api.classicEraItems.set(19019, { id: 19019, name: 'Thunderfury', sell_price: 255355, is_stackable: false });
+    collector = new Collector({ db, client: makeClient(api), config, log: silentLogger, now: () => now });
+  });
+
+  afterEach(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** Normal-alliance (111) commodity feed where `sold` units of Linen sell each hour. */
+  function hour(h: number, linenLeft: number, extra: ReturnType<typeof auction>[] = []) {
+    const at = T0 + h * H;
+    api.setFeed(111, 'commodities', at, [auction(1, 2589, linenLeft, 25), auction(2, 2589, 200, 30), auction(3, 3371, 50, 18), ...extra]);
+    api.setFeed(111, 'items', at, [itemAuction(500, 19019, 5_000_000, 'VERY_LONG', [6654])]);
+    // Other normal houses: tiny feeds so they are polled but not published.
+    for (const id of [114, 117]) {
+      api.setFeed(id, 'commodities', at, [auction(1000 + id, 2589, 10, id === 117 ? 40 : 28)]);
+      api.setFeed(id, 'items', at, []);
+    }
+    now = at + 600; // poll 10 minutes after the snapshot
+  }
+
+  it('collects, infers sales, and publishes a valid data file', async () => {
+    let r = { updated: 0, published: false };
+    for (let h = 0; h < 30; h++) {
+      hour(h, 500 - h * 10); // 10 Linen sell every hour
+      r = await collector.pollOnce();
+    }
+    expect(r.updated).toBe(6); // 3 houses x 2 feeds
+    expect(r.published).toBe(true);
+    expect(collector.status.halted).toBeNull();
+
+    // Only normal-ruleset houses are polled.
+    expect(api.calls.some((p) => p.endsWith('/auctions/110'))).toBe(false);
+
+    const out = join(dir, 'out');
+    const json = dataFileSchema.parse(JSON.parse(readFileSync(join(out, 'data.json'), 'utf8')));
+    expect(Object.keys(json.houses).sort()).toEqual(['normal-alliance', 'normal-blackwater']);
+    const na = json.houses['normal-alliance']!;
+    expect(na.cut).toBe(0.05);
+    expect(json.houses['normal-blackwater']!.cut).toBe(0.15);
+
+    const linen = readItemRow(na.items['2589'] as ItemRow);
+    expect(linen.min).toBe(25);
+    expect(linen.qty).toBe(500 - 29 * 10 + 200);
+    // 29 diffed hours x 10 units = 290 sold over 29 covered hours -> 240/day, times 0.7 discount.
+    expect(linen.soldPerDay).toBeCloseTo(240 * 0.7, 0);
+    expect(linen.sellThru).toBeCloseTo(0.7, 2);
+    expect(linen.conf).toBeGreaterThan(0);
+
+    expect(na.items['19019:6654']).toBeDefined();
+    expect(json.static['19019']).toEqual({ vendorSell: 255355, vendorBuy: 0, stackable: false }); // Classic Era fallback
+    expect(json.static['2589']).toEqual({ vendorSell: 13, vendorBuy: 0, stackable: true });
+    expect(json.static['3371']).toEqual({ vendorSell: 1, vendorBuy: 20, stackable: true }); // curated vendor item
+
+    if (LUA_BIN) {
+      const lua = readFileSync(join(out, LUA_FILE), 'utf8');
+      const printed = runLua(lua + '\nprint(FAHP_Data.houses["normal-alliance"].items["2589"][2])');
+      expect(printed.trim()).toBe('25');
+    }
+  });
+
+  it('skips unchanged feeds and does not republish', async () => {
+    hour(0, 500);
+    await collector.pollOnce();
+    now += 1200; // next poll, no new snapshot
+    const r = await collector.pollOnce();
+    expect(r).toEqual({ updated: 0, published: false });
+  });
+
+  it('halts publishing when a snapshot does not match the expected shape', async () => {
+    hour(0, 500);
+    await collector.pollOnce();
+    const at = T0 + H;
+    api.setFeed(111, 'commodities', at, Array.from({ length: 10 }, (_, i) => ({ ...auction(i + 1, 2589, 1, 25), unit_price: 'free' as unknown as number })));
+    now = at + 600;
+    const r = await collector.pollOnce();
+    expect(r.published).toBe(false);
+    expect(collector.status.halted).toMatch(/failed validation/);
+    expect(collector.status.feedErrors['111/commodities']).toBeDefined();
+  });
+
+  it('keeps polling other houses when one fails', async () => {
+    hour(0, 500);
+    api.failNext = { path: /auctions\/114$/, status: 500, times: 99 };
+    const r = await collector.pollOnce();
+    expect(r.updated).toBe(5);
+    expect(collector.status.feedErrors['114/items']).toMatch(/500/);
+  });
+
+  it('writes a nightly backup', async () => {
+    const fileDb = openDb(join(dir, 'db.sqlite'));
+    const c = new Collector({ db: fileDb, client: makeClient(api), config: (collector as unknown as { deps: { config: CollectorConfig } }).deps.config, log: silentLogger, now: () => now });
+    hour(0, 500);
+    await c.pollOnce();
+    expect(readdirSync(join(dir, 'bk'))).toHaveLength(1);
+    fileDb.close();
+  });
+});

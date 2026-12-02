@@ -1,0 +1,19 @@
+{
+  "name": "@fahp/shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Data-file contract shared by the collector, sync and (via fixtures) the addon",
+  "exports": {
+    ".": "./src/index.ts",
+    "./fixtures": "./fixtures/sample-data.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "gen:fixture": "tsx scripts/gen-fixture.ts"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  }
+}

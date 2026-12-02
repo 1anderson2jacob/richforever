@@ -1,0 +1,301 @@
+// One collection cycle: refresh the house map (daily), conditionally download every feed of
+// every polled house, store stats and inferred sales, then roll up, prune and publish.
+
+import { readdirSync, rmSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { DAY } from '@fahp/shared';
+import { ShapeError, type BlizzardClient } from './blizzard/client';
+import { mapHouses, type House } from './blizzard/houses';
+import { houseIndexSchema, localizedText, rulesetIndexSchema, rulesetSchema } from './blizzard/schemas';
+import type { Config } from './config';
+import { getMeta, setMeta, type DB } from './db/db';
+import {
+  itemIdsMissingStatic,
+  lastModifiedOf,
+  loadHouses,
+  loadListingState,
+  pruneHourly,
+  rollupDay,
+  saveHouses,
+  writeSnapshot,
+} from './db/repo';
+import { aggregate } from './ingest/aggregate';
+import { FEEDS, createNormalizer, type Feed } from './ingest/listings';
+import { diffListings, isSuspiciousShrink, nextState } from './ingest/sales';
+import { streamAuctions } from './ingest/stream';
+import type { Logger } from './log';
+import { buildDataFile, selectPublishHouses, writeOutputs } from './publish/build';
+import { ensureStaticItems } from './static/items';
+
+/** Share of auctions in a snapshot allowed to fail validation before the snapshot is rejected. */
+const MAX_INVALID_SHARE = 0.01;
+const HOUSE_REFRESH_SECONDS = DAY;
+const STATIC_LOOKUPS_PER_RUN = 5000;
+const FEED_CONCURRENCY = 3;
+
+export type CollectorConfig = Pick<
+  Config,
+  | 'REGION'
+  | 'RULESETS'
+  | 'PUBLISH_HOUSES'
+  | 'AREA_RULESETS'
+  | 'HOUSE_MAP'
+  | 'API_RULESET_ID'
+  | 'HOURLY_RETENTION_DAYS'
+  | 'SOLD_DISCOUNT'
+  | 'OUTPUT_DIR'
+  | 'BACKUP_DIR'
+  | 'BACKUP_KEEP'
+>;
+
+export interface Status {
+  startedAt: number;
+  lastPollAt: number | null;
+  lastPollUpdatedFeeds: number;
+  lastPublishAt: number | null;
+  lastPublishBytes: number | null;
+  /** Why publishing is halted (shape mismatch), or null. */
+  halted: string | null;
+  /** Latest error per "houseId/feed", cleared on success. */
+  feedErrors: Record<string, string>;
+}
+
+export interface CollectorDeps {
+  db: DB;
+  client: BlizzardClient;
+  config: CollectorConfig;
+  log: Logger;
+  /** Unix seconds. */
+  now?: () => number;
+}
+
+async function pool<T>(items: T[], n: number, fn: (x: T) => Promise<void>): Promise<void> {
+  let i = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(n, items.length) }, async () => {
+      while (i < items.length) await fn(items[i++]!);
+    }),
+  );
+}
+
+export class Collector {
+  readonly status: Status;
+  private houses: House[] = [];
+  private housesAt = 0;
+  private rulesetId: number | null = null;
+  private loggedItemFields = false;
+  private readonly now: () => number;
+
+  constructor(private readonly deps: CollectorDeps) {
+    this.now = deps.now ?? (() => Math.floor(Date.now() / 1000));
+    this.status = {
+      startedAt: this.now(),
+      lastPollAt: null,
+      lastPollUpdatedFeeds: 0,
+      lastPublishAt: null,
+      lastPublishBytes: null,
+      halted: null,
+      feedErrors: {},
+    };
+  }
+
+  private get db() {
+    return this.deps.db;
+  }
+  private get log() {
+    return this.deps.log;
+  }
+  private get cfg() {
+    return this.deps.config;
+  }
+
+  async refreshHouses(): Promise<House[]> {
+    const c = this.deps.client;
+    const ns = { namespace: c.dynamicNs, locale: 'en_US' };
+    const { data: idx } = await c.getJson('/data/wow/ruleset/index', ns, rulesetIndexSchema);
+    const ids = idx.rulesets.map((r) => r.id);
+    // The index has ids only; names live on each ruleset's own endpoint.
+    const names = await Promise.all(
+      ids.map(async (id) => {
+        try {
+          return `${id}=${localizedText((await c.getJson(`/data/wow/ruleset/${id}`, ns, rulesetSchema)).data.name)}`;
+        } catch {
+          return `${id}=?`;
+        }
+      }),
+    );
+    this.log.info('rulesets', { rulesets: names });
+    const rid = this.cfg.API_RULESET_ID ?? ids[0]!;
+    if (!ids.includes(rid)) throw new ShapeError('/data/wow/ruleset/index', `API_RULESET_ID ${rid} not in index (${ids.join(', ')})`);
+
+    // Trailing slash is required on this endpoint.
+    const { data: hIdx } = await c.getJson(`/data/wow/ruleset/${rid}/auctions/`, ns, houseIndexSchema);
+    const houses = mapHouses(
+      hIdx.auctions.map((a) => ({ id: a.id, name: localizedText(a.name) })),
+      { areaRulesets: this.cfg.AREA_RULESETS, overrides: this.cfg.HOUSE_MAP, log: this.log },
+    );
+    saveHouses(this.db, houses, this.now());
+    this.houses = houses;
+    this.housesAt = this.now();
+    this.rulesetId = rid;
+    setMeta(this.db, 'api_ruleset_id', String(rid));
+    this.log.info('houses mapped', { rulesetId: rid, houses: houses.map((h) => `${h.id}=${h.key ?? `unmapped(${h.name})`}`) });
+    return houses;
+  }
+
+  /** Houses to poll: mapped to a configured ruleset. */
+  pollTargets(): House[] {
+    const want = new Set<string>(this.cfg.RULESETS);
+    return this.houses.filter((h) => h.ruleset && want.has(h.ruleset));
+  }
+
+  /** Download one feed if it changed. Returns true when a new snapshot was stored. */
+  async pollFeed(house: House, feed: Feed): Promise<boolean> {
+    const c = this.deps.client;
+    const path = `/data/wow/ruleset/${this.rulesetId}/auctions/${house.id}${feed === 'commodities' ? '/commodities' : ''}`;
+    const known = lastModifiedOf(this.db, house.id, feed);
+    const res = await c.getStream(path, { namespace: c.dynamicNs }, known);
+    if (res.status === 'not-modified') return false;
+
+    const fetchedAt = this.now();
+    const lastModified = res.lastModified ?? fetchedAt;
+    const norm = createNormalizer(feed);
+    const total = await streamAuctions(res.body, (raw) => norm.add(raw));
+
+    if (total > 0 && norm.invalid / total > MAX_INVALID_SHARE) {
+      throw new ShapeError(path, `${norm.invalid}/${total} auctions failed validation; first: ${norm.firstIssue}`);
+    }
+    if (norm.invalid) this.log.warn('some auctions failed validation', { house: house.id, feed, invalid: norm.invalid, first: norm.firstIssue });
+    if (feed === 'items' && !this.loggedItemFields && norm.itemFields.size) {
+      // Helps verify which item fields change value (bonus lists, modifiers, suffixes) on Forever.
+      this.log.info('item fields seen on auctions', { fields: [...norm.itemFields].sort() });
+      this.loggedItemFields = true;
+    }
+
+    const prev = loadListingState(this.db, house.id, feed);
+    if (prev && isSuspiciousShrink(prev.listings.length, norm.listings.length)) {
+      this.log.warn('snapshot shrank sharply; skipping sale inference for it', {
+        house: house.key, feed, before: prev.listings.length, after: norm.listings.length,
+      });
+    }
+    const diff = diffListings(prev, norm.listings, lastModified);
+    const stats = aggregate(norm.listings);
+    writeSnapshot(this.db, {
+      houseId: house.id,
+      feed,
+      fetchedAt,
+      lastModified,
+      auctions: total,
+      invalid: norm.invalid,
+      stats,
+      diff,
+      state: nextState(prev, norm.listings, lastModified),
+    });
+    if (!getMeta(this.db, 'first_snapshot_at')) setMeta(this.db, 'first_snapshot_at', String(lastModified));
+    this.log.info('snapshot stored', {
+      house: house.key, feed, auctions: total, items: stats.size,
+      lastModified: new Date(lastModified * 1000).toISOString(),
+      diffed: diff ? `${Math.round(diff.gapSeconds / 60)}m` : 'no',
+    });
+    return true;
+  }
+
+  async pollOnce(): Promise<{ updated: number; published: boolean }> {
+    const now = this.now();
+    const shapeProblems: string[] = [];
+
+    if (!this.houses.length || now - this.housesAt >= HOUSE_REFRESH_SECONDS) {
+      try {
+        await this.refreshHouses();
+      } catch (e) {
+        if (e instanceof ShapeError) shapeProblems.push(e.message);
+        if (!this.houses.length) {
+          // Fall back to the last known map so a flaky index call doesn't stop collection.
+          this.houses = loadHouses(this.db);
+          this.rulesetId = Number(getMeta(this.db, 'api_ruleset_id')) || null;
+          if (!this.houses.length || this.rulesetId === null) {
+            this.status.halted = shapeProblems[0] ?? null;
+            throw e;
+          }
+        }
+        this.log.error('house refresh failed; using previous map', { err: e as Error });
+      }
+    }
+
+    let updated = 0;
+    const tasks = this.pollTargets().flatMap((h) => FEEDS.map((f) => [h, f] as const));
+    await pool(tasks, FEED_CONCURRENCY, async ([h, f]) => {
+      const id = `${h.id}/${f}`;
+      try {
+        if (await this.pollFeed(h, f)) updated++;
+        delete this.status.feedErrors[id];
+      } catch (e) {
+        // Never let one house block the others.
+        if (e instanceof ShapeError) shapeProblems.push(e.message);
+        this.status.feedErrors[id] = (e as Error).message;
+        this.log.error('feed failed', { house: h.key, feed: f, err: e as Error });
+      }
+    });
+
+    this.status.lastPollAt = now;
+    this.status.lastPollUpdatedFeeds = updated;
+    this.status.halted = shapeProblems.length ? shapeProblems.join(' | ') : null;
+
+    let published = false;
+    if (updated > 0 || this.status.lastPublishAt === null) {
+      rollupDay(this.db, now);
+      rollupDay(this.db, now - DAY); // late snapshots for yesterday
+      pruneHourly(this.db, now, this.cfg.HOURLY_RETENTION_DAYS);
+      try {
+        await ensureStaticItems(this.db, this.deps.client, itemIdsMissingStatic(this.db, now - 2 * DAY, STATIC_LOOKUPS_PER_RUN), now, this.log);
+      } catch (e) {
+        this.log.warn('static item lookup failed; will retry next run', { err: e as Error });
+      }
+      published = this.publish(now);
+    }
+    await this.maybeBackup(now);
+    return { updated, published };
+  }
+
+  publish(now = this.now()): boolean {
+    if (this.status.halted) {
+      this.log.error('publishing halted: API shape mismatch', { reason: this.status.halted });
+      return false;
+    }
+    const houses = selectPublishHouses(this.houses, this.cfg.PUBLISH_HOUSES);
+    if (!houses.length) {
+      this.log.warn('no houses to publish; check PUBLISH_HOUSES and the house map');
+      return false;
+    }
+    const data = buildDataFile(this.db, houses, { region: this.cfg.REGION, now, soldDiscount: this.cfg.SOLD_DISCOUNT });
+    if (!Object.keys(data.houses).length) return false;
+    const { lua } = writeOutputs(this.cfg.OUTPUT_DIR, data);
+    this.status.lastPublishAt = now;
+    this.status.lastPublishBytes = lua.bytes;
+    this.log.info('published', {
+      houses: Object.keys(data.houses),
+      items: Object.values(data.houses).reduce((s, h) => s + Object.keys(h.items).length, 0),
+      kb: Math.round(lua.bytes / 1024),
+      historyDays: data.historyDays,
+    });
+    if (lua.bytes > 3 * 1024 * 1024) this.log.warn('data file is over the 3 MB target; narrow PUBLISH_HOUSES', { bytes: lua.bytes });
+    return true;
+  }
+
+  /** Nightly SQLite backup to BACKUP_DIR, keeping the newest BACKUP_KEEP files. */
+  async maybeBackup(now: number): Promise<void> {
+    const last = Number(getMeta(this.db, 'last_backup_at') ?? 0);
+    if (now - last < DAY || this.db.memory) return;
+    mkdirSync(this.cfg.BACKUP_DIR, { recursive: true });
+    const name = `fahp-${new Date(now * 1000).toISOString().slice(0, 10)}.sqlite`;
+    try {
+      await this.db.backup(join(this.cfg.BACKUP_DIR, name));
+      setMeta(this.db, 'last_backup_at', String(now));
+      const old = readdirSync(this.cfg.BACKUP_DIR).filter((f) => /^fahp-.*\.sqlite$/.test(f)).sort().reverse().slice(this.cfg.BACKUP_KEEP);
+      for (const f of old) rmSync(join(this.cfg.BACKUP_DIR, f));
+      this.log.info('backup written', { file: name, removed: old.length });
+    } catch (e) {
+      this.log.error('backup failed', { err: e as Error });
+    }
+  }
+}

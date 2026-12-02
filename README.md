@@ -1,1 +1,34 @@
 # RichForever
+
+WoW: Forever auction house planner. A collector on a free Linux VM records every house hourly from Blizzard's API, a small Windows sync copies the resulting data file into your AddOns folder, and an in-game addon turns it into ranked gold-making plans with step-by-step guidance.
+
+Design: [docs/spec.md](docs/spec.md). Status: roadmap phase 1 (collector, data file, sync, addon skeleton) is built; plans and the step UI come next.
+
+| Part | Where | What it does |
+| --- | --- | --- |
+| Collector | `packages/collector` | Polls the API, keeps history in SQLite, infers sales, serves the data file |
+| Sync | `packages/sync` | `fahp-sync.exe`, run by Task Scheduler every 15 minutes |
+| Addon | `addon/ForeverAHPlanner` | Loads the data at login; `/fahp status` |
+| Shared | `packages/shared` | Data-file schema and Lua writer |
+
+## Develop
+
+Needs Node 22, pnpm 10 (`corepack enable`), and Lua 5.1 or LuaJIT plus luacheck for the addon tests.
+
+```sh
+pnpm install
+pnpm check        # typecheck + tests + Lua tests + luacheck
+```
+
+Check the real API (needs a client from https://develop.battle.net/):
+
+```sh
+cp deploy/.env.example packages/collector/.env   # fill in BLIZZARD_CLIENT_ID / SECRET and SYNC_TOKEN
+pnpm --filter @fahp/collector probe
+```
+
+## Deploy
+
+See "Hosting and setup" in [docs/spec.md](docs/spec.md#hosting-and-setup). In short: run `deploy/setup-vm.sh` on a GCP e2-micro, fill `deploy/.env`, then `docker compose up -d` in `deploy/`. On Windows, `fahp-sync setup`.
+
+Releases are tag-driven: `collector-v1.0.0` (Docker image to GHCR), `sync-v1.0.0` (.exe), `addon-v1.0.0` (addon zip).

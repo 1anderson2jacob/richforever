@@ -1,0 +1,5 @@
+# DOMAIN comes from .env, e.g. DOMAIN=ah.example.com. Caddy gets a Let's Encrypt certificate.
+{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy collector:8080
+}

@@ -1,0 +1,139 @@
+// SQLite storage. Raw JSON is never kept: only per-item hourly stats (30 days), daily rollups
+// (forever), inferred sales, and the previous snapshot's listings for diffing.
+
+import Database from 'better-sqlite3';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+export type DB = Database.Database;
+
+const MIGRATIONS: string[] = [
+  // 1: initial schema
+  `
+  CREATE TABLE house (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    faction TEXT NOT NULL,
+    area INTEGER NOT NULL,
+    ruleset TEXT,
+    key TEXT,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE snapshot (
+    id INTEGER PRIMARY KEY,
+    house_id INTEGER NOT NULL,
+    feed TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL,
+    last_modified INTEGER NOT NULL,
+    auctions INTEGER NOT NULL,
+    items INTEGER NOT NULL,
+    invalid INTEGER NOT NULL DEFAULT 0,
+    -- Seconds since the previous snapshot when sales were inferred from the diff, else 0.
+    diffed_seconds INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (house_id, feed, last_modified)
+  );
+  CREATE INDEX snapshot_house_time ON snapshot (house_id, last_modified);
+
+  -- Prices are copper per unit; NULL when no listing had a buyout.
+  CREATE TABLE item_hour (
+    house_id INTEGER NOT NULL,
+    item_key TEXT NOT NULL,
+    hour INTEGER NOT NULL,
+    min_buyout INTEGER,
+    p10 INTEGER,
+    p25 INTEGER,
+    median INTEGER,
+    mv INTEGER,
+    qty INTEGER NOT NULL,
+    listings INTEGER NOT NULL,
+    PRIMARY KEY (house_id, item_key, hour)
+  ) WITHOUT ROWID;
+  CREATE INDEX item_hour_hour ON item_hour (house_id, hour);
+
+  CREATE TABLE sales_hour (
+    house_id INTEGER NOT NULL,
+    item_key TEXT NOT NULL,
+    hour INTEGER NOT NULL,
+    sold INTEGER NOT NULL,
+    ambiguous INTEGER NOT NULL,
+    events INTEGER NOT NULL,
+    PRIMARY KEY (house_id, item_key, hour)
+  ) WITHOUT ROWID;
+  CREATE INDEX sales_hour_hour ON sales_hour (house_id, hour);
+
+  CREATE TABLE item_day (
+    house_id INTEGER NOT NULL,
+    item_key TEXT NOT NULL,
+    day INTEGER NOT NULL,
+    min_buyout INTEGER,
+    p10 INTEGER,
+    p25 INTEGER,
+    median INTEGER,
+    mv INTEGER,
+    qty INTEGER,
+    listings INTEGER,
+    samples INTEGER NOT NULL,
+    sold INTEGER NOT NULL,
+    ambiguous INTEGER NOT NULL,
+    events INTEGER NOT NULL,
+    PRIMARY KEY (house_id, item_key, day)
+  ) WITHOUT ROWID;
+  CREATE INDEX item_day_day ON item_day (house_id, day);
+
+  CREATE TABLE listing_state (
+    house_id INTEGER NOT NULL,
+    feed TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    data BLOB NOT NULL,
+    PRIMARY KEY (house_id, feed)
+  ) WITHOUT ROWID;
+
+  CREATE TABLE static_item (
+    item_id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    quality TEXT,
+    vendor_sell INTEGER NOT NULL,
+    -- Per-unit purchase price from the API. Blizzard sets one on most items whether or not a
+    -- vendor sells them, so it is only published for items in VENDOR_ITEMS.
+    vendor_buy INTEGER NOT NULL,
+    stackable INTEGER NOT NULL,
+    unknown INTEGER NOT NULL DEFAULT 0,
+    fetched_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+  `,
+];
+
+export function openDb(path: string): DB {
+  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
+  const db = new Database(path);
+  db.pragma('journal_mode = WAL');
+  db.pragma('synchronous = NORMAL');
+  db.pragma('foreign_keys = ON');
+  migrate(db);
+  return db;
+}
+
+export function migrate(db: DB): void {
+  const current = db.pragma('user_version', { simple: true }) as number;
+  for (let v = current; v < MIGRATIONS.length; v++) {
+    db.transaction(() => {
+      db.exec(MIGRATIONS[v]!);
+      db.pragma(`user_version = ${v + 1}`);
+    })();
+  }
+}
+
+export function getMeta(db: DB, key: string): string | null {
+  const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | undefined;
+  return row?.value ?? null;
+}
+
+export function setMeta(db: DB, key: string, value: string): void {
+  db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(key, value);
+}
