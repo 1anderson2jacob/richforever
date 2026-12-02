@@ -31,17 +31,18 @@ return function(t)
     t.it("finds a flip where the floor sits well below market value", function()
         local ns, data = t.fresh()
         -- Mageweave: mv 1500, min 600, p10 1300, p25 1450, 400 listed, 120 sold/day, sell-through 0.6.
-        -- 3 days: cap 90; sale at 0.9 x mv = 1350 sells with p 0.936; net/unit ~1169.6 minus risk
-        -- ~133.2 -> buy up to 942 -> 19 units (942 is 19.5 units up the 600 -> 1300 slope).
+        -- 3 days: cap 90; sale at 0.9 x mv = 1350 sells with p 0.936; deposit 50 (20% of the 250
+        -- vendor price); net/unit ~1185.2 minus risk ~133.2 -> buy up to 956 -> 20 units (956 is
+        -- 20.3 units up the 600 -> 1300 slope).
         local c = ns.Candidates.Evaluate(context(ns, data, 3), "4338", "own", "own")
         t.eq(c.kind, "flip")
-        t.eq(c.maxBuy, 942)
-        t.eq(c.qty, 19)
-        t.eq(c.cost, 14559) -- (600 + 932.5) / 2 x 19, rounded up
+        t.eq(c.maxBuy, 956)
+        t.eq(c.qty, 20)
+        t.eq(c.cost, 15500) -- (600 + 950) / 2 x 20
         t.eq(c.sellPrice, 1350)
-        t.near(c.profit, 7663, 2)
-        t.near(c.risk, 1681, 2)
-        t.eq(c.capital, 14559 + 19 * 75) -- plus one deposit per unit
+        t.near(c.profit, 8204, 2)
+        t.near(c.risk, 1790, 2)
+        t.eq(c.capital, 15500 + 20 * 50) -- plus one deposit per unit
         t.eq(c.neutral, false)
     end)
 
@@ -65,7 +66,7 @@ return function(t)
         t.eq(c.sellPrice, 54999)
         t.eq(c.cost, 28125)
         t.eq(c.maxBuy, 30000) -- capped at this house's market value
-        t.near(c.profit, 12575, 2)
+        t.near(c.profit, 12706, 2)
         t.eq(c.neutral, true)
         -- Nothing else in the sample clears the margins after cuts: Arcanite, Thorium and Linen
         -- are listed too close to their market value, and Coal's 2g "market" is a troll
@@ -121,7 +122,7 @@ return function(t)
         for _, kind in ipairs(ns.Plans.ORDER) do
             t.truthy(plans[kind].capital <= 10000, kind)
         end
-        -- Vendor buy (1500) first, then Mageweave shrunk from 19 to 10 units to fit 8500.
+        -- Vendor buy (1500) first, then Mageweave shrunk from 20 to 10 units to fit 8500.
         local most = plans.most
         t.eq(#most.actions, 2)
         t.eq(most.actions[2].qty, 10)

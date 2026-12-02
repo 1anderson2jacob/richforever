@@ -61,7 +61,8 @@ return function(t)
         t.near(posts, 1.56, 1e-9)
         p = ns.Market.SellChance({ sellThru = 0.6 }, 0.5) -- at least one post
         t.near(p, 0.6, 1e-9)
-        t.eq(ns.Market.Deposit(250), 75) -- 15% per 12 h x 24 h
+        t.eq(ns.Market.Deposit(200), 40) -- Iron Bar, 24 h: 40c measured in game
+        t.eq(ns.Market.Deposit(250), 50)
     end)
 
     t.it("caps quantity at a quarter of expected sales, or one unit", function()

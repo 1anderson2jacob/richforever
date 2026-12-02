@@ -15,7 +15,9 @@ The user plays **Roleplay Alliance** on macOS. They commit and push themselves: 
 
 ## Next: 2b (AH step panel + live checks)
 
-Panel docked to the AH frame; a live single-item query before each step; Buy/Post/Cancel buttons the user clicks (hardware event); replan on a failed check. Each 2a step already stores its assumption (`price` = max buy / post price, `minPrice` = post floor, `depends`). The Forever AH API (12.1.5 `C_AuctionHouse`) is undocumented: verify each call in game with the user, as was done for `C_GameRules`. 2b can also read the real deposit (`C_AuctionHouse.CalculateCommodityDeposit`) to settle the deposit-rate open question.
+**Redesigned after in-game tests on 2 Dec 2026 (spec: "AH queries" under In-game client, and "Phase 2b design" under Addon):** addon code cannot start AH searches on Forever (they are sent and never answered, and jam the queue until a client restart), nor write the search box. So 2b is "guide, don't drive": the panel prints each step's item as a chat link, the user shift-clicks it and presses the window's Search, the panel reads the loaded listings and checks the step (each 2a step stores `price`, `minPrice`, `depends`), and the user buys and posts with the window's buttons while the panel follows events.
+
+Still to verify in game while building 2b: reading `GetCommoditySearchResultInfo` after the user opens an item (field names), non-commodity results (`GetItemSearchResultInfo`), and the events for a finished purchase and a created auction. Test snippets must never call `SendSearchQuery` / `SendBrowseQuery` (that jams the user's AH until restart). Blackwater's deposit is still unmeasured: `/run print(C_AuctionHouse.CalculateCommodityDeposit(3575,2,10))` at a neutral AH (400 means the same rates as Alliance).
 
 Later: **2c** detection + crafting (gold, bags, bank, mail per character; professions and recipes; Craft and Convert steps, using the published `recipes`), **2d** investments + scheduling.
 

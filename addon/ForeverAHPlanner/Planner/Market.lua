@@ -11,7 +11,10 @@ ns.Market = Market
 -- Tunables. Values marked "unverified" are open questions in docs/spec.md.
 Market.FLOOR_MV = 0.9 -- never post below 0.9 x market value
 Market.UNDERCUT = 1 -- copper below the current lowest listing
-Market.DEPOSIT_RATE = 0.15 -- share of vendor sell price per unit per 12 h posted (retail rule; unverified)
+-- Deposit per unit as a share of vendor sell price, by auction duration. Measured on the
+-- Alliance AH 2 Dec 2026 (C_AuctionHouse.CalculateCommodityDeposit, Iron Bar, vendor 2s:
+-- 10c / 40c / 120c). Blackwater not yet measured; assumed the same.
+Market.DEPOSIT_RATES = { [12] = 0.05, [24] = 0.20, [48] = 0.60 }
 Market.POST_HOURS = 24 -- auction duration the planner assumes
 Market.MAX_POSTS = 3 -- relists counted inside one window
 Market.MARKET_SHARE = 0.25 -- most of an item's daily sales one plan may take
@@ -164,7 +167,7 @@ end
 
 --- Deposit per unit per post, from the vendor sell price.
 function Market.Deposit(vendorSell)
-    return math.floor(Market.DEPOSIT_RATE * (Market.POST_HOURS / 12) * (vendorSell or 0))
+    return math.floor(Market.DEPOSIT_RATES[Market.POST_HOURS] * (vendorSell or 0))
 end
 
 --- Most units one plan should sell within `days` without moving the market: 25% of expected
