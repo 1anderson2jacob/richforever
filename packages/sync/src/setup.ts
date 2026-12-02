@@ -1,20 +1,20 @@
 // `fahp-sync setup`: find the WoW Forever folder, ask for the server URL and token, save the
-// config, test one sync, and register the Task Scheduler tasks.
+// config, test one sync, and schedule it (Task Scheduler on Windows, launchd on macOS).
 
-import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { readConfig, writeConfig, type SyncConfig } from './config';
+import { currentCommand, schedule } from './schedule';
 import { syncOnce } from './sync';
 
 export const ADDON_DIR = 'ForeverAHPlanner';
 export const DATA_FILE = 'ForeverAHData.lua';
-export const TASK_NAME = 'ForeverAHPlanner Sync';
 
 /**
- * Candidate WoW Forever client folders. The flavor folder is assumed to be "_forever_" (open
- * question in docs/spec.md), so any "_*forever*_" folder next to "_retail_" is accepted.
+ * Candidate WoW Forever client folders. The flavor folder is "_forever_" (seen on macOS); any
+ * "_*forever*_" folder under a WoW root is accepted in case Windows differs.
  */
 export function findForeverFolders(roots = defaultRoots()): string[] {
   const found: string[] = [];
@@ -31,6 +31,9 @@ export function findForeverFolders(roots = defaultRoots()): string[] {
 }
 
 function defaultRoots(): string[] {
+  if (process.platform === 'darwin') {
+    return ['/Applications/World of Warcraft', join(homedir(), 'Applications', 'World of Warcraft'), '/Applications/Games/World of Warcraft'];
+  }
   const roots = ['C:\\Program Files (x86)\\World of Warcraft', 'C:\\Program Files\\World of Warcraft'];
   for (const drive of 'CDEFG') {
     roots.push(`${drive}:\\World of Warcraft`, `${drive}:\\Games\\World of Warcraft`, `${drive}:\\Battle.net\\World of Warcraft`);
@@ -42,18 +45,9 @@ export function targetFileFor(flavorFolder: string): string {
   return join(flavorFolder, 'Interface', 'AddOns', ADDON_DIR, 'Data', DATA_FILE);
 }
 
-function registerTasks(exePath: string): void {
-  // conhost --headless keeps a console window from flashing every 15 minutes (Windows 10 1809+).
-  const action = `conhost.exe --headless "${exePath}" run`;
-  execFileSync('schtasks', ['/Create', '/F', '/TN', TASK_NAME, '/SC', 'MINUTE', '/MO', '15', '/TR', action], { stdio: 'inherit' });
-  try {
-    execFileSync('schtasks', ['/Create', '/F', '/TN', `${TASK_NAME} (logon)`, '/SC', 'ONLOGON', '/TR', action], { stdio: 'inherit' });
-  } catch {
-    console.log('Could not add the at-logon task (it needs an administrator prompt). The 15-minute task still keeps data fresh.');
-  }
-}
-
 export async function setup(): Promise<void> {
+  // Fail before asking anything if this copy can't be scheduled (e.g. running under tsx).
+  const command = currentCommand();
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   const prev = readConfig();
   try {
@@ -86,12 +80,8 @@ export async function setup(): Promise<void> {
     writeConfig(cfg);
     console.log(`\nTest sync OK (${r.status === 'updated' ? `${Math.round(r.bytes / 1024)} KB written` : 'already current'}).`);
 
-    if (process.platform === 'win32') {
-      registerTasks(process.execPath);
-      console.log(`\nScheduled "${TASK_NAME}" every 15 minutes. Done.`);
-    } else {
-      console.log('\nNot on Windows: skipping Task Scheduler. Run "fahp-sync run" from cron instead.');
-    }
+    const scheduled = schedule(command);
+    console.log(scheduled ? `\nScheduled: ${scheduled}. Done.` : '\nNo scheduler for this OS: run "fahp-sync run" from cron instead.');
   } finally {
     rl.close();
   }

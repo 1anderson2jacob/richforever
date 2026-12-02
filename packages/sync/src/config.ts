@@ -1,4 +1,5 @@
-// Sync settings, stored per user: %APPDATA%\ForeverAHPlanner\sync.json on Windows.
+// Sync settings, stored per user: %APPDATA%\ForeverAHPlanner\sync.json on Windows,
+// ~/Library/Application Support/ForeverAHPlanner/sync.json on macOS.
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -18,6 +19,7 @@ export interface SyncConfig {
 export function configDir(): string {
   if (process.env.FAHP_SYNC_DIR) return process.env.FAHP_SYNC_DIR;
   if (process.platform === 'win32') return join(process.env.APPDATA ?? join(homedir(), 'AppData', 'Roaming'), 'ForeverAHPlanner');
+  if (process.platform === 'darwin') return join(homedir(), 'Library', 'Application Support', 'ForeverAHPlanner');
   return join(process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'fahp-sync');
 }
 

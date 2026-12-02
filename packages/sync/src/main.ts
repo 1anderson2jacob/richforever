@@ -1,9 +1,10 @@
-// fahp-sync [run|setup|status]
+// fahp-sync [run|setup|status|uninstall]
 // `run` (the scheduled task) does one sync and exits; it logs to sync.log next to the config.
 
 import { appendFileSync, mkdirSync, statSync, truncateSync } from 'node:fs';
 import { join } from 'node:path';
 import { configDir, configPath, readConfig, writeConfig } from './config';
+import { unschedule } from './schedule';
 import { setup } from './setup';
 import { syncOnce } from './sync';
 
@@ -74,8 +75,12 @@ async function main(): Promise<number> {
       }
     case 'status':
       return status();
+    case 'uninstall':
+      unschedule();
+      console.log(`Schedule removed. Settings remain in ${configDir()}; delete that folder to remove them.`);
+      return 0;
     default:
-      console.log('Usage: fahp-sync [run|setup|status]');
+      console.log('Usage: fahp-sync [run|setup|status|uninstall]');
       return 2;
   }
 }

@@ -212,15 +212,15 @@ FAHP_Data = {
 - `recipes` comes from a static table maintained in the repo (verified against the client, e.g. via wago.tools); the API does not expose Forever recipes reliably. Empty in phase 1.
 - The schema lives in `packages/shared/src/schema.ts`; the collector validates its own output before writing.
 
-## Windows sync
+## Sync (Windows and macOS)
 
-The sync is a small Node script compiled to a single `.exe` (Node single-executable apps), run by Windows Task Scheduler every 15 minutes and at logon. It holds no logic.
+The sync is a small Node script, run every 15 minutes and at logon. It holds no logic. **[impl]** On Windows it ships as a single `.exe` (Node single-executable app) scheduled by Task Scheduler. On macOS it runs the bundled script with Node (`node packages/sync/dist/fahp-sync.cjs`) from a launchd agent (`~/Library/LaunchAgents/com.richforever.fahp-sync.plist`). Both machines sync independently from the same server.
 
 1. `GET https://<server>/v1/addon-data.lua` with header `Authorization: Bearer <SYNC_TOKEN>` and `If-None-Match` (ETag).
-2. On 200, check the body looks like a data file (`FAHP_Data = {` line, ends in a newline), write it to a temp file in the same folder, then atomically rename over `World of Warcraft\_forever_\Interface\AddOns\ForeverAHPlanner\Data\ForeverAHData.lua` (retrying briefly if Windows has it locked).
+2. On 200, check the body looks like a data file (`FAHP_Data = {` line, ends in a newline), write it to a temp file in the same folder, then atomically rename over `<WoW>/_forever_/Interface/AddOns/ForeverAHPlanner/Data/ForeverAHData.lua` (retrying briefly if Windows has it locked). macOS: `/Applications/World of Warcraft/_forever_` (verified 2 Dec 2026).
 3. Never write while WoW is mid-load: the rename is atomic, so a half-written file is impossible.
-4. A `setup` command finds the WoW folder (any `_*forever*_` folder under common install roots), asks for server URL + token, runs a test sync, and registers the scheduled task. **[impl]** The task runs `conhost.exe --headless fahp-sync.exe run` so no console window flashes; the at-logon task needs an admin prompt and is optional.
-5. Config and `sync.log` live in `%APPDATA%\ForeverAHPlanner\`. `fahp-sync status` prints them.
+4. A `setup` command finds the WoW folder (any `_*forever*_` folder under common install roots), asks for server URL + token, runs a test sync, and registers the schedule. **[impl]** Windows: the task runs `conhost.exe --headless fahp-sync.exe run` so no console window flashes; the at-logon task needs an admin prompt and is optional. macOS: a launchd agent with `StartInterval` 900 and `RunAtLoad`. `fahp-sync uninstall` removes the schedule.
+5. Config and `sync.log` live in `%APPDATA%\ForeverAHPlanner\` (Windows) or `~/Library/Application Support/ForeverAHPlanner/` (macOS). `fahp-sync status` prints them.
 
 The server serves the file over HTTPS (Caddy with automatic Let's Encrypt, or a free Cloudflare Tunnel if you'd rather not open ports). The collector compares the token in constant time and serves `304` when the ETag matches.
 
@@ -366,8 +366,8 @@ Run the collector on a Google Cloud free-tier e2-micro in a US region; Oracle Cl
 2. Locally: put them in `packages/collector/.env` and run `pnpm --filter @fahp/collector probe` to check the house map.
 3. Create the e2-micro VM (Debian or Ubuntu); run `deploy/setup-vm.sh` (swap, Docker, unattended upgrades, clone).
 4. Fill `deploy/.env` from `deploy/.env.example`; `docker compose up -d` (collector + Caddy). Generate `SYNC_TOKEN` with `openssl rand -hex 32`.
-5. Point a domain at the VM for Caddy's HTTPS, or use a Cloudflare Tunnel.
-6. On Windows, run `fahp-sync setup`, paste the URL and token.
+5. Point a domain at the VM for Caddy's HTTPS. **[impl]** A free DuckDNS subdomain works with the existing Caddyfile (allow HTTP/HTTPS on the VM). A Cloudflare quick tunnel was rejected: its random URL changes on every restart; a stable tunnel needs a domain on Cloudflare.
+6. On each machine you play on, run `fahp-sync setup` (Windows: the `.exe`; macOS: `pnpm --filter @fahp/sync build && node packages/sync/dist/fahp-sync.cjs setup`), paste the URL and token.
 7. Install the addon folder; log in; `/fahp status` should show the data age.
 8. Let it collect for 3–7 days before trusting trend and sale-rate numbers; the addon shows a "learning" badge until then.
 
@@ -391,7 +391,7 @@ The largest risk is that Blizzard's Forever API is undocumented and may change s
 - [x] Which item fields change value on Forever? Bonus lists (random suffixes) do; modifier type 28 and `context` don't.
 - [ ] Will Hardcore get a ruleset and auctions? Its houses are polled (empty) and will fill in on their own if it does.
 - [x] Does any client API report the character's ruleset? Yes: `C_GameRules` game rules (see Addon). PvP and Roleplay confirmed in game; RP-PvP and Normal still inferred.
-- [ ] Forever install folder name on Windows (`_forever_` assumed; setup accepts any `_*forever*_`).
+- [ ] Forever install folder name on Windows. It is `_forever_` on macOS; setup accepts any `_*forever*_`.
 - [ ] Source for Forever recipe and reagent data.
 - [ ] Seed farming rates (units/hour per zone).
 

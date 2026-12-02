@@ -26,7 +26,9 @@ services:
   caddy:
     image: caddy:2
     depends_on: [collector]
-    env_file: .env
+    environment:
+      # Fails `docker compose up` with this message while DOMAIN is empty in deploy/.env.
+      DOMAIN: ${DOMAIN:?Set DOMAIN in deploy/.env to your hostname, e.g. yourname.duckdns.org}
     ports:
       - "80:80"
       - "443:443"
