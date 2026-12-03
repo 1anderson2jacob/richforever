@@ -461,7 +461,7 @@ The largest risk is that Blizzard's Forever API is undocumented and may change s
 **Roadmap**
 
 1. Collector + data file + sync (data starts accumulating). **Built and deployed 2 Dec 2026.**
-2. Addon detection + planner + step UI: 2a planner core + plan list (**built**), 2b AH step panel + live checks (**built**, in-game check pending), 2c detection + crafting, 2d investments + scheduling.
+2. Addon detection + planner + step UI: 2a planner core + plan list (**built**), 2b AH step panel + live checks (**built and verified in game 3 Dec 2026**), 2c detection + crafting, 2d investments + scheduling.
 3. Tuning with real sales: discount factors, farming rates.
 4. Later: web dashboard and price alerts (push or Discord webhook); off-VM backups.
 

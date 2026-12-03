@@ -1,6 +1,6 @@
 # Handoff: phase 2 in progress
 
-Updated 3 Dec 2026: milestone 2b built and mostly checked in game, plus a round of UI work. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the 2a and 2b **[impl]** notes). It is a snapshot; the spec is the source of truth.
+Updated 3 Dec 2026: milestone 2b done and verified in game (plus a round of UI work); 2c next. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the 2a and 2b **[impl]** notes). It is a snapshot; the spec is the source of truth.
 
 ## Where things stand
 
@@ -37,15 +37,19 @@ The user plays **Roleplay Alliance** on macOS. They commit and push themselves: 
 
 Still open: Blackwater's deposit, `/run print(C_AuctionHouse.CalculateCommodityDeposit(3575,2,10))` at a neutral AH (400 means the same rates as Alliance); the post panel's deposit line also shows it.
 
-**After the checklist (2–3 Dec 2026), UI work with the user** (all in the spec under Addon, "Screens", and Planning engine): a standing step panel with icon, headline, figures, progress bars, browsing, a Menu, and a Plans icon; a plan window of figures and step rows (tooltips, done/current marks, click to open a step), per-plan target boxes, Reload data; action and coin colors (`UI/Style.lua`); a minimap button; "Go to the Alliance AH" as step 1; purchases tracked by `COMMODITY_PURCHASE_SUCCEEDED` / the won notification (they arrive by mail); the panel follows the item you open; Replan keeps what you hold; skipped buys stay out until newer data; replan suggestions; 8 h posts for fast sellers; a 10x faster planner (shortlist). The user verifies each change in game after `rsync -a --exclude Data --exclude tests addon/ForeverAHPlanner/ "/Applications/World of Warcraft/_forever_/Interface/AddOns/ForeverAHPlanner/"` and `/reload`.
+**After the checklist (2–3 Dec 2026), UI work with the user** (all in the spec under Addon, "Screens", and Planning engine): a standing step panel with icon, headline, figures, progress bars, browsing, a Menu, and a Plans text button (the plan window has a Steps one); a plan window of figures and step rows (tooltips, done/current marks, click to open a step), per-plan target boxes, Reload data; action and coin colors, coin icons on trial (`/fahp coins` switches to letters), hover descriptions on buttons (`UI/Style.lua`); a minimap button; "Go to the Alliance AH" as step 1; purchases tracked by `COMMODITY_PURCHASE_SUCCEEDED` / the won notification (they arrive by mail); the panel follows the item you open; Replan keeps what you hold; skipped buys stay out until newer data; replan suggestions; 8 h posts for fast sellers; a 10x faster planner (shortlist). The user verifies each change in game after `rsync -a --exclude Data --exclude tests addon/ForeverAHPlanner/ "/Applications/World of Warcraft/_forever_/Interface/AddOns/ForeverAHPlanner/"` and `/reload`.
 
-Still unchecked in game: checklist steps 7 (Done / Skip / Link / `/reload` keeps the place) and 8 (watchdog quiet), the minimap button, and the step-1 trip on a fresh Follow.
+**All of the above verified in game 3 Dec 2026** (checklist steps 7 and 8, the minimap button, the step-1 trip, Reload data reopening the plan window, coin icons). 2b is done.
+
+Known limits worth remembering: data loads only at login or `/reload`; after the Mac sleeps, the first sync lands a few minutes after wake (the user declined a run-at-game-start trigger). Plans are thin and risk is "high" while sale history is short.
 
 ## Next: 2c (detection + crafting)
 
 Gold, bags, bank, mail per character; professions and recipes; Craft and Convert steps using the published `recipes`; replan from holdings (2b only adjusts a failed step and its dependents). Then **2d** investments + scheduling.
 
-**Open question for the user:** which professions their Roleplay Alliance characters have. It decides what to test crafting against in 2c.
+**The user's Roleplay Alliance character has Herbalism and Alchemy** (3 Dec 2026). Build and test 2c against those: herbs gathered or bought, Alchemy recipes known (potions, elixirs, flasks) and the Alchemy transmute cooldowns already in the recipe data (Arcanite 47 h, the elemental transmutes, Iron to Gold and Mithril to Truesilver). Herbalism makes Farm steps for herbs relevant (2d; needs the seed farming rates still open in the spec).
+
+Still open: Blackwater's deposit rate. The panel shows the real deposit at a Blackwater post step; one reading (item, quantity, duration, deposit) settles whether Blackwater matches Alliance's 5% / 20% / 60%.
 
 ## Verified platform facts worth knowing up front
 
