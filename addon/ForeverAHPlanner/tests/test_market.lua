@@ -63,6 +63,15 @@ return function(t)
         t.near(p, 0.6, 1e-9)
         t.eq(ns.Market.Deposit(200), 40) -- Iron Bar, 24 h: 40c measured in game
         t.eq(ns.Market.Deposit(250), 50)
+        t.eq(ns.Market.Deposit(200, 8), 10) -- 8 h: 10c measured
+        t.eq(ns.Market.Deposit(200, 48), 120)
+    end)
+
+    t.it("posts for 8 h only what should sell within 6 h", function()
+        local M = t.fresh().Market
+        t.eq(M.PostHours(0.25), 8)
+        t.eq(M.PostHours(0.26), 24)
+        t.eq(M.PostHours(3), 24)
     end)
 
     t.it("caps quantity at a quarter of expected sales, or one unit", function()

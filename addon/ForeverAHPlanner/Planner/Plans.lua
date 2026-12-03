@@ -96,7 +96,7 @@ local function layoutSteps(plan)
     local buyStep = {}
     local function buy(c)
         buyStep[c] = add({ type = "buy", where = c.src, action = c, key = c.key, itemId = c.itemId, qty = c.qty,
-            price = c.maxBuy, gold = -c.cost })
+            price = c.maxBuy, avgBuy = c.avgBuy, gold = -c.cost })
     end
     local function sell(c)
         if c.sink == "vendor" then
@@ -104,7 +104,9 @@ local function layoutSteps(plan)
                 price = c.vendorSell, gold = c.revenue, depends = { buyStep[c] } })
         else
             add({ type = "post", where = c.sink, action = c, key = c.key, itemId = c.itemId, qty = c.qty,
-                price = c.sellPrice, minPrice = c.minSell, gold = c.profit + c.cost, depends = { buyStep[c] } })
+                price = c.sellPrice, minPrice = c.minSell, value = c.value, hours = c.postHours,
+                gold = c.profit + c.cost,
+                depends = { buyStep[c] } })
         end
     end
     local function each(filter, fn)
@@ -112,6 +114,14 @@ local function layoutSteps(plan)
             if filter(c) then
                 fn(c)
             end
+        end
+    end
+    -- Step 1 takes you to your faction's AH when the plan starts there (a trip step like the
+    -- Blackwater one: it finishes when you open an auctioneer there).
+    for _, c in ipairs(plan.actions) do
+        if c.src == "own" then
+            add({ type = "travel", where = "own", start = true, gold = 0 })
+            break
         end
     end
     -- Buys come first (posts depend on them); posts right after, so sell clocks start early.
@@ -201,7 +211,8 @@ local function describe(kind, plan, env)
     end
     if plan.minutes > 0 then
         local perHour = (plan.profit - plan.risk) / (plan.minutes / 60)
-        facts[#facts + 1] = { "rate", money(perHour) .. " per hour played" }
+        -- After risk, like the goal: the plan window's PROFIT figure is before risk, so say so.
+        facts[#facts + 1] = { "rate", money(perHour) .. " per hour played, after risk" }
     end
     if plan.profit > 0 and vendorProfit / plan.profit >= 0.5 then
         facts[#facts + 1] = { "safe", "Mostly vendor sales: no AH risk" }
@@ -235,7 +246,14 @@ local function describe(kind, plan, env)
 
     local risk
     if kind == "quickest" and not plan.reached then
-        return strengths, string.format("Can't make %s profit with your gold and today's listings", money(env.goldTarget))
+        -- The goal counts profit after risk; PROFIT in the window is before it, so give both.
+        local net = plan.profit - plan.risk
+        if net <= 0 then
+            return strengths, string.format("Can't make %s profit with your gold and today's listings",
+                money(env.goldTarget))
+        end
+        return strengths, string.format("%s after risk, short of your %s goal (your gold and today's listings)",
+            money(net), money(env.goldTarget))
     end
     local ahActions = 0
     for _, c in ipairs(plan.actions) do
@@ -275,17 +293,27 @@ end
 
 --- Build all four plans.
 --- env = { data, own, neutral (house tables), gold, goldTarget, windowDays, maxCapital,
----         sessionMinutes, travelMinutes, historyDays, learningDays, learning, stale }
+---         sessionMinutes, travelMinutes, historyDays, learningDays, learning, stale,
+---         skip = { ["key@own|neutral"] = true } (buys not to plan) }
 --- goldTarget is profit to make, not a balance to reach.
 --- Copper throughout; maxCapital 0 means "no cap" (the low-risk plan then uses a quarter of
 --- your gold).
 function Plans.BuildAll(env)
     local Candidates = ns.Candidates
-    local cache = {}
+    local cache, shortlist = {}, nil
+    local skip = env.skip or {}
     local function candidatesFor(days)
         if not cache[days] then
             local ctx = Candidates.Context(env.data, env.own, env.neutral, days)
-            cache[days] = { ctx = ctx, list = Candidates.Generate(ctx) }
+            shortlist = shortlist or Candidates.Shortlist(ctx) -- the same for every window
+            -- Buys you skipped ("key@house") stay out until newer data (Core.lua decides).
+            local list = {}
+            for _, c in ipairs(Candidates.Generate(ctx, shortlist)) do
+                if not skip[c.key .. "@" .. c.src] then
+                    list[#list + 1] = c
+                end
+            end
+            cache[days] = { ctx = ctx, list = list }
         end
         return cache[days].ctx, cache[days].list
     end

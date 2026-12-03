@@ -14,5 +14,10 @@ Core\DataFile.lua
 Planner\Market.lua
 Planner\Candidates.lua
 Planner\Plans.lua
+Planner\Live.lua
+Planner\Run.lua
+UI\Style.lua
 UI\PlanWindow.lua
+UI\StepPanel.lua
+UI\MinimapButton.lua
 Core\Core.lua

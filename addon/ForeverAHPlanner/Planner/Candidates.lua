@@ -116,7 +116,11 @@ function Candidates.Evaluate(ctx, key, src, sink, maxQty)
             return nil
         end
         local cut = ctx.houses[sink].cut or 0
-        local deposit = Market.Deposit(vendorSell)
+        -- Duration: 8 h when the units should sell within 6 h, else 24 h (Market.PostHours). The
+        -- sale chance and relist count stay on the 24 h clock, so a short post only lowers the
+        -- deposit at risk. Sized first on the whole sell cap, then settled on the units bought.
+        local hours = Market.PostHours(Market.DaysToSell(dst, cap, days))
+        local deposit = Market.Deposit(vendorSell, hours)
         local pSold, failedPosts, posts = Market.SellChance(dst, days)
         local function netPerUnit(price, daysHeld)
             local net = pSold * price * (1 - cut) + (1 - pSold) * vendorSell - deposit * failedPosts
@@ -141,6 +145,8 @@ function Candidates.Evaluate(ctx, key, src, sink, maxQty)
             price = math.max(price0, Market.SellPrice(dst, Market.PriceAt(depth, units)))
         end
         local daysHeld = Market.DaysToSell(dst, units, days)
+        hours = Market.PostHours(daysHeld) -- fewer units than the cap may sell fast enough for 8 h
+        deposit = Market.Deposit(vendorSell, hours)
         local net, risk = netPerUnit(price, daysHeld)
 
         c.kind = src == sink and "flip" or "arbitrage"
@@ -150,11 +156,13 @@ function Candidates.Evaluate(ctx, key, src, sink, maxQty)
         c.pSold = pSold
         c.revenue = math.floor(units * (net + deposit * failedPosts))
         c.deposit = deposit
+        c.postHours = hours
         c.risk = math.floor(units * risk)
         c.capital = c.cost + units * deposit
         c.days = daysHeld
         c.minutes = Candidates.BUY_MINUTES + Candidates.POST_MINUTES * posts
         c.conf, c.vol, c.sellThru = dst.conf, dst.vol, dst.sellThru
+        c.value = dst.value -- the sink's market value, for the live post check
         -- Lowest price worth posting at: below this the sale no longer covers what we paid.
         c.minSell = math.ceil(c.cost / units / (1 - cut))
         c.depositLoss = math.floor(units * deposit * failedPosts)
@@ -171,8 +179,35 @@ end
 
 local SINKS = { "own", "neutral", "vendor" }
 
---- Every worthwhile action across the context's houses.
-function Candidates.Generate(ctx)
+--- The checks in Evaluate that don't depend on the selling window or quantity: false when the
+--- action can't pay in any window. `it` is the source view.
+local function viable(ctx, it, key, src, sink)
+    local Market = ns.Market
+    if sink == "vendor" then
+        local vendorSell = vendorSellOf(ctx, it.itemId)
+        return vendorSell > 0 and it.min < vendorSell
+    end
+    local dst = Market.View(ctx.fields, ctx.houses[sink], key)
+    if not dst or dst.value <= 0 or dst.soldPerDay <= 0 or dst.sellThru <= 0 or dst.conf < Candidates.MIN_CONF then
+        return false
+    end
+    if it.min * (1 + Candidates.AH_MARGIN) >= dst.value then
+        return false
+    end
+    if src ~= sink then
+        local busierSource = it.soldPerDay > dst.soldPerDay and it.qty > dst.qty
+        if busierSource and dst.value > Candidates.ARB_MAX_RATIO * it.value then
+            return false
+        end
+    end
+    return true
+end
+
+--- Every (key, src, sink) that passes the window-independent checks: a few dozen of ~20,000
+--- items. Plans evaluate several windows; scanning every item once instead of once per window
+--- is what keeps opening the plan window from freezing the game.
+function Candidates.Shortlist(ctx)
+    local Market = ns.Market
     local keys = {}
     for _, house in pairs(ctx.houses) do
         for key in pairs(house.items) do
@@ -181,15 +216,29 @@ function Candidates.Generate(ctx)
     end
     local list = {}
     for key in pairs(keys) do
-        for src in pairs(ctx.houses) do
-            for _, sink in ipairs(SINKS) do
-                if sink == "vendor" or ctx.houses[sink] then
-                    local c = Candidates.Evaluate(ctx, key, src, sink)
-                    if c then
-                        list[#list + 1] = c
+        for src, house in pairs(ctx.houses) do
+            local it = Market.View(ctx.fields, house, key)
+            if it and it.min > 0 and it.qty > 0 then
+                it.itemId = Market.ItemId(key)
+                for _, sink in ipairs(SINKS) do
+                    if (sink == "vendor" or ctx.houses[sink]) and viable(ctx, it, key, src, sink) then
+                        list[#list + 1] = { key = key, src = src, sink = sink }
                     end
                 end
             end
+        end
+    end
+    return list
+end
+
+--- Every worthwhile action for ctx's window. `shortlist` (from Candidates.Shortlist, which
+--- doesn't depend on the window) may be passed in to reuse across windows.
+function Candidates.Generate(ctx, shortlist)
+    local list = {}
+    for _, e in ipairs(shortlist or Candidates.Shortlist(ctx)) do
+        local c = Candidates.Evaluate(ctx, e.key, e.src, e.sink)
+        if c then
+            list[#list + 1] = c
         end
     end
     -- pairs() order is unspecified; sort so plans are deterministic.

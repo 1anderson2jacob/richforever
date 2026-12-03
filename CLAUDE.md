@@ -7,7 +7,7 @@ WoW Forever AH Planner. The design spec is [docs/spec.md](docs/spec.md); read th
 - `packages/shared`: the data-file contract. `format.ts` (FORMAT_VERSION, ITEM_FIELDS), `schema.ts` (zod), `lua.ts` (chunked Lua writer), `vendor-items.ts`. Exports TypeScript source directly; no build step.
 - `packages/collector`: Node 22 service. `collector.ts` orchestrates one poll; `blizzard/` (client, schemas, house mapping), `ingest/` (stream parse, normalize, aggregate, sale diff), `db/` (SQLite schema + queries), `metrics/derive.ts`, `publish/build.ts`, `server.ts`, `probe.ts` (one-shot API check).
 - `packages/sync`: downloader for Windows (.exe via Node SEA, `scripts/sea.mjs`, Task Scheduler) and macOS (bundled CJS run by Node, launchd agent). `schedule.ts` holds the per-OS scheduling.
-- `addon/ForeverAHPlanner`: Lua 5.1 addon, interface 16001. `Core/Compat.lua` holds every WoW API call; `Core/DataFile.lua` and `Planner/` (Market, Candidates, Plans) are pure Lua; `UI/` builds frames; `Core/Core.lua` wires game state to the planner and owns the slash commands. Load order is the `.toc`.
+- `addon/ForeverAHPlanner`: Lua 5.1 addon, interface 16001. `Core/Compat.lua` holds every WoW API call; `Core/DataFile.lua` and `Planner/` (Market, Candidates, Plans, Live, Run) are pure Lua; `UI/` builds frames; `Core/Core.lua` wires game state to the planner and owns the slash commands. Load order is the `.toc`.
 - `deploy/`: Dockerfile (build from repo root), compose + Caddy, `.env.example`, VM setup.
 
 ## Commands

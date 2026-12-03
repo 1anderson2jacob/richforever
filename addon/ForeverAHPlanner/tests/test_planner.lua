@@ -46,6 +46,25 @@ return function(t)
         t.eq(c.neutral, false)
     end)
 
+    t.it("posts fast sellers for 8 h, at a quarter of the deposit", function()
+        local ns, data = t.fresh()
+        local ctx = context(ns, data, 3)
+        -- 20 Mageweave sell in 20 / (0.5 x 120) = 8 h: over 6 h, so 24 h and a 50c deposit.
+        local c = ns.Candidates.Evaluate(ctx, "4338", "own", "own")
+        t.eq({ c.postHours, c.deposit }, { 24, 50 })
+        -- 10 sell in 4 h: 8 h, deposit 12c (5% of 250), so more profit per unit than at 24 h.
+        local short = ns.Candidates.Evaluate(ctx, "4338", "own", "own", 10)
+        t.eq({ short.postHours, short.deposit }, { 8, 12 })
+        t.eq(short.capital, short.cost + 10 * 12)
+        t.truthy(short.profit / short.qty > c.profit / c.qty)
+        local plans = ns.Plans.BuildAll(env(ns, data))
+        for _, step in ipairs(plans.most.steps) do
+            if step.type == "post" then
+                t.truthy(step.hours == 8 or step.hours == 24, "post steps carry their duration")
+            end
+        end
+    end)
+
     t.it("buys listings below the vendor price to sell to a vendor", function()
         local ns, data = t.fresh()
         -- A green: one listed at 1500, vendor pays 3000. Too slow to flip on the AH.
@@ -102,8 +121,10 @@ return function(t)
             types[#types + 1] = s.type .. ":" .. (s.key or s.where)
         end
         -- Ranked by profit per gold: vendor 1.0, Mageweave flip ~0.37, Golden Pearl ~0.21.
-        t.eq(types, { "buy:15226", "buy:4338", "buy:13926", "vendor:15226", "post:4338", "travel:neutral", "post:13926" })
-        t.eq(most.steps[5].depends, { 2 })
+        t.eq(types, { "travel:own", "buy:15226", "buy:4338", "buy:13926", "vendor:15226", "post:4338", "travel:neutral",
+            "post:13926" })
+        t.truthy(most.steps[1].start, "step 1 takes you to your faction's AH")
+        t.eq(most.steps[6].depends, { 3 })
     end)
 
     t.it("stops the quickest plan once the target is reached", function()
@@ -113,7 +134,10 @@ return function(t)
         t.eq(#p.actions, 1)
         local far = ns.Plans.BuildAll(env(ns, data, { goldTarget = 1000 * GOLD })).quickest
         t.eq(far.reached, nil)
-        t.eq(far.mainRisk, "Can't make 1000g profit with your gold and today's listings")
+        local net = ns.DataFile.FormatMoneyShort(far.profit - far.risk)
+        t.eq(far.mainRisk, net .. " after risk, short of your 1000g goal (your gold and today's listings)")
+        local perhour = ns.Plans.BuildAll(env(ns, data)).perhour
+        t.truthy(perhour.strengths[1]:find("per hour played, after risk$"), perhour.strengths[1])
     end)
 
     t.it("keeps every plan within the gold on hand", function()

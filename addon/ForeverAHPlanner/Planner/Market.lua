@@ -11,11 +11,17 @@ ns.Market = Market
 -- Tunables. Values marked "unverified" are open questions in docs/spec.md.
 Market.FLOOR_MV = 0.9 -- never post below 0.9 x market value
 Market.UNDERCUT = 1 -- copper below the current lowest listing
--- Deposit per unit as a share of vendor sell price, by auction duration. Measured on the
--- Alliance AH 2 Dec 2026 (C_AuctionHouse.CalculateCommodityDeposit, Iron Bar, vendor 2s:
--- 10c / 40c / 120c). Blackwater not yet measured; assumed the same.
-Market.DEPOSIT_RATES = { [12] = 0.05, [24] = 0.20, [48] = 0.60 }
-Market.POST_HOURS = 24 -- auction duration the planner assumes
+-- Deposit per unit as a share of vendor sell price, by auction duration. Forever offers 8, 24
+-- and 48 h (the post window's dropdown, 2 Dec 2026). Measured on the Alliance AH 2 Dec 2026
+-- (C_AuctionHouse.CalculateCommodityDeposit, Iron Bar, vendor 2s: 10c / 40c / 120c).
+-- Blackwater not yet measured; assumed the same.
+Market.DEPOSIT_RATES = { [8] = 0.05, [24] = 0.20, [48] = 0.60 }
+Market.POST_HOURS = 24 -- default auction duration; the relist clock in SellChance runs on it
+Market.SHORT_POST_HOURS = 8
+-- Post for 8 h instead of 24 h when the units are expected to sell within this many days
+-- (6 h: three quarters of the auction, leaving margin for a rough estimate). An 8 h post risks
+-- a quarter of the 24 h deposit; 48 h is never cheaper per hour listed, so it is not used.
+Market.SHORT_POST_MAX_DAYS = 0.25
 Market.MAX_POSTS = 3 -- relists counted inside one window
 Market.MARKET_SHARE = 0.25 -- most of an item's daily sales one plan may take
 Market.SELL_SHARE = 0.5 -- share of buyers we expect to catch while we are the lowest listing
@@ -165,9 +171,17 @@ function Market.SellChance(it, days)
     return 1 - f, failed, posts
 end
 
---- Deposit per unit per post, from the vendor sell price.
-function Market.Deposit(vendorSell)
-    return math.floor(Market.DEPOSIT_RATES[Market.POST_HOURS] * (vendorSell or 0))
+--- Deposit per unit per post, from the vendor sell price, for a post of `hours` (default 24).
+function Market.Deposit(vendorSell, hours)
+    return math.floor(Market.DEPOSIT_RATES[hours or Market.POST_HOURS] * (vendorSell or 0))
+end
+
+--- Auction duration for units expected to sell in `daysToSell`: 8 h for fast sellers, else 24 h.
+function Market.PostHours(daysToSell)
+    if daysToSell <= Market.SHORT_POST_MAX_DAYS then
+        return Market.SHORT_POST_HOURS
+    end
+    return Market.POST_HOURS
 end
 
 --- Most units one plan should sell within `days` without moving the market: 25% of expected

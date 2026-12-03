@@ -1,104 +1,272 @@
--- The plan list window (/fahp plans): one tab per plan, its summary, then its steps in order.
--- Frame construction lives here; data and game-state calls go through Compat. The planner
--- itself (Planner/*.lua) stays pure.
+-- The plan window (/fahp plans): one tab per plan; its figures (profit, risk, capital, time,
+-- selling time), strengths and main risk; then its steps as rows grouped by where you'll be.
+-- Hovering a row shows the item's tooltip and the step's details; clicking it opens the step
+-- panel on that step. On the tab you follow, rows are the followed steps, marked done /
+-- skipped / current. Frame construction lives here; game-state calls go through Compat. The
+-- planner itself (Planner/*.lua) stays pure.
 
 local _, ns = ...
 local Compat, DataFile = ns.Compat, ns.DataFile
+local Style = ns.Style
 
 local PlanWindow = {}
 ns.PlanWindow = PlanWindow
 
-local WIDTH, HEIGHT = 600, 500
+local WIDTH, HEIGHT = 620, 540
+local ROW_HEIGHT = 18
 local TAB_LABELS = { quickest = "Quickest", most = "Most by deadline", lowrisk = "Low risk", perhour = "Gold / hour" }
+local RISK_COLORS = { none = "ff9d9d9d", low = "ff20ff20", medium = "ffffcc00", high = "ffff5555" }
+-- Small icons for the followed plan's rows (fonts have no check mark or arrow).
+local ICON_DONE = "|TInterface\\RaidFrame\\ReadyCheck-Ready:14|t"
+local ICON_CURRENT = "|TInterface\\Buttons\\UI-SpellbookIcon-NextPage-Up:16|t"
 
-local money = DataFile.FormatMoneyShort
+-- Each plan's own input, edited in the window (the same settings as /fahp set).
+local INPUTS = {
+    quickest = { setting = "target", label = "Profit goal", unit = "g" },
+    most = { setting = "window", label = "Window", unit = "days" },
+    lowrisk = { setting = "capital", label = "Capital cap", unit = "g" },
+    perhour = { setting = "session", label = "Session", unit = "min" },
+}
+
+local NAME_RETRIES = 5 -- redraws, a second apart, while some rows still say "item N"
+
+local plainMoney = DataFile.FormatMoney
+local money = DataFile.FormatMoneyShort -- plain, for gray subtext
+local coins = Style.MoneyShort
 local frame, selected, result
 
 local function gold(text)
     return "|cffffd100" .. text .. "|r"
 end
 
-local function gray(text)
-    return "|cff9d9d9d" .. text .. "|r"
-end
-
-local function itemName(itemId)
-    local name = Compat.ItemName(itemId)
-    if not name then
-        Compat.RequestItem(itemId)
-        return "item " .. itemId
-    end
-    return name
-end
-
-local function placeName(where)
-    if where == "neutral" then
-        return "Blackwater AH"
-    end
-    local faction = result and result.own and result.own.faction or ""
-    return (faction:gsub("^%l", string.upper)) .. " AH"
-end
+local gray = Style.Gray
 
 local function hoursText(days)
     local h = days * 24
     if h < 1 then
         return "under an hour"
     elseif h < 48 then
-        return string.format("~%d h", math.floor(h + 0.5))
+        return string.format("%d h", math.floor(h + 0.5))
     end
-    return string.format("~%.1f days", days)
+    return string.format("%.1f days", days)
 end
 
---- One line per step, numbered. `travelMinutes` is the planned Blackwater round trip.
+--- One line per step, numbered, action words colored (UI/Style.lua). `travelMinutes` is the
+--- planned Blackwater round trip. Used for /fahp plans chat.
 function PlanWindow.StepLines(plan, travelMinutes)
     local lines = {}
     for i, s in ipairs(plan.steps) do
-        local text
-        if s.type == "buy" then
-            text = string.format("Buy up to %d x %s at %s or less  %s", s.qty, itemName(s.itemId), money(s.price),
-                gray("(" .. placeName(s.where) .. ", about " .. money(s.action.avgBuy) .. " each)"))
-        elseif s.type == "post" then
-            text = string.format("Post %d x %s at %s  %s", s.qty, itemName(s.itemId), money(s.price),
-                gray("(" .. placeName(s.where) .. ", not below " .. money(s.minPrice) .. ")"))
-        elseif s.type == "vendor" then
-            text = string.format("Sell %d x %s to a vendor for %s each", s.qty, itemName(s.itemId), money(s.price))
-        elseif s.type == "travel" and s.where == "neutral" then
-            text = "|cff66bbffGo to a Blackwater AH|r " .. gray(string.format(
-                "(Booty Bay, Gadgetzan or Everlook; round trip planned at %d min, /fahp set travel)", travelMinutes))
-        elseif s.type == "travel" then
-            text = "|cff66bbffGo back to the " .. placeName(s.where) .. "|r"
-        end
-        lines[#lines + 1] = string.format("%d. %s", i, text or s.type)
+        lines[i] = string.format("%d. %s", i, Style.StepText(s, { travelMinutes = travelMinutes }))
     end
     return lines
 end
 
-local function summaryText(plan, env)
-    local lines = {}
-    lines[#lines + 1] = gold(plan.title)
-    if plan.kind == "quickest" then
-        lines[1] = lines[1] .. gray("  goal: make " .. money(env.goldTarget) .. " profit (/fahp set target)")
-    elseif plan.kind == "most" then
-        lines[1] = lines[1] .. gray(string.format("  window %d days", env.windowDays))
-    elseif plan.kind == "lowrisk" then
-        lines[1] = lines[1] .. gray("  capital cap " .. money(plan.capitalCap))
-    elseif plan.kind == "perhour" then
-        lines[1] = lines[1] .. gray(string.format("  session %d min", env.sessionMinutes))
+--- The plan's name, and whether you follow it. Its input sits to the right (INPUTS).
+local function headerText(plan, following)
+    local text = gold(plan.title)
+    if plan.kind == "lowrisk" then
+        text = text .. gray("  cap in use " .. money(plan.capitalCap))
     end
-    if #plan.actions > 0 then
-        lines[#lines + 1] = string.format("Expected profit %s  |  risk %s (%s)  |  capital %s",
-            gold(money(plan.profit)), money(plan.risk), plan.riskLevel, money(plan.capital))
-        lines[#lines + 1] = string.format("Your time ~%d min  |  sells in %s  |  %d actions",
-            math.ceil(plan.minutes), hoursText(plan.days), #plan.actions)
-        for _, s in ipairs(plan.strengths) do
-            lines[#lines + 1] = "|cff20ff20+|r " .. s
-        end
+    if following then
+        text = text .. gray(string.format("  |  following: %d of %d steps done", following.finished, following.total))
+    end
+    return text
+end
+
+--- The five figures under the header, as { label, value }.
+local function stats(plan)
+    return {
+        { "PROFIT", coins(plan.profit) },
+        { "RISK", coins(plan.risk) .. " |c" .. (RISK_COLORS[plan.riskLevel] or "ffffffff") .. plan.riskLevel .. "|r" },
+        { "CAPITAL", coins(plan.capital) },
+        { "YOUR TIME", string.format("%d min", math.ceil(plan.minutes)) },
+        { "SELLS IN", hoursText(plan.days) },
+    }
+end
+
+--- Strengths on one line, the main risk on the next.
+local function bulletsText(plan)
+    local parts = {}
+    for _, s in ipairs(plan.strengths) do
+        parts[#parts + 1] = "|cff20ff20+|r " .. s
+    end
+    local lines = {}
+    if #parts > 0 then
+        lines[1] = table.concat(parts, "    ")
     end
     lines[#lines + 1] = "|cffff8020!|r " .. plan.mainRisk
     return table.concat(lines, "\n")
 end
 
-local function render()
+--- A step's details for its tooltip: what the row leaves out.
+local function detailLines(step, travelMinutes)
+    local lines = { Style.StepText(step) }
+    if step.type == "buy" then
+        if step.avgBuy then
+            lines[#lines + 1] = gray("About " .. plainMoney(step.avgBuy) .. " each; the most to pay is "
+                .. plainMoney(step.price) .. ".")
+        end
+    elseif step.type == "post" then
+        lines[#lines + 1] = gray(string.format("Post for %d h. Below %s the sale loses money.", step.hours or 24,
+            plainMoney(step.minPrice or 0)))
+    elseif step.type == "vendor" then
+        lines[#lines + 1] = gray("Any vendor buys it.")
+    elseif step.type == "travel" and step.where == "neutral" then
+        lines[#lines + 1] = gray(string.format("Booty Bay, Gadgetzan or Everlook. Round trip planned at %d min"
+            .. " (/fahp set travel).", travelMinutes or 0))
+    end
+    return lines
+end
+
+--- The rows to draw, one per step; trip steps ("Go to ...") span the row.
+local function rowsFor(steps)
+    local rows = {}
+    for _, s in ipairs(steps) do
+        rows[#rows + 1] = { step = s }
+    end
+    return rows
+end
+
+local function rowCells(row)
+    local function cell(justify, x, width)
+        local fs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        fs:SetPoint("LEFT", row, "LEFT", x, 0)
+        fs:SetWidth(width)
+        fs:SetJustifyH(justify)
+        fs:SetWordWrap(false)
+        return fs
+    end
+    row.mark = cell("CENTER", 0, 18)
+    row.num = cell("RIGHT", 18, 22)
+    row.action = cell("LEFT", 46, 34)
+    row.item = cell("LEFT", 84, 316)
+    row.price = cell("RIGHT", 404, 92)
+    row.extra = cell("LEFT", 502, 52)
+    row.heading = cell("LEFT", 18, 530)
+end
+
+--- Fill a row: a step (with its followed status when `run` is given) or a heading.
+local function fillRow(row, entry, run, current)
+    local s = entry.step
+    for _, k in ipairs({ "mark", "num", "action", "item", "price", "extra", "heading" }) do
+        row[k]:SetText("")
+    end
+    row:SetAlpha(1)
+    row.entry = entry
+    row.heading:SetPoint("LEFT", row, "LEFT", 18, 0)
+    if not s then
+        row.heading:SetText(gold(string.upper(entry.heading)))
+        return
+    end
+    if run then
+        if s.status == "done" then
+            row.mark:SetText(ICON_DONE)
+            row:SetAlpha(0.5)
+        elseif s.status == "skipped" then
+            row:SetAlpha(0.35)
+        elseif current == s.index then
+            row.mark:SetText(ICON_CURRENT)
+        end
+    end
+    row.num:SetText(gray(tostring(s.index)))
+    if s.type == "travel" then
+        row.heading:SetPoint("LEFT", row, "LEFT", 46, 0)
+        row.heading:SetText(Style.TravelText(s) .. (s.status == "skipped" and gray("  skipped") or ""))
+        return
+    end
+    row.action:SetText(Style.Action(s.type))
+    row.item:SetText(string.format("%d x %s", s.qty, Style.ItemText(s.itemId)))
+    row.price:SetText(Style.Money(s.price))
+    if s.status == "skipped" then
+        row.extra:SetText(gray("skipped"))
+    elseif s.type == "buy" then
+        row.extra:SetText(gray("max"))
+    elseif s.type == "post" then
+        row.extra:SetText(gray((s.hours or 24) .. " h"))
+    elseif s.type == "vendor" then
+        row.extra:SetText(gray("each"))
+    end
+end
+
+local function onRowEnter(row)
+    local entry = row.entry
+    if not (entry and entry.step) then
+        return
+    end
+    local lines = detailLines(entry.step, result and result.env and result.env.travelMinutes)
+    lines[#lines + 1] = Style.Yellow(row.followed and "Click: show it in the step panel."
+        or "Follow this plan to track its steps.")
+    Compat.ShowTooltip(row, entry.step.itemId, lines)
+end
+
+local function onRowClick(row)
+    local entry = row.entry
+    if not (entry and entry.step) then
+        return
+    end
+    if row.followed then
+        ns.StepPanel.ShowStep(entry.step.index)
+    else
+        Compat.Print("Follow this plan (the Follow button) to track its steps.")
+    end
+end
+
+local function getRow(i)
+    local row = frame.rows[i]
+    if not row then
+        row = CreateFrame("Button", nil, frame.content)
+        row:SetSize(WIDTH - 52, ROW_HEIGHT)
+        row:SetPoint("TOPLEFT", frame.content, "TOPLEFT", 0, -(i - 1) * ROW_HEIGHT)
+        row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+        local stripe = row:CreateTexture(nil, "BACKGROUND")
+        stripe:SetAllPoints()
+        stripe:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.04 or 0)
+        rowCells(row)
+        row:SetScript("OnEnter", onRowEnter)
+        row:SetScript("OnLeave", Compat.HideTooltip)
+        row:SetScript("OnClick", onRowClick)
+        frame.rows[i] = row
+    end
+    return row
+end
+
+local nameRetries = 0
+local render
+
+--- Some item names hadn't loaded: redraw shortly. The client's GET_ITEM_INFO_RECEIVED usually
+--- triggers this, but in game some names stayed "item N" without it (2 Dec 2026).
+local function retryNames(steps)
+    for _, s in ipairs(steps) do
+        if s.itemId and not Compat.ItemName(s.itemId) then
+            if nameRetries < NAME_RETRIES then
+                nameRetries = nameRetries + 1
+                Compat.After(1, function()
+                    render()
+                end)
+            end
+            return
+        end
+    end
+end
+
+local function renderRows(steps, following)
+    local rows = rowsFor(steps)
+    local current = following and following.current
+    for i, entry in ipairs(rows) do
+        local row = getRow(i)
+        row.followed = following ~= nil
+        fillRow(row, entry, following and following.run, current)
+        row:Show()
+    end
+    for i = #rows + 1, #frame.rows do
+        frame.rows[i]:Hide()
+    end
+    frame.empty:SetText(#steps == 0 and gray("No steps.") or "")
+    frame.content:SetHeight(math.max(1, #rows * ROW_HEIGHT))
+    retryNames(steps)
+end
+
+render = function()
     if not frame or not frame:IsShown() then
         return
     end
@@ -109,18 +277,38 @@ local function render()
             tab:Enable()
         end
     end
+    local input = INPUTS[selected]
+    frame.inputLabel:SetText(gray(input.label))
+    frame.inputUnit:SetText(gray(input.unit))
+    if not frame.input:HasFocus() then -- don't overwrite what you're typing
+        frame.input:SetText(tostring(ns.GetSetting(input.setting)))
+    end
+    local plan = result.plans and result.plans[selected]
+    local following = ns.StepPanel.Following()
+    local followingThis = following ~= nil and following.kind == selected
+    frame.follow:SetText(followingThis and "Stop" or "Follow")
+    frame.follow:SetEnabled(followingThis or (plan ~= nil and #plan.steps > 0))
     if not result.plans then
-        frame.summary:SetText("|cffff5555" .. result.error .. "|r")
-        frame.steps:SetText("")
+        frame.header:SetText("|cffff5555" .. result.error .. "|r")
+        for _, st in ipairs(frame.stats) do
+            st.label:SetText("")
+            st.value:SetText("")
+        end
+        frame.bullets:SetText("")
+        renderRows({}, nil)
         frame.footer:SetText("")
         return
     end
-    local plan = result.plans[selected]
-    frame.summary:SetText(summaryText(plan, result.env))
-    local steps = PlanWindow.StepLines(plan, result.env.travelMinutes)
-    frame.steps:SetText(#steps > 0 and table.concat(steps, "\n") or gray("No steps."))
-    frame.content:SetHeight(math.max(1, frame.steps:GetStringHeight() + 8))
-    frame.footer:SetText(gray(result.footer .. "  |  Inputs: /fahp set"))
+    frame.header:SetText(headerText(plan, followingThis and following or nil))
+    local figures = #plan.actions > 0 and stats(plan) or {}
+    for i, st in ipairs(frame.stats) do
+        st.label:SetText(figures[i] and gray(figures[i][1]) or "")
+        st.value:SetText(figures[i] and figures[i][2] or "")
+    end
+    frame.bullets:SetText(bulletsText(plan))
+    -- The tab you follow lists the steps you're following (with anything a replan kept).
+    renderRows(followingThis and following.steps or plan.steps, followingThis and following or nil)
+    frame.footer:SetText(gray(result.footer))
 end
 
 --- Re-render soon after item names arrive from the server (several come at once).
@@ -134,6 +322,20 @@ local function renderSoon()
         pending = false
         render()
     end)
+end
+
+--- Save what's typed in the plan's input box, if it changed. A bad value is reported and left
+--- unsaved (the box shows the saved value again on the next redraw).
+local function applyInput()
+    local setting = INPUTS[selected].setting
+    local typed = tonumber(frame.input:GetText())
+    if typed == ns.GetSetting(setting) then
+        return
+    end
+    local ok, message = ns.SetSetting(setting, typed)
+    if not ok then
+        Compat.Print(message)
+    end
 end
 
 local function create()
@@ -152,11 +354,26 @@ local function create()
     title:SetPoint("TOP", f, "TOP", 0, -5)
     title:SetText("Forever AH Planner: plans")
 
+    -- The step panel, as a map icon in the title bar's left corner (the panel has a Plans icon).
+    local steps = CreateFrame("Button", nil, f)
+    steps:SetSize(18, 18)
+    steps:SetPoint("TOPLEFT", f, "TOPLEFT", 6, -3)
+    steps:SetNormalTexture("Interface\\Icons\\INV_Misc_Map_01")
+    steps:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+    steps:SetScript("OnClick", function()
+        ns.StepPanel.ToggleShown()
+    end)
+    steps:SetScript("OnEnter", function(self)
+        Compat.ShowTooltip(self, nil, { "Steps", "Open or close the step panel." })
+    end)
+    steps:SetScript("OnLeave", Compat.HideTooltip)
+    steps.iconName = "steps" -- for the tests
+
     f.tabs = {}
     local x = 12
     for _, kind in ipairs(ns.Plans.ORDER) do
         local tab = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-        tab:SetSize(138, 22)
+        tab:SetSize(144, 22)
         tab:SetPoint("TOPLEFT", f, "TOPLEFT", x, -30)
         tab:SetText(TAB_LABELS[kind])
         tab:SetScript("OnClick", function()
@@ -164,45 +381,141 @@ local function create()
             render()
         end)
         f.tabs[kind] = tab
-        x = x + 144
+        x = x + 150
     end
 
-    local summary = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    summary:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -62)
-    summary:SetWidth(WIDTH - 32)
-    summary:SetJustifyH("LEFT")
-    summary:SetJustifyV("TOP")
-    summary:SetSpacing(2)
-    f.summary = summary
+    local header = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    header:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -62)
+    header:SetWidth(WIDTH - 230)
+    header:SetJustifyH("LEFT")
+    header:SetWordWrap(false)
+    f.header = header
+
+    -- The plan's input (goal, window, cap, session): Enter applies it and rebuilds the plans.
+    local unit = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    unit:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -64)
+    unit:SetWidth(30)
+    unit:SetJustifyH("LEFT")
+    f.inputUnit = unit
+    local input = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
+    input:SetSize(64, 20)
+    input:SetPoint("RIGHT", unit, "LEFT", -4, 0)
+    input:SetAutoFocus(false)
+    input:SetNumeric(true)
+    input:SetMaxLetters(7)
+    -- Enter, or leaving the box (clicking Replan, Follow or anywhere else), applies what you
+    -- typed; Escape puts the saved value back. Clicking a button takes the focus away before its
+    -- click runs, so applying on focus loss is what makes Replan use a value typed without Enter.
+    input:SetScript("OnEnterPressed", function(self)
+        self:ClearFocus()
+    end)
+    local cancelled = false
+    input:SetScript("OnEscapePressed", function(self)
+        cancelled = true
+        self:ClearFocus()
+    end)
+    input:SetScript("OnEditFocusLost", function()
+        if not cancelled then
+            applyInput()
+        end
+        cancelled = false
+        PlanWindow.Refresh() -- the plans' cache key includes the settings; shows the saved value
+    end)
+    input:SetScript("OnEnter", function(self)
+        local _, def = ns.GetSetting(INPUTS[selected].setting)
+        Compat.ShowTooltip(self, nil, { INPUTS[selected].label, def.help .. ". Press Enter to apply." })
+    end)
+    input:SetScript("OnLeave", Compat.HideTooltip)
+    f.input = input
+    local inputLabel = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    inputLabel:SetPoint("RIGHT", input, "LEFT", -8, 0)
+    f.inputLabel = inputLabel
+
+    -- Five figures in a row: small gray label over a large value.
+    f.stats = {}
+    local columnWidth = math.floor((WIDTH - 32) / 5)
+    for i = 1, 5 do
+        local label = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        label:SetPoint("TOPLEFT", f, "TOPLEFT", 16 + (i - 1) * columnWidth, -86)
+        local value = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
+        value:SetPoint("TOPLEFT", label, "BOTTOMLEFT", 0, -2)
+        value:SetWidth(columnWidth - 6)
+        value:SetJustifyH("LEFT")
+        value:SetWordWrap(false)
+        f.stats[i] = { label = label, value = value }
+    end
+
+    local bullets = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    bullets:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -126)
+    bullets:SetWidth(WIDTH - 32)
+    bullets:SetJustifyH("LEFT")
+    bullets:SetJustifyV("TOP")
+    bullets:SetSpacing(3)
+    f.bullets = bullets
 
     local scroll = CreateFrame("ScrollFrame", nil, f, "UIPanelScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -170)
+    scroll:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -168)
     scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -32, 40)
     local content = CreateFrame("Frame", nil, scroll)
     content:SetSize(WIDTH - 52, 1)
     scroll:SetScrollChild(content)
     f.content = content
-
-    local steps = content:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    steps:SetPoint("TOPLEFT", content, "TOPLEFT", 2, -2)
-    steps:SetWidth(WIDTH - 56)
-    steps:SetJustifyH("LEFT")
-    steps:SetJustifyV("TOP")
-    steps:SetSpacing(3)
-    f.steps = steps
+    f.rows = {}
+    local empty = content:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    empty:SetPoint("TOPLEFT", content, "TOPLEFT", 4, -4)
+    f.empty = empty
 
     local refresh = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
     refresh:SetSize(90, 22)
     refresh:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 10)
     refresh:SetText("Replan")
     refresh:SetScript("OnClick", function()
-        PlanWindow.Refresh()
+        applyInput() -- a value typed without Enter counts too
+        frame.input:ClearFocus()
+        -- Replan on the plan you follow updates its steps too.
+        local following = ns.StepPanel.Following()
+        if following and following.kind == selected then
+            ns.StepPanel.ReplanNow()
+        else
+            PlanWindow.Refresh(true)
+        end
     end)
+
+    local follow = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+    follow:SetSize(90, 22)
+    follow:SetPoint("RIGHT", refresh, "LEFT", -6, 0)
+    follow:SetText("Follow")
+    follow:SetScript("OnClick", function()
+        local following = ns.StepPanel.Following()
+        local plan = result and result.plans and result.plans[selected]
+        if following and following.kind == selected then
+            ns.StepPanel.Stop()
+        elseif plan and #plan.steps > 0 then
+            ns.StepPanel.Start(plan) -- replaces a plan followed on another tab
+        end
+    end)
+    f.follow = follow
+
+    -- Load the latest data the sync downloaded (it can't be fetched from inside the game).
+    local reload = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+    reload:SetSize(100, 22)
+    reload:SetPoint("RIGHT", follow, "LEFT", -6, 0)
+    reload:SetText("Reload data")
+    reload:SetScript("OnClick", function()
+        PlanWindow.ReloadData()
+    end)
+    reload:SetScript("OnEnter", function(self)
+        Compat.ShowTooltip(self, nil, { "Reload data", "Reloads the UI (like /reload) to load the newest data file."
+            .. " The sync on your computer downloads one every 15 minutes; addons can't fetch it themselves."
+            .. " Your plan progress and settings are kept." })
+    end)
+    reload:SetScript("OnLeave", Compat.HideTooltip)
 
     local footer = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     footer:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 16, 16)
-    footer:SetPoint("RIGHT", refresh, "LEFT", -8, 0)
+    footer:SetPoint("RIGHT", reload, "LEFT", -8, 0)
     footer:SetJustifyH("LEFT")
+    footer:SetWordWrap(false)
     f.footer = footer
 
     f:SetScript("OnShow", function(self)
@@ -216,15 +529,46 @@ local function create()
     return f
 end
 
---- Rebuild the plans from the current gold and data, then redraw.
-function PlanWindow.Refresh()
-    result = ns.BuildPlans()
+--- Rebuild the plans (reusing the last ones while gold, data and settings are unchanged, unless
+--- `force`), then redraw.
+function PlanWindow.Refresh(force)
+    nameRetries = 0
+    result = ns.BuildPlans(force)
     render()
 end
 
---- Open (or close, if open) the window. Returns false and the error when the frame can't be
+--- Redraw without replanning (e.g. after you start or stop following a plan).
+function PlanWindow.Render()
+    if result then
+        render()
+    end
+end
+
+--- Reload the UI to load the newest data file; this window opens again on the same tab after.
+function PlanWindow.ReloadData()
+    ForeverAHPlannerDB.ui = ForeverAHPlannerDB.ui or {}
+    ForeverAHPlannerDB.ui.reopenPlans = PlanWindow.IsShown() and (selected or "most") or nil
+    Compat.ReloadUI()
+end
+
+--- At login: reopen the window if Reload data closed it.
+function PlanWindow.OnLogin()
+    local ui = ForeverAHPlannerDB.ui
+    local kind = ui and ui.reopenPlans
+    if kind then
+        ui.reopenPlans = nil
+        PlanWindow.Toggle(kind)
+    end
+end
+
+function PlanWindow.IsShown()
+    return frame ~= nil and frame:IsShown()
+end
+
+--- Open (or close, if open) the window. With `kind`, open on that plan's tab, or switch to it
+--- when the window is open on another. Returns false and the error when the frame can't be
 --- built, e.g. a template missing on this client; the caller then prints plans to chat.
-function PlanWindow.Toggle()
+function PlanWindow.Toggle(kind)
     if not frame then
         local ok, made = pcall(create)
         if not ok then
@@ -232,11 +576,15 @@ function PlanWindow.Toggle()
         end
         frame = made
     end
-    if frame:IsShown() then
+    if frame:IsShown() and (kind == nil or kind == selected) then
         frame:Hide()
         return true
     end
-    selected = selected or "most"
+    selected = kind or selected or "most"
+    if frame:IsShown() then
+        render()
+        return true
+    end
     frame:Show()
     PlanWindow.Refresh()
     return true

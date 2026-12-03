@@ -10,7 +10,7 @@ local function defaults()
     return {
         version = DB_VERSION,
         -- Per character ("Name-Realm"): { ruleset, faction } seen at login, plus
-        -- rulesetOverride when set with /fahp ruleset.
+        -- rulesetOverride when set with /fahp ruleset, and run: the plan being followed.
         chars = {},
         settings = {
             changeProfessions = "no", -- "no" | "alts" | "any"
@@ -29,6 +29,9 @@ local function charState()
     chars[key] = chars[key] or {}
     return chars[key]
 end
+--- This character's saved state; `run` is the plan being followed (UI/StepPanel.lua),
+--- `skipped` the buys you skipped ({ ["key@house"] = when }).
+ns.CharState = charState
 
 --- The character's ruleset and where it came from: "set manually", "detected", or nil
 --- (then HousesFor falls back to the file's only ruleset, if it has just one).
@@ -89,9 +92,13 @@ local function printStatus()
         DataFile.FormatAge(Compat.Now() - own.snapshotAt), neutral and "yes" or "not in file"))
 end
 
+local lastKey, lastResult -- the last plans built, reused while nothing they depend on changed
+
 --- Everything the planner needs from the game, then all four plans. Returns
---- { plans, env, own, footer } or { error = text }.
-function ns.BuildPlans()
+--- { plans, env, own, footer } or { error = text }. Reuses the last plans while the data file,
+--- house, gold and settings are unchanged (opening the window must not rebuild); `force`
+--- (Replan) always rebuilds.
+function ns.BuildPlans(force)
     local own, neutral, check, err = currentHouses()
     if not check.ok then
         return { error = DataFile.ReasonText(check.reason) }
@@ -102,6 +109,25 @@ function ns.BuildPlans()
     end
     local data = FAHP_Data
     local settings = ForeverAHPlannerDB.settings
+    -- Buys you skipped stay out of new plans until a data file built after you skipped them
+    -- loads: the file that planned them showed listings that were gone when you looked.
+    local skipped, skip, skipKeys = charState().skipped or {}, {}, {}
+    for k, at in pairs(skipped) do
+        if at >= (data.generatedAt or 0) then
+            skip[k] = true
+            skipKeys[#skipKeys + 1] = k
+        else
+            skipped[k] = nil
+        end
+    end
+    table.sort(skipKeys)
+    local key = table.concat({ tostring(data.generatedAt), tostring(own.id), tostring(neutral and neutral.id),
+        table.concat(skipKeys, ","),
+        Compat.PlayerMoney(), settings.goldTargetCopper, settings.windowDays, settings.maxCapitalCopper,
+        settings.timeBudgetMinutes, settings.travelMinutes }, "|")
+    if not force and key == lastKey and lastResult then
+        return lastResult
+    end
     local env = {
         data = data,
         own = own,
@@ -116,10 +142,13 @@ function ns.BuildPlans()
         learningDays = DataFile.LEARNING_DAYS,
         learning = check.learning,
         stale = check.stale,
+        skip = skip,
     }
     local footer = string.format("Data %s old, %d days of history, gold %s", DataFile.FormatAge(check.age),
         env.historyDays, DataFile.FormatMoneyShort(env.gold))
-    return { plans = ns.Plans.BuildAll(env), env = env, own = own, footer = footer }
+    lastKey = key
+    lastResult = { plans = ns.Plans.BuildAll(env), env = env, own = own, footer = footer }
+    return lastResult
 end
 
 --- Plans as chat lines, for when the window can't open.
@@ -178,12 +207,27 @@ local function setOption(arg)
         end
         return
     end
-    if n < def.min or n > def.max then
-        Compat.Print(string.format("%s must be between %s and %s %s.", name, def.min, def.max, def.unit))
-        return
+    local _, message = ns.SetSetting(string.lower(name), n)
+    Compat.Print(message)
+end
+
+--- A plan input in its unit (gold, days, minutes) and its definition { unit, min, max, help }.
+function ns.GetSetting(name)
+    local def = SETTINGS[name]
+    return ForeverAHPlannerDB.settings[def.key] / def.scale, def
+end
+
+--- Set a plan input (target, window, capital, session, travel) in its unit. Returns ok and a
+--- message to show.
+function ns.SetSetting(name, n)
+    local def = SETTINGS[name]
+    if not def or type(n) ~= "number" then
+        return false, "Enter a number."
+    elseif n < def.min or n > def.max then
+        return false, string.format("%s must be between %s and %s %s.", name, def.min, def.max, def.unit)
     end
-    settings[def.key] = math.floor(n * def.scale + 0.5)
-    Compat.Print(string.format("%s set to %s %s.", name, n, def.unit))
+    ForeverAHPlannerDB.settings[def.key] = math.floor(n * def.scale + 0.5)
+    return true, string.format("%s set to %s %s.", name, n, def.unit)
 end
 
 local RULESETS = { "pvp", "normal", "hardcore", "rp", "rp-pvp" }
@@ -217,11 +261,24 @@ local function handleSlash(msg)
         setOption(arg)
     elseif cmd == "ruleset" then
         setRuleset(string.lower(arg))
+    elseif cmd == "step" then
+        ns.StepPanel.Toggle()
+    elseif cmd == "stop" then
+        ns.StepPanel.Stop()
+    elseif cmd == "minimap" then
+        ns.MinimapButton.Toggle()
+    elseif cmd == "debug" then
+        ns.debug = not ns.debug
+        Compat.Print("Debug output " .. (ns.debug and "on" or "off") .. ".")
+        if ns.debug and #ns.StepPanel.unregistered > 0 then
+            Compat.Print("Events this client doesn't know: " .. table.concat(ns.StepPanel.unregistered, ", "))
+        end
     elseif cmd == "reset" then
         ForeverAHPlannerDB = defaults()
         Compat.Print("Saved settings reset.")
     else
-        Compat.Print("Commands: /fahp status | /fahp plans [chat] | /fahp set | /fahp ruleset <name|auto> | /fahp reset")
+        Compat.Print("Commands: /fahp status | /fahp plans [chat] | /fahp step | /fahp stop | /fahp set"
+            .. " | /fahp minimap | /fahp ruleset <name|auto> | /fahp debug | /fahp reset")
     end
 end
 
@@ -246,6 +303,9 @@ frame:SetScript("OnEvent", function(self, event, arg1)
         local state = charState()
         state.ruleset = DataFile.RulesetFromRules(Compat.RulesetFlags())
         state.faction = Compat.PlayerFaction()
+        ns.StepPanel.OnLogin()
+        ns.PlanWindow.OnLogin()
+        ns.MinimapButton.OnLogin()
         local check = DataFile.Check(FAHP_Data, Compat.Now())
         if not check.ok then
             Compat.Print(DataFile.ReasonText(check.reason))

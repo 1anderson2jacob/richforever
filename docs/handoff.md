@@ -1,6 +1,6 @@
 # Handoff: phase 2 in progress
 
-Updated 2 Dec 2026, after milestone 2a. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the 2a **[impl]** notes). It is a snapshot; the spec is the source of truth.
+Updated 3 Dec 2026: milestone 2b built and mostly checked in game, plus a round of UI work. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the 2a and 2b **[impl]** notes). It is a snapshot; the spec is the source of truth.
 
 ## Where things stand
 
@@ -13,13 +13,37 @@ Updated 2 Dec 2026, after milestone 2a. Read this first, then [CLAUDE.md](../CLA
 
 The user plays **Roleplay Alliance** on macOS. They commit and push themselves: give them a paste-ready `git add / commit / push` block and say whether the VM needs `git pull` or a rebuild.
 
-## Next: 2b (AH step panel + live checks)
+## 2b (AH step panel + live checks): built 2 Dec 2026, in-game check pending
 
-**Redesigned after in-game tests on 2 Dec 2026 (spec: "AH queries" under In-game client, and "Phase 2b design" under Addon):** addon code cannot start AH searches on Forever (they are sent and never answered, and jam the queue until a client restart), nor write the search box. So 2b is "guide, don't drive": the panel prints each step's item as a chat link, the user shift-clicks it and presses the window's Search, the panel reads the loaded listings and checks the step (each 2a step stores `price`, `minPrice`, `depends`), and the user buys and posts with the window's buttons while the panel follows events.
+"Guide, don't drive" (spec: "AH queries", and "Phase 2b [impl]" under Addon). Built and tested offline (47 Lua tests, including a smoke test that walks a plan through a simulated AH visit and fails if addon code ever calls `SendSearchQuery` / `SendBrowseQuery`):
 
-Still to verify in game while building 2b: reading `GetCommoditySearchResultInfo` after the user opens an item (field names), non-commodity results (`GetItemSearchResultInfo`), and the events for a finished purchase and a created auction. Test snippets must never call `SendSearchQuery` / `SendBrowseQuery` (that jams the user's AH until restart). Blackwater's deposit is still unmeasured: `/run print(C_AuctionHouse.CalculateCommodityDeposit(3575,2,10))` at a neutral AH (400 means the same rates as Alliance).
+- `Planner/Live.lua` (pure): buy and post checks against loaded listings; item keys from links.
+- `Planner/Run.lua` (pure): the followed plan, saved per character; progress, retarget, skip cascades.
+- `UI/StepPanel.lua`: panel docked to `AuctionHouseFrame`; events; bag-count tracking; search watchdog.
+- Plan window **Follow** button; `/fahp step`, `/fahp stop`, `/fahp debug`.
 
-Later: **2c** detection + crafting (gold, bags, bank, mail per character; professions and recipes; Craft and Convert steps, using the published `recipes`), **2d** investments + scheduling.
+**In-game checklist** (the user reports with screenshots; `/fahp debug` on first):
+
+1. `/fahp plans` → Follow. Chat shows "Following …" and step 1 with an item link.
+2. **Verified 2 Dec 2026** (panel docks; side `own`). Open the Alliance AH: the panel docks to the right of the window; debug prints `auction house side: own`. At a Blackwater auctioneer it must print `neutral` (goblins: `UnitFactionGroup("npc")` assumed nil).
+3. **Verified 2 Dec 2026** with Heavy Leather Ball (a commodity on Forever: listed by price with seller counts) and Copper Bar (commodity rows read: `unitPrice`, `quantity`, `numOwnerItems` present). Shift-click the link, Search, click the item: debug prints `results for <id>: N rows`; the panel's "Live:" line appears with sensible numbers (commodity: `unitPrice`, `quantity`, `numOwnerItems`).
+   Also verified 2 Dec 2026: the panel without a plan ("press Follow") and the plan window's Follow / Stop toggle.
+4. **Verified 2 Dec 2026:** Scalping Tomahawk of the Monkey: the link `item:4561::::::::44:1484:::1:12721::::::` carries bonus id 12721 in the API's numbering, the addon keys it `4561:12721`, and that key is in the data file (3 listed, 3 rows loaded). The browse `itemKey.itemSuffix` (14455) is a different id space and is not used.
+5. First try 2 Dec 2026 (1 Heavy Leather Ball, then Done): purchases arrive by **mail** on Forever, so bag-count buy tracking saw nothing. Buys now count `COMMODITY_PURCHASED` / `ITEM_PURCHASED` (debug prints each); plan order stays buys-then-posts per AH (one mailbox trip). Second try (2 Superior Healing Potions): no `COMMODITY_PURCHASED`; "Bought" moved only at the mailbox (bag fallback). Now also listening to `COMMODITY_PURCHASE_SUCCEEDED` (reads the buy dialog), the "won" notification and `AUCTION_HOUSE_PURCHASE_COMPLETED`. Third try: `COMMODITY_PURCHASE_SUCCEEDED` and `COMMODITY_WON` both fire (buy tracking verified for commodities), but the step ended early: the live check retargeted on the listings the window reloads after a purchase. Fixed (retarget only before the first purchase). **Verified 2 Dec 2026** (2 of 28 Superior Healing Potions): "Bought 2 of 28" at once, step stays open, live total matches the listings. The reload after a purchase showed `0 rows, partial` before the full list (the cause of the early skip). `AUCTION_HOUSE_PURCHASE_COMPLETED` also fires for commodities, with an auction id the addon hasn't read; it is ignored, no double count. Buy some: "Bought n of m" rises at each purchase (before the mail is collected); the step finishes at the target.
+6. **Verified 2 Dec 2026** (Superior Healing Potions). Post: "Posted n of m" rises while the AH is open; the deposit line matches the window's. Durations are 8 / 24 / 48 h (user); post steps now say which (8 h for fast sellers), so also check the panel's "Deposit … for 8 h" matches the window with 8 Hours selected.
+6b. Out of order (added 2 Dec 2026): with buy steps left, pick an already-collected item on the Sell tab: its post step should take over the panel (needs the Sell tab's listing load to fire `COMMODITY_SEARCH_RESULTS_UPDATED`; `/fahp debug` shows `results for <id>`), then plan order resumes. First try (Goldthorn, whose post is at Blackwater): nothing happened, correctly, but silently; now the panel says where the item's step is. To check: that note appears, and the trip step's "Take with you" list.
+7. Done / Skip / Stop / Link behave; `/reload` keeps the place.
+8. The watchdog stays quiet during normal searching (a false warning means `..._RESPONSE_RECEIVED` doesn't follow every `..._SENT`).
+
+Still open: Blackwater's deposit, `/run print(C_AuctionHouse.CalculateCommodityDeposit(3575,2,10))` at a neutral AH (400 means the same rates as Alliance); the post panel's deposit line also shows it.
+
+**After the checklist (2–3 Dec 2026), UI work with the user** (all in the spec under Addon, "Screens", and Planning engine): a standing step panel with icon, headline, figures, progress bars, browsing, a Menu, and a Plans icon; a plan window of figures and step rows (tooltips, done/current marks, click to open a step), per-plan target boxes, Reload data; action and coin colors (`UI/Style.lua`); a minimap button; "Go to the Alliance AH" as step 1; purchases tracked by `COMMODITY_PURCHASE_SUCCEEDED` / the won notification (they arrive by mail); the panel follows the item you open; Replan keeps what you hold; skipped buys stay out until newer data; replan suggestions; 8 h posts for fast sellers; a 10x faster planner (shortlist). The user verifies each change in game after `rsync -a --exclude Data --exclude tests addon/ForeverAHPlanner/ "/Applications/World of Warcraft/_forever_/Interface/AddOns/ForeverAHPlanner/"` and `/reload`.
+
+Still unchecked in game: checklist steps 7 (Done / Skip / Link / `/reload` keeps the place) and 8 (watchdog quiet), the minimap button, and the step-1 trip on a fresh Follow.
+
+## Next: 2c (detection + crafting)
+
+Gold, bags, bank, mail per character; professions and recipes; Craft and Convert steps using the published `recipes`; replan from holdings (2b only adjusts a failed step and its dependents). Then **2d** investments + scheduling.
 
 **Open question for the user:** which professions their Roleplay Alliance characters have. It decides what to test crafting against in 2c.
 

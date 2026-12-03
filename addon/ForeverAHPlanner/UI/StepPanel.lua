@@ -1,0 +1,1042 @@
+-- The step panel (phase 2b, "guide, don't drive"; docs/spec.md, Addon): follows one plan
+-- step by step. Addon code cannot search, buy or post on Forever, so for each step the panel
+-- prints the item as a chat link; you shift-click it, press the window's Search and click the
+-- item; the panel reads the listings the window loaded, checks the step's stored assumption,
+-- and tracks your buys (purchase signals) and posts (bag count).
+-- The panel is a standing window: open from login until you close it, docked to the auction
+-- window while that is open, elsewhere where you dragged it. ‹ › browse the plan's steps.
+
+local _, ns = ...
+local Compat = ns.Compat
+
+local StepPanel = {}
+ns.StepPanel = StepPanel
+
+local WIDTH, HEIGHT = 350, 310
+local ICON_TRAVEL = "Interface\\Icons\\INV_Misc_Map_01"
+local ICON_ADDON = "Interface\\Icons\\INV_Misc_Coin_02"
+StepPanel.WATCHDOG_SECONDS = 20
+
+local Style = ns.Style
+local money = Style.Money -- coin letters colored
+local frame -- the panel, built on first use
+local docked = false -- anchored to the auction window
+local viewing -- index of the step browsed with ‹ ›, or nil for the current step
+local ahOpen, merchantOpen, side = false, false, nil
+local live -- { index, check, deposit, mixed, full } from the last results for the current step
+local note -- where an item you opened belongs, when its step can't be done here and now
+-- Tracking of the current step: { index, base, doneBase, sources }. base is the bag count when
+-- tracking began; sources counts units bought since then, per purchase signal. The signals are
+-- kept apart and the largest counts, so one purchase reported by two of them isn't counted twice.
+local track
+local auctions = {} -- auctionID -> { itemId, qty } from the last item results read
+local announced, pendingLink = {}, nil
+local sent, answered, warned = 0, 0, false -- watchdog: searches sent / answered
+
+local function debug(msg)
+    if ns.debug then
+        Compat.Print("|cff9d9d9ddebug:|r " .. msg)
+    end
+end
+
+local function currentRun()
+    local state = ns.CharState and ns.CharState()
+    return state and state.run
+end
+
+local function currentStep()
+    local run = currentRun()
+    return run and ns.Run.Current(run), run
+end
+
+local placeName = Style.PlaceName
+
+--- What to do for a step, in one line (action word colored, item linked).
+function StepPanel.Instruction(step)
+    return Style.StepText(step, { links = true })
+end
+
+--- Saved panel state (account-wide): hidden (closed with its X) and the undocked position.
+local function ui()
+    ForeverAHPlannerDB.ui = ForeverAHPlannerDB.ui or {}
+    return ForeverAHPlannerDB.ui
+end
+
+--- Print the step to chat with its item link, once per step per session (or when asked).
+local function announce(step, force)
+    if not step or (announced[step.index] and not force) then
+        return
+    end
+    local run = currentRun()
+    local _, total = ns.Run.Counts(run)
+    announced[step.index] = true
+    Compat.Print(string.format("Step %d of %d: %s", step.index, total, StepPanel.Instruction(step)))
+    if step.itemId and not Compat.ItemLink(step.itemId) then
+        pendingLink = step.index -- print the link when the client has loaded the item
+    end
+    if step.type == "buy" or step.type == "post" then
+        Compat.Print("|cff9d9d9dAt the AH: shift-click the item link above, press Search, then click the item.|r")
+    end
+end
+
+--- Start tracking the current step. Buys count purchase events (on Forever purchases arrive
+--- by mail, so bags only see them later) or units gained in bags, whichever is more; posts
+--- count units lost from bags while the AH is open, vendor sales while a merchant is open.
+local function rebase(step)
+    if step and step.itemId then
+        track = { index = step.index, base = Compat.ItemCount(step.itemId), doneBase = step.done, sources = {} }
+    else
+        track = nil
+    end
+end
+
+local function tracking(step)
+    if step.type == "buy" then
+        return true
+    elseif step.type == "post" then
+        return ahOpen
+    elseif step.type == "vendor" then
+        return merchantOpen
+    end
+    return false
+end
+
+local render
+
+--- The current step changed: new baseline, announce it, forget old live results.
+local function advanced()
+    local step = currentStep()
+    live, note = nil, nil
+    rebase(step)
+    if step then
+        announce(step)
+    elseif currentRun() then
+        Compat.Print("Plan finished. Menu > Replan (step panel) for a new one.")
+    end
+    if ns.PlanWindow then
+        ns.PlanWindow.Render() -- its "following" count
+    end
+end
+
+--- Re-read the bag count for the current step and record progress.
+local function recount()
+    local step, run = currentStep()
+    if not step or not step.itemId then
+        return
+    end
+    if not track or track.index ~= step.index then
+        rebase(step)
+        return
+    end
+    if not tracking(step) then
+        return
+    end
+    local count = Compat.ItemCount(step.itemId)
+    local delta = track.base - count
+    if step.type == "buy" then
+        delta = count - track.base
+        for _, n in pairs(track.sources) do
+            delta = math.max(delta, n)
+        end
+    end
+    if ns.Run.Progress(run, step, track.doneBase + math.max(0, delta)) then
+        local verb = ({ buy = "bought", post = "posted", vendor = "sold" })[step.type]
+        Compat.Print(string.format("Step %d done: %s %d.", step.index, verb or "done", step.done))
+        advanced()
+    end
+    render()
+end
+
+--- The window loaded listings for `itemId`: check the current step against them.
+local function onResults(itemId, rows, full)
+    local step, run = currentStep()
+    debug(string.format("results for %s: %d rows, %s", tostring(itemId), #rows, full and "all loaded" or "partial"))
+    if not step then
+        return
+    end
+    if step.itemId ~= itemId then
+        -- The panel follows what you open: listings for another step's item (a search on the
+        -- Buy tab, or the item picked on the Sell tab) make that step current if it is ready
+        -- here. Plan order resumes when it's done.
+        local other = ns.Run.ReadyFor(run, itemId, side)
+        if not other then
+            local later = ns.Run.NextFor(run, itemId)
+            note = later and StepPanel.Elsewhere(run, later) or nil
+            render()
+            return
+        end
+        ns.Run.Focus(run, other)
+        advanced()
+        step = other
+    end
+    note = nil
+    if side and step.where ~= side then
+        return
+    end
+    local mixed
+    rows, mixed = ns.Live.ForKey(rows, step.key)
+    if step.type == "buy" then
+        local remaining = math.max(0, step.plannedQty - step.done)
+        local check = ns.Live.CheckBuy({ price = step.price, qty = remaining }, rows)
+        live = { index = step.index, check = check, mixed = mixed, full = full }
+        -- Set the target from the first look only, before buying. After a purchase the window
+        -- reloads the listings, sometimes before the purchase is counted and sometimes part-way,
+        -- so later looks only report; the step ends at its target or when you press Done.
+        if check.ok and step.done == 0 then
+            ns.Run.Retarget(run, step, check.buyQty)
+        end
+    elseif step.type == "post" then
+        local check = ns.Live.CheckPost(step, rows)
+        live = { index = step.index, check = check, mixed = mixed, full = full,
+            deposit = Compat.CommodityDeposit(itemId, math.max(1, step.qty - step.done), step.hours or 24) }
+    end
+    render()
+end
+
+local function liveLines(step)
+    if not live or live.index ~= step.index then
+        return { "|cff9d9d9dShift-click the item link in chat, press Search, then click the item.|r" }
+    end
+    local c, lines = live.check, {}
+    if step.type == "buy" then
+        if c.ok and not c.short then
+            lines[1] = string.format("|cff20ff20Live:|r %d listed at or below %s. Buy %d: total %s (%s each).",
+                c.available, money(step.price), c.buyQty, money(c.cost), money(c.avg))
+        elseif c.ok then
+            lines[1] = string.format("|cffffcc00Live:|r only %d at or below %s. Buy %d: total %s (%s each).",
+                c.available, money(step.price), c.buyQty, money(c.cost), money(c.avg))
+        elseif step.done > 0 then
+            lines[1] = "|cff20ff20Live:|r nothing more at or below " .. money(step.price) .. ". Press Done when finished."
+        elseif c.lowest then
+            lines[1] = string.format("|cffff5555Live:|r cheapest is %s, above your max %s. Skip, or wait for new listings.",
+                money(c.lowest), money(step.price))
+        else
+            lines[1] = "|cffff5555Live:|r none listed. Skip, or wait for new listings."
+        end
+    elseif step.type == "post" then
+        local left = math.max(0, step.qty - step.done)
+        if not c.ok then
+            lines[#lines + 1] = string.format("|cffff5555Live:|r lowest is %s, under your break-even %s. Hold (Skip keeps them),"
+                .. " or post at %s and wait.", money(c.lowest), money(step.minPrice or 0), money(c.price))
+        elseif c.lowest then
+            lines[#lines + 1] = string.format("|cff20ff20Live:|r lowest %s. Post %d at %s each for %d h.",
+                money(c.lowest), left, money(c.price), step.hours or 24)
+            if c.notLowest then
+                lines[#lines + 1] = "Not the lowest: 0.9 x market value is the floor, so it may sell slower."
+            end
+        else
+            lines[#lines + 1] = string.format("|cff20ff20Live:|r none listed. Post %d at %s each for %d h.", left,
+                money(c.price), step.hours or 24)
+        end
+        if live.deposit then
+            lines[#lines + 1] = string.format("Deposit %s for %d h.", money(live.deposit), step.hours or 24)
+        end
+    end
+    if live.mixed then
+        lines[#lines + 1] = "|cff9d9d9d(Couldn't tell this item's variants apart; prices cover all of them.)|r"
+    end
+    if live.full == false then
+        lines[#lines + 1] = "|cff9d9d9d(Only the cheapest listings are loaded.)|r"
+    end
+    return lines
+end
+
+local VERB = { buy = "Bought", post = "Posted", vendor = "Sold" }
+
+--- Why an item you opened isn't the step shown: it belongs to step N at the other house, to a
+--- vendor, or to a step still waiting for another.
+function StepPanel.Elsewhere(run, step)
+    local name = Style.ItemText(step.itemId, true)
+    if step.type == "vendor" then
+        return string.format("%s is for step %d: %s it to a vendor.", name, step.index, Style.Action("vendor", "sell"))
+    elseif side and step.where ~= side then
+        return string.format("%s is for step %d: %s it at the %s.", name, step.index,
+            Style.Action(step.type, step.type), placeName(step.where))
+    end
+    local blocker = ns.Run.Blocker(run, step)
+    if blocker then
+        return string.format("%s is for step %d, after step %d.", name, step.index, blocker.index)
+    end
+    return string.format("%s is for step %d.", name, step.index)
+end
+
+--- The step the panel shows: the one browsed to with ‹ ›, else the current one.
+local function shownStep()
+    local current, run = currentStep()
+    if run and viewing and run.steps[viewing] then
+        return run.steps[viewing], run, current
+    end
+    viewing = nil
+    return current, run, current
+end
+
+--- A step's state, for browsing: done, skipped, ready, or waiting for an earlier step.
+local function statusText(run, step)
+    if step.status == "done" then
+        return "|cff20ff20done|r"
+    elseif step.status == "skipped" then
+        return Style.Gray("skipped")
+    end
+    local blocker = ns.Run.Blocker(run, step)
+    if blocker then
+        return Style.Yellow("waiting for step " .. blocker.index)
+    end
+    return "ready"
+end
+
+--- The message lines under the figures: where to go, the live check, notes, the replan
+--- suggestion.
+local function messageLines(run, step, current)
+    local lines = {}
+    if step ~= current then
+        lines[1] = Style.Gray(current and ("You're on step " .. current.index .. ". Menu > Back to step "
+            .. current.index .. ".") or "The plan is finished.")
+        return lines
+    end
+    if step.type == "buy" or step.type == "post" then
+        if not ahOpen then
+            lines[#lines + 1] = "Open the " .. placeName(step.where) .. "."
+        elseif side and side ~= step.where then
+            lines[#lines + 1] = string.format("|cffff5555This step is at the %s; you're at the %s.|r",
+                placeName(step.where), placeName(side))
+        else
+            local inBags = step.type == "post" and Compat.ItemCount(step.itemId) or 0
+            if step.type == "post" and inBags < step.qty - step.done then
+                lines[#lines + 1] = string.format("|cffffcc00Only %d in your bags:|r collect your purchases from the"
+                    .. " mailbox.", inBags)
+            end
+            for _, l in ipairs(liveLines(step)) do
+                lines[#lines + 1] = l
+            end
+        end
+    elseif step.type == "vendor" and not merchantOpen then
+        lines[#lines + 1] = "Open any vendor."
+    elseif step.type == "travel" then
+        -- What to bring: posts waiting at the destination whose items you've already bought.
+        local take = {}
+        for _, s in ipairs(run.steps) do
+            if s.type == "post" and s.status == "todo" and s.where == step.where and not ns.Run.Blocker(run, s) then
+                take[#take + 1] = string.format("%d x %s", s.qty, Style.ItemText(s.itemId))
+            end
+        end
+        if #take > 0 then
+            lines[#lines + 1] = "Take with you: " .. table.concat(take, ", ") .. "."
+        end
+        lines[#lines + 1] = Style.Gray("Done when you open an auctioneer there (or press Done).")
+    end
+    if note then
+        lines[#lines + 1] = Style.Yellow(note)
+    end
+    local reason = ns.Run.ReplanReason(run, FAHP_Data and FAHP_Data.generatedAt, Compat.PlayerMoney())
+    if reason then
+        lines[#lines + 1] = Style.Yellow("Replan suggested: " .. reason .. ". Menu > Replan.")
+    end
+    return lines
+end
+
+--- The step's key figures, as { label, value } (three at most).
+local function figuresFor(step)
+    local check = live and live.index == step.index and live.check
+    if step.type == "buy" then
+        return {
+            { "MAX PRICE", money(step.price) },
+            { "PLANNED", step.avgBuy and (money(step.avgBuy) .. " each") or "-" },
+            { "UNDER MAX", check and (check.available .. " listed") or Style.Gray("search it") },
+        }
+    elseif step.type == "post" then
+        return {
+            { check and "POST AT (LIVE)" or "POST AT", money(check and check.price or step.price) },
+            { "NOT BELOW", money(step.minPrice or 0) },
+            { "DURATION", (step.hours or 24) .. " h" },
+        }
+    elseif step.type == "vendor" then
+        return {
+            { "PRICE EACH", money(step.price) },
+            { "TOTAL", money(step.price * step.qty) },
+        }
+    elseif step.type == "travel" and step.where == "neutral" then
+        local minutes = ForeverAHPlannerDB.settings and ForeverAHPlannerDB.settings.travelMinutes
+        return { { "ROUND TRIP", minutes and (minutes .. " min") or "-" } }
+    end
+    return {}
+end
+
+--- Everything the panel shows, as data (the frame only draws it; the tests read it too):
+--- { icon (item id or texture path), head, sub, figures = { { label, value } },
+---   progress = { text, done, total, color } or nil, plan = { finished, total } or nil, body = { lines } }.
+function StepPanel.View()
+    local step, run, current = shownStep()
+    if not run then
+        return { icon = ICON_ADDON, head = "No plan being followed", sub = "", figures = {},
+            body = { "Open /fahp plans, pick a plan and press Follow." } }
+    end
+    local finished, total = ns.Run.Counts(run)
+    local plan = { finished = finished, total = total }
+    local done = string.format("%d of %d steps done", finished, total)
+    if not step then
+        return { icon = ICON_ADDON, head = "Plan finished", sub = done, figures = {}, plan = plan,
+            body = { Style.Yellow("Menu > Replan") .. " for a new one." } }
+    end
+    local view = { plan = plan, figures = figuresFor(step), body = messageLines(run, step, current) }
+    if step.type == "travel" then
+        view.icon = ICON_TRAVEL
+        view.head = Style.TravelText(step)
+        view.sub = step.where == "neutral" and "Booty Bay, Gadgetzan or Everlook" or ""
+    else
+        view.icon = step.itemId
+        view.head = string.format("%s %d x %s", Style.Action(step.type), step.qty, Style.ItemText(step.itemId, true))
+        view.sub = step.type == "vendor" and "Any vendor" or placeName(step.where)
+    end
+    view.sub = view.sub .. (view.sub ~= "" and "  |  " or "") .. (step ~= current and statusText(run, step) or done)
+    if VERB[step.type] then
+        view.progress = { text = string.format("%s %d of %d", VERB[step.type], step.done, step.qty),
+            done = step.done, total = step.qty, color = Style.ACTION_COLORS[step.type] }
+    end
+    return view
+end
+
+--- The panel's message lines (also used by /fahp step without a plan).
+function StepPanel.Lines()
+    local v = StepPanel.View()
+    local lines = { v.head }
+    for _, l in ipairs(v.body) do
+        lines[#lines + 1] = l
+    end
+    return lines
+end
+
+--- "ffrrggbb" -> r, g, b in 0..1.
+local function rgb(hex)
+    return tonumber(hex:sub(3, 4), 16) / 255, tonumber(hex:sub(5, 6), 16) / 255, tonumber(hex:sub(7, 8), 16) / 255
+end
+
+render = function()
+    if not (frame and frame:IsShown()) then
+        return
+    end
+    local v = StepPanel.View()
+    frame.title:SetText(StepPanel.Title())
+    frame.planBar:SetMinMaxValues(0, math.max(1, v.plan and v.plan.total or 1))
+    frame.planBar:SetValue(v.plan and v.plan.finished or 0)
+    frame.icon.itemId = type(v.icon) == "number" and v.icon or nil
+    frame.icon.tex:SetTexture(frame.icon.itemId and Compat.ItemIcon(v.icon) or v.icon)
+    frame.head:SetText(v.head)
+    frame.sub:SetText(v.sub ~= "" and Style.Gray(v.sub) or "")
+    for i, fig in ipairs(frame.figures) do
+        fig.label:SetText(v.figures[i] and Style.Gray(v.figures[i][1]) or "")
+        fig.value:SetText(v.figures[i] and v.figures[i][2] or "")
+    end
+    if v.progress then
+        frame.bar:Show()
+        frame.bar:SetMinMaxValues(0, math.max(1, v.progress.total))
+        frame.bar:SetValue(math.min(v.progress.done, v.progress.total))
+        frame.bar:SetStatusBarColor(rgb(v.progress.color))
+        frame.bar.text:SetText(v.progress.text)
+    else
+        frame.bar:Hide()
+        frame.bar.text:SetText("")
+    end
+    frame.body:SetText(table.concat(v.body, "\n"))
+    local step, run = shownStep()
+    local open = step ~= nil and step.status == "todo"
+    frame.done:SetEnabled(open)
+    frame.skip:SetEnabled(open)
+    frame.prev:SetEnabled(run ~= nil and step ~= nil and step.index > 1)
+    frame.next:SetEnabled(run ~= nil and step ~= nil and step.index < #run.steps)
+end
+
+--- The panel's title: the plan and the step shown, e.g. "Quickest gold - Step 4 of 36".
+function StepPanel.Title()
+    local step, run = shownStep()
+    if not run then
+        return "Forever AH Planner"
+    elseif not step then
+        return run.title .. " - finished"
+    end
+    return string.format("%s - Step %d of %d", run.title, step.index, #run.steps)
+end
+
+--- Browse to step `index` (nil: back to the current step).
+local function view(index)
+    local current = currentStep()
+    viewing = index
+    if current and index == current.index then
+        viewing = nil
+    end
+    render()
+end
+
+--- Done / Skip on the step shown (browsed or current), then back to the current step.
+local function act(fn)
+    local step, run = shownStep()
+    if step and step.status == "todo" then
+        fn(run, step)
+        viewing = nil
+        advanced()
+        render()
+    end
+end
+
+--- Open (or close) the plan window, on the plan you follow.
+local function openPlans()
+    local following = StepPanel.Following()
+    local ok, err = ns.PlanWindow.Toggle(following and following.kind)
+    if not ok then
+        Compat.Print("The plan window failed to open (" .. tostring(err) .. "). /fahp plans chat prints them.")
+    end
+end
+
+--- The Menu button's entries, greyed out when they don't apply to the step shown.
+function StepPanel.MenuItems()
+    local step, run, current = shownStep()
+    local browsing = step ~= nil and step ~= current
+    return {
+        { text = current and ("Back to step " .. current.index) or "Back to the current step",
+            enabled = browsing and current ~= nil, onClick = function()
+                view(nil)
+            end },
+        { text = step and ("Do step " .. step.index .. " now") or "Do this step now",
+            enabled = browsing and step.status == "todo" and ns.Run.Blocker(run, step) == nil, onClick = function()
+                ns.Run.Focus(run, step)
+                viewing = nil
+                advanced()
+                render()
+            end },
+        { text = "Link item to chat", enabled = step ~= nil and step.itemId ~= nil, onClick = function()
+            announce((shownStep()), true)
+        end },
+        { text = "Replan", enabled = run ~= nil, onClick = function()
+            StepPanel.ReplanNow()
+        end },
+        { text = "Reload data", onClick = function()
+            ns.PlanWindow.ReloadData()
+        end },
+        { divider = true },
+        { text = "Stop following", enabled = run ~= nil, onClick = function()
+            StepPanel.Stop()
+        end },
+    }
+end
+
+function StepPanel.OpenMenu(owner)
+    if not Compat.ContextMenu(owner, StepPanel.MenuItems()) then
+        Compat.Print("Menus aren't available on this client: /fahp plans, /fahp step, /fahp stop.")
+    end
+end
+
+local function button(f, label, width, point, x, y, onClick)
+    local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+    b:SetSize(width, 22)
+    b:SetPoint(point, f, point, x, y)
+    b:SetText(label)
+    b:SetScript("OnClick", onClick)
+    return b
+end
+
+local function create()
+    local f = CreateFrame("Frame", "ForeverAHPlannerStep", UIParent, "BasicFrameTemplateWithInset")
+    f:SetSize(WIDTH, HEIGHT)
+    f:SetMovable(true)
+    f:EnableMouse(true)
+    f:RegisterForDrag("LeftButton")
+    -- Dragging moves the panel only while it isn't docked; where you leave it is remembered.
+    f:SetScript("OnDragStart", function(self)
+        if not docked then
+            self:StartMoving()
+        end
+    end)
+    f:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        self:SetUserPlaced(false) -- our saved position, not the client's layout cache
+        if not docked then
+            local point, _, relPoint, x, y = self:GetPoint(1)
+            if point then
+                ui().stepPos = { point, relPoint, x, y }
+            end
+        end
+    end)
+    f:SetFrameStrata("HIGH")
+    f:SetClampedToScreen(true) -- docked past the screen edge on a narrow or scaled UI
+    if type(f.CloseButton) == "table" then
+        f.CloseButton:HookScript("OnClick", function()
+            ui().stepHidden = true -- stays closed until /fahp step or Follow
+        end)
+    end
+
+    local title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    title:SetPoint("TOP", f, "TOP", 0, -5)
+    title:SetWidth(WIDTH - 60) -- clear of the close button; a long plan name is cut short
+    title:SetWordWrap(false)
+    f.title = title
+
+    -- The plan window, as a sheet-of-paper icon in the title bar's left corner.
+    local plans = CreateFrame("Button", nil, f)
+    plans:SetSize(18, 18)
+    plans:SetPoint("TOPLEFT", f, "TOPLEFT", 6, -3)
+    plans:SetNormalTexture("Interface\\Icons\\INV_Misc_Note_01")
+    plans:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+    plans:SetScript("OnClick", openPlans)
+    plans:SetScript("OnEnter", function(self)
+        Compat.ShowTooltip(self, nil, { "Plans", "Open the plan window on the plan you follow." })
+    end)
+    plans:SetScript("OnLeave", Compat.HideTooltip)
+    plans.iconName = "plans" -- for the tests
+    f.plansButton = plans
+
+    local function bar(height)
+        local b = CreateFrame("StatusBar", nil, f)
+        b:SetHeight(height)
+        b:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+        local bg = b:CreateTexture(nil, "BACKGROUND")
+        bg:SetAllPoints()
+        bg:SetColorTexture(0, 0, 0, 0.5)
+        return b
+    end
+
+    -- The whole plan's progress, a thin gold bar under the title.
+    f.planBar = bar(4)
+    f.planBar:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -26)
+    f.planBar:SetPoint("TOPRIGHT", f, "TOPRIGHT", -12, -26)
+    f.planBar:SetStatusBarColor(1, 0.82, 0)
+
+    -- The item's icon (its tooltip on hover), the step in large type, and where it happens.
+    local icon = CreateFrame("Button", nil, f)
+    icon:SetSize(36, 36)
+    icon:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -38)
+    icon.tex = icon:CreateTexture(nil, "ARTWORK")
+    icon.tex:SetAllPoints()
+    icon:SetScript("OnEnter", function(self)
+        if self.itemId then
+            Compat.ShowTooltip(self, self.itemId, {})
+        end
+    end)
+    icon:SetScript("OnLeave", Compat.HideTooltip)
+    f.icon = icon
+
+    local head = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    head:SetPoint("TOPLEFT", f, "TOPLEFT", 58, -40)
+    head:SetWidth(WIDTH - 72)
+    head:SetJustifyH("LEFT")
+    head:SetWordWrap(false)
+    f.head = head
+
+    local sub = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    sub:SetPoint("TOPLEFT", f, "TOPLEFT", 58, -62)
+    sub:SetWidth(WIDTH - 72)
+    sub:SetJustifyH("LEFT")
+    sub:SetWordWrap(false)
+    f.sub = sub
+
+    -- Up to three figures: small gray label over the value.
+    f.figures = {}
+    local columnWidth = math.floor((WIDTH - 28) / 3)
+    for i = 1, 3 do
+        local label = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        label:SetPoint("TOPLEFT", f, "TOPLEFT", 14 + (i - 1) * columnWidth, -86)
+        local value = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        value:SetPoint("TOPLEFT", label, "BOTTOMLEFT", 0, -2)
+        value:SetWidth(columnWidth - 6)
+        value:SetJustifyH("LEFT")
+        value:SetWordWrap(false)
+        f.figures[i] = { label = label, value = value }
+    end
+
+    -- The step's progress, in the action's color.
+    f.bar = bar(16)
+    f.bar:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -124)
+    f.bar:SetPoint("TOPRIGHT", f, "TOPRIGHT", -14, -124)
+    f.bar.text = f.bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    f.bar.text:SetPoint("CENTER", f.bar, "CENTER", 0, 0)
+
+    local body = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    body:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -150)
+    body:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -14, 40)
+    body:SetJustifyH("LEFT")
+    body:SetJustifyV("TOP")
+    body:SetSpacing(3)
+    f.body = body
+
+    -- One row: browse, the two per-step actions, and a menu for the rest.
+    f.prev = button(f, "<", 30, "BOTTOMLEFT", 12, 10, function()
+        local step = shownStep()
+        if step then
+            view(step.index - 1)
+        end
+    end)
+    f.next = button(f, ">", 30, "BOTTOMLEFT", 44, 10, function()
+        local step = shownStep()
+        if step then
+            view(step.index + 1)
+        end
+    end)
+    f.done = button(f, "Done", 74, "BOTTOMLEFT", 86, 10, function()
+        act(function(run, step)
+            ns.Run.Complete(run, step, true)
+        end)
+    end)
+    f.skip = button(f, "Skip", 74, "BOTTOMLEFT", 164, 10, function()
+        act(function(run, step)
+            ns.Run.Skip(run, step)
+            if step.type == "buy" and step.key then
+                -- Don't plan it again from the same data (its cheap listings were gone).
+                local state = ns.CharState()
+                state.skipped = state.skipped or {}
+                state.skipped[step.key .. "@" .. step.where] = Compat.Now()
+                Compat.Print(string.format("Skipped %s: new plans leave it out at the %s until newer data loads.",
+                    Style.ItemText(step.itemId, true), placeName(step.where)))
+            end
+        end)
+    end)
+    f.menu = button(f, "Menu", 74, "BOTTOMRIGHT", -12, 10, function(self)
+        StepPanel.OpenMenu(self)
+    end)
+    f:Hide()
+    return f
+end
+
+--- Anchor the panel: to the auction window's right while it is open, else where you left it.
+local function place()
+    local ah = Compat.AuctionHouseFrame()
+    local err
+    docked = false
+    if ahOpen and ah then
+        docked, err = pcall(function()
+            frame:ClearAllPoints()
+            frame:SetPoint("TOPLEFT", ah, "TOPRIGHT", 4, 0)
+        end)
+    end
+    if not docked then
+        frame:ClearAllPoints()
+        local p = ui().stepPos
+        if p then
+            frame:SetPoint(p[1], UIParent, p[2], p[3], p[4])
+        else
+            frame:SetPoint("RIGHT", UIParent, "RIGHT", -60, 60)
+        end
+    end
+    debug(string.format("panel %s%s", docked and "docked to the AH" or "undocked",
+        err and (" (dock failed: " .. tostring(err) .. ")") or (ahOpen and not ah and " (no AuctionHouseFrame)" or "")))
+end
+
+--- Show the panel and place it.
+local function showPanel()
+    if not frame then
+        local ok, made = pcall(create)
+        if not ok then
+            Compat.Print("The step panel failed to open (" .. tostring(made) .. "). /fahp step prints the step.")
+            return false
+        end
+        frame = made
+    end
+    -- Show first: an error while placing or rendering must not leave the panel hidden (WoW
+    -- hides Lua errors unless scriptErrors is on).
+    frame:Show()
+    place()
+    local ok, renderErr = pcall(render)
+    if not ok then
+        Compat.Print("The step panel failed to draw: " .. tostring(renderErr))
+    end
+    return true
+end
+
+--- The plan being followed: { kind, title, finished, total }, or nil.
+function StepPanel.Following()
+    local run = currentRun()
+    if not run then
+        return nil
+    end
+    local finished, total = ns.Run.Counts(run)
+    local current = ns.Run.Current(run)
+    return { kind = run.kind, title = run.title, finished = finished, total = total, steps = run.steps,
+        current = current and current.index, run = run }
+end
+
+--- Open the panel on step `index` of the followed plan (a click in the plan window).
+function StepPanel.ShowStep(index)
+    ui().stepHidden = false
+    showPanel()
+    view(index)
+end
+
+--- Remember what a run was built from, for the replan suggestion (Run.ReplanReason).
+local function stamp(run)
+    run.dataAt = FAHP_Data and FAHP_Data.generatedAt
+    run.goldAt = Compat.PlayerMoney()
+end
+
+--- A trip step to the AH you're already at is done: finish it.
+local function arriveIfHere()
+    local step, run = currentStep()
+    if ahOpen and step and step.type == "travel" and side == step.where then
+        ns.Run.Complete(run, step)
+        advanced()
+    end
+end
+
+--- Follow `plan` (from Plans.BuildAll), replacing any plan being followed.
+function StepPanel.Start(plan)
+    local state = ns.CharState()
+    state.run = ns.Run.New(plan, Compat.Now())
+    stamp(state.run)
+    announced = {}
+    viewing = nil
+    Compat.Print("Following " .. plan.title .. ". The step panel shows each step; it docks to the auction window.")
+    advanced()
+    arriveIfHere()
+    if ns.PlanWindow then
+        ns.PlanWindow.Render()
+    end
+    ui().stepHidden = false
+    showPanel()
+end
+
+--- Replan pressed on the plan being followed: switch to the rebuilt `plan`, keeping the sell
+--- steps for items you already hold (Run.Replan).
+function StepPanel.Replan(plan)
+    local state = ns.CharState()
+    if not state.run then
+        return
+    end
+    local run, carried = ns.Run.Replan(state.run, plan, Compat.Now())
+    stamp(run)
+    state.run = run
+    viewing, announced = nil, {}
+    Compat.Print(string.format("Plan updated: %d steps%s.", #run.steps,
+        carried > 0 and string.format(", %d of them kept to sell what you already bought", carried) or ""))
+    advanced()
+    arriveIfHere()
+    render()
+end
+
+--- Rebuild the plans from current gold and data, then switch the followed plan to its new
+--- version (the plan window's Replan, from the panel).
+function StepPanel.ReplanNow()
+    local run = currentRun()
+    if not run then
+        return
+    end
+    local result = ns.BuildPlans(true)
+    if not result.plans then
+        Compat.Print(result.error)
+        return
+    end
+    StepPanel.Replan(result.plans[run.kind])
+    if ns.PlanWindow.IsShown() then
+        ns.PlanWindow.Refresh() -- shows the plans just built
+    end
+end
+
+function StepPanel.Stop()
+    local state = ns.CharState()
+    if state.run then
+        state.run = nil
+        Compat.Print("Stopped following the plan.")
+    end
+    live, track, viewing = nil, nil, nil
+    render()
+    if ns.PlanWindow then
+        ns.PlanWindow.Render()
+    end
+end
+
+--- /fahp step: print the current step and toggle the panel.
+function StepPanel.Toggle()
+    local step = currentStep()
+    if step then
+        announce(step, true)
+    else
+        Compat.Print(table.concat(StepPanel.Lines(), ". "))
+    end
+    if frame and frame:IsShown() then
+        frame:Hide()
+        ui().stepHidden = true
+    else
+        ui().stepHidden = false
+        showPanel()
+    end
+end
+
+--- Open or close the panel without printing the step (the plan window's and minimap's icons).
+function StepPanel.ToggleShown()
+    if frame and frame:IsShown() then
+        frame:Hide()
+        ui().stepHidden = true
+    else
+        ui().stepHidden = false
+        showPanel()
+    end
+end
+
+--- At login: open unless you closed it last time.
+function StepPanel.OnLogin()
+    if not ui().stepHidden then
+        showPanel()
+    end
+end
+
+function StepPanel.IsShown()
+    return frame ~= nil and frame:IsShown()
+end
+
+local handlers = {}
+
+function handlers.AUCTION_HOUSE_SHOW()
+    ahOpen, warned, answered = true, false, sent
+    side = Compat.AuctionHouseSide()
+    debug("auction house side: " .. tostring(side))
+    live = nil
+    arriveIfHere()
+    local step, run = currentStep()
+    debug("following: " .. (step and ("step " .. step.index .. " (" .. step.type .. ")")
+        or (run and "plan finished" or "no plan (press Follow in /fahp plans)")))
+    -- Dock (unless you closed the panel). Without a plan it says how to start one.
+    -- Blizzard_AuctionHouseUI loads on demand on this same event; dock once its frame exists.
+    Compat.After(0, function()
+        if ahOpen and not ui().stepHidden then
+            showPanel()
+        end
+    end)
+    if step then
+        rebase(step)
+        announce(step, true)
+    end
+    if ns.PlanWindow and ns.PlanWindow.IsShown() then
+        ns.PlanWindow.Refresh() -- plans re-run on every AH open (spec, Re-validation)
+    end
+end
+
+function handlers.AUCTION_HOUSE_CLOSED()
+    recount()
+    ahOpen, side, live, note = false, nil, nil, nil
+    if frame and frame:IsShown() then
+        place() -- undock, back to where you left it
+        render()
+    end
+end
+
+function handlers.MERCHANT_SHOW()
+    merchantOpen = true
+    rebase((currentStep()))
+    render()
+end
+
+function handlers.MERCHANT_CLOSED()
+    recount()
+    merchantOpen = false
+    render()
+end
+
+function handlers.COMMODITY_SEARCH_RESULTS_UPDATED(itemId)
+    onResults(itemId, Compat.CommodityRows(itemId))
+end
+
+function handlers.ITEM_SEARCH_RESULTS_UPDATED(itemKey)
+    if type(itemKey) ~= "table" then
+        return
+    end
+    local rows, full = Compat.ItemRows(itemKey)
+    local keys = {}
+    for _, r in ipairs(rows) do
+        r.key = ns.Live.KeyFromLink(r.link)
+        if r.auctionId then
+            auctions[r.auctionId] = { itemId = itemKey.itemID, qty = r.qty }
+        end
+        keys[#keys + 1] = tostring(r.key)
+    end
+    debug(string.format("item %s suffix %s: keys %s", tostring(itemKey.itemID), tostring(itemKey.itemSuffix),
+        table.concat(keys, ", ")))
+    if rows[1] and rows[1].link then
+        debug("first link: " .. rows[1].link:gsub("|", "||")) -- escaped, so chat shows the raw fields
+    end
+    onResults(itemKey.itemID, rows, full)
+end
+
+handlers.BAG_UPDATE_DELAYED = recount
+
+--- A purchase signal for the current buy step: `qty` units of `itemId`, or of the item named
+--- `name` when the signal gives only a name. Purchases arrive by mail on Forever, so bags see
+--- them only later; these count them as they happen. Several signals may report the same
+--- purchase: each keeps its own count and the largest wins (see track).
+local function purchased(source, itemId, qty, name)
+    debug(string.format("%s: %s x%s", source, tostring(itemId or name), tostring(qty)))
+    local step = currentStep()
+    if not (step and step.type == "buy" and track and track.index == step.index) then
+        return
+    end
+    if itemId ~= step.itemId and not (name and name == Compat.ItemName(step.itemId)) then
+        return
+    end
+    track.sources[source] = (track.sources[source] or 0) + (qty or 1)
+    recount()
+end
+
+--- Commodity bought: the window's buy dialog holds the item and quantity it just confirmed.
+function handlers.COMMODITY_PURCHASE_SUCCEEDED()
+    local itemId, qty = Compat.CommodityPurchase()
+    purchased("COMMODITY_PURCHASE_SUCCEEDED", itemId, qty)
+end
+
+--- The "You won an auction for X (xN)" chat message; names the item, not its id.
+function handlers.AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION(name, qty)
+    purchased("COMMODITY_WON", nil, qty, name)
+end
+
+function handlers.COMMODITY_PURCHASED(itemId, qty)
+    purchased("COMMODITY_PURCHASED", itemId, qty)
+end
+
+--- Non-commodity bought: the auction's quantity comes from the listings read for it.
+function handlers.AUCTION_HOUSE_PURCHASE_COMPLETED(auctionId)
+    local a = auctions[auctionId]
+    purchased("PURCHASE_COMPLETED", a and a.itemId, a and a.qty or 1)
+end
+
+function handlers.ITEM_PURCHASED(itemId)
+    purchased("ITEM_PURCHASED", itemId, 1)
+end
+
+function handlers.GET_ITEM_INFO_RECEIVED(itemId)
+    local step = currentStep()
+    if pendingLink and step and step.index == pendingLink and step.itemId == itemId then
+        local link = Compat.ItemLink(itemId)
+        if link then
+            pendingLink = nil
+            Compat.Print("Item: " .. link)
+            render()
+        end
+    end
+end
+
+--- A search the window sent that never gets an answer jams Forever's AH until the client
+--- restarts (docs/spec.md, "AH queries"); say so instead of leaving you waiting.
+function handlers.AUCTION_HOUSE_THROTTLED_MESSAGE_SENT()
+    sent = sent + 1
+    local mine = sent
+    Compat.After(StepPanel.WATCHDOG_SECONDS, function()
+        if ahOpen and answered < mine and not warned then
+            warned = true
+            Compat.Print("|cffff5555The auction house hasn't answered a search for "
+                .. StepPanel.WATCHDOG_SECONDS .. " s.|r If searches stay stuck, restart the game client"
+                .. " (/reload doesn't clear it).")
+        end
+    end)
+end
+
+function handlers.AUCTION_HOUSE_THROTTLED_MESSAGE_RESPONSE_RECEIVED()
+    answered = sent
+end
+
+-- Register each event on its own: the client raises an error for an event it doesn't know, and
+-- one bad name must not leave the rest unregistered. /fahp debug lists any that failed.
+local events = CreateFrame("Frame")
+StepPanel.unregistered = {}
+for event in pairs(handlers) do
+    if not pcall(events.RegisterEvent, events, event) then
+        StepPanel.unregistered[#StepPanel.unregistered + 1] = event
+    end
+end
+events:SetScript("OnEvent", function(_, event, ...)
+    handlers[event](...)
+end)
+
+return StepPanel
