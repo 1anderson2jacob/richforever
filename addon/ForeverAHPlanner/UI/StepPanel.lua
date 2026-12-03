@@ -32,6 +32,7 @@ local note -- where an item you opened belongs, when its step can't be done here
 local track
 local auctions = {} -- auctionID -> { itemId, qty } from the last item results read
 local announced, pendingLink = {}, nil
+local pendingShow -- item id to show in the AH once the client has its key info
 local sent, answered, warned = 0, 0, false -- watchdog: searches sent / answered
 
 local function debug(msg)
@@ -76,7 +77,28 @@ local function announce(step, force)
         pendingLink = step.index -- print the link when the client has loaded the item
     end
     if step.type == "buy" or step.type == "post" then
-        Compat.Print("|cff9d9d9dAt the AH: shift-click the item link above, press Search, then click the item.|r")
+        Compat.Print("|cff9d9d9dAt the AH: click the item's icon on the step panel to see its listings"
+            .. " (or shift-click the link above and press Search).|r")
+    end
+end
+
+--- Show the step's item in the auction window (its listings, as if you'd clicked it in the
+--- search results); the live check runs when they load.
+local function showInAH(step)
+    if not (step and step.itemId) then
+        return
+    end
+    if not ahOpen then
+        Compat.Print("Open an auction window first, then click the item's icon to see its listings.")
+        return
+    end
+    local exact = step.key == tostring(step.itemId) -- variants (random suffixes) need a name search
+    local result = Compat.ShowInAuctionHouse(step.itemId, exact, step.type == "buy" and (step.avgBuy or step.price) or nil)
+    debug("show item " .. step.itemId .. ": " .. tostring(result))
+    pendingShow = result == "pending" and step.itemId or nil
+    if result == nil then
+        Compat.Print("The auction window didn't take it. Shift-click the link and press Search instead.")
+        announce(step, true)
     end
 end
 
@@ -148,32 +170,9 @@ local function recount()
     render()
 end
 
---- The window loaded listings for `itemId`: check the current step against them.
-local function onResults(itemId, rows, full)
-    local step, run = currentStep()
-    debug(string.format("results for %s: %d rows, %s", tostring(itemId), #rows, full and "all loaded" or "partial"))
-    if not step then
-        return
-    end
-    if step.itemId ~= itemId then
-        -- The panel follows what you open: listings for another step's item (a search on the
-        -- Buy tab, or the item picked on the Sell tab) make that step current if it is ready
-        -- here. Plan order resumes when it's done.
-        local other = ns.Run.ReadyFor(run, itemId, side)
-        if not other then
-            local later = ns.Run.NextFor(run, itemId)
-            note = later and StepPanel.Elsewhere(run, later) or nil
-            render()
-            return
-        end
-        ns.Run.Focus(run, other)
-        advanced()
-        step = other
-    end
-    note = nil
-    if side and step.where ~= side then
-        return
-    end
+--- Check `step` against the listings loaded for its item. `current`: it is the step being
+--- worked on, so a first look before buying may set its target.
+local function checkListings(run, step, itemId, rows, full, current)
     local mixed
     rows, mixed = ns.Live.ForKey(rows, step.key)
     if step.type == "buy" then
@@ -183,7 +182,7 @@ local function onResults(itemId, rows, full)
         -- Set the target from the first look only, before buying. After a purchase the window
         -- reloads the listings, sometimes before the purchase is counted and sometimes part-way,
         -- so later looks only report; the step ends at its target or when you press Done.
-        if check.ok and step.done == 0 then
+        if current and check.ok and step.done == 0 then
             ns.Run.Retarget(run, step, check.buyQty)
         end
     elseif step.type == "post" then
@@ -191,43 +190,84 @@ local function onResults(itemId, rows, full)
         live = { index = step.index, check = check, mixed = mixed, full = full,
             deposit = Compat.CommodityDeposit(itemId, math.max(1, step.qty - step.done), step.hours or 24) }
     end
+end
+
+--- The window loaded listings for `itemId`: check the current step against them.
+local function onResults(itemId, rows, full)
+    local step, run = currentStep()
+    debug(string.format("results for %s: %d rows, %s", tostring(itemId), #rows, full and "all loaded" or "partial"))
+    if not step then
+        return
+    end
+    if step.itemId ~= itemId then
+        local other = ns.Run.ReadyFor(run, itemId, side)
+        if not other then
+            local later = ns.Run.NextFor(run, itemId)
+            note = later and StepPanel.Elsewhere(run, later) or nil
+            render()
+            return
+        end
+        if not Compat.AuctionHouseSelling() then
+            -- Looking doesn't move you (3 Dec 2026, the user: opening a later step's item from
+            -- the panel switched steps). Its live check shows when you browse to it, and buying
+            -- it makes it current (purchased).
+            checkListings(run, other, itemId, rows, full, false)
+            note = viewing ~= other.index and string.format("%s is for step %d: %s it and the panel moves there.",
+                Style.ItemText(other.itemId, true), other.index, Style.Action(other.type, other.type)) or nil
+            render()
+            return
+        end
+        -- The item picked on the Sell tab to post: its post step becomes current, so the post
+        -- is tracked. Plan order resumes when it's done.
+        ns.Run.Focus(run, other)
+        advanced()
+        step = other
+    end
+    note = nil
+    if side and step.where ~= side then
+        return
+    end
+    checkListings(run, step, itemId, rows, full, true)
     render()
 end
 
 local function liveLines(step)
     if not live or live.index ~= step.index then
-        return { "|cff9d9d9dShift-click the item link in chat, press Search, then click the item.|r" }
+        return { "|cff9d9d9dClick the item's icon to see its listings.|r" }
     end
     local c, lines = live.check, {}
     if step.type == "buy" then
         if c.ok and not c.short then
-            lines[1] = string.format("|cff20ff20Live:|r %d listed at or below %s. Buy %d: total %s (%s each).",
-                c.available, money(step.price), c.buyQty, money(c.cost), money(c.avg))
+            lines[1] = string.format("|cff20ff20Live:|r %d listed at or below %s.", c.available, money(step.price))
+            lines[2] = string.format("Buy %d: total %s (%s each).", c.buyQty, money(c.cost), money(c.avg))
         elseif c.ok then
-            lines[1] = string.format("|cffffcc00Live:|r only %d at or below %s. Buy %d: total %s (%s each).",
-                c.available, money(step.price), c.buyQty, money(c.cost), money(c.avg))
+            lines[1] = string.format("|cffffcc00Live:|r only %d at or below %s.", c.available, money(step.price))
+            lines[2] = string.format("Buy %d: total %s (%s each).", c.buyQty, money(c.cost), money(c.avg))
         elseif step.done > 0 then
-            lines[1] = "|cff20ff20Live:|r nothing more at or below " .. money(step.price) .. ". Press Done when finished."
+            lines[1] = "|cff20ff20Live:|r nothing more at or below " .. money(step.price) .. "."
+            lines[2] = "Press Done when finished."
         elseif c.lowest then
-            lines[1] = string.format("|cffff5555Live:|r cheapest is %s, above your max %s. Skip, or wait for new listings.",
-                money(c.lowest), money(step.price))
+            lines[1] = string.format("|cffff5555Live:|r cheapest is %s, above your max %s.", money(c.lowest),
+                money(step.price))
+            lines[2] = "Skip, or wait for new listings."
         else
             lines[1] = "|cffff5555Live:|r none listed. Skip, or wait for new listings."
         end
     elseif step.type == "post" then
         local left = math.max(0, step.qty - step.done)
         if not c.ok then
-            lines[#lines + 1] = string.format("|cffff5555Live:|r lowest is %s, under your break-even %s. Hold (Skip keeps them),"
-                .. " or post at %s and wait.", money(c.lowest), money(step.minPrice or 0), money(c.price))
+            lines[#lines + 1] = string.format("|cffff5555Live:|r lowest is %s, under your break-even %s.",
+                money(c.lowest), money(step.minPrice or 0))
+            lines[#lines + 1] = string.format("Hold (Skip keeps them), or post at %s and wait.", money(c.price))
         elseif c.lowest then
-            lines[#lines + 1] = string.format("|cff20ff20Live:|r lowest %s. Post %d at %s each for %d h.",
-                money(c.lowest), left, money(c.price), step.hours or 24)
+            lines[#lines + 1] = string.format("|cff20ff20Live:|r lowest %s.", money(c.lowest))
+            lines[#lines + 1] = string.format("Post %d at %s each for %d h.", left, money(c.price), step.hours or 24)
             if c.notLowest then
                 lines[#lines + 1] = "Not the lowest: 0.9 x market value is the floor, so it may sell slower."
             end
         else
-            lines[#lines + 1] = string.format("|cff20ff20Live:|r none listed. Post %d at %s each for %d h.", left,
-                money(c.price), step.hours or 24)
+            lines[#lines + 1] = "|cff20ff20Live:|r none listed."
+            lines[#lines + 1] = string.format("Post %d at %s each for %d h.", left, money(c.price), step.hours or 24)
         end
         if live.deposit then
             lines[#lines + 1] = string.format("Deposit %s for %d h.", money(live.deposit), step.hours or 24)
@@ -290,7 +330,10 @@ end
 local function messageLines(run, step, current)
     local lines = {}
     if step ~= current then
-        lines[1] = Style.Gray(current and ("You're on step " .. current.index .. ". Menu > Back to step "
+        if live and live.index == step.index then
+            lines = liveLines(step) -- you opened this step's item while browsing it
+        end
+        lines[#lines + 1] = Style.Gray(current and ("You're on step " .. current.index .. ". Menu > Back to step "
             .. current.index .. ".") or "The plan is finished.")
         return lines
     end
@@ -328,7 +371,7 @@ local function messageLines(run, step, current)
     if note then
         lines[#lines + 1] = Style.Yellow(note)
     end
-    local reason = ns.Run.ReplanReason(run, FAHP_Data and FAHP_Data.generatedAt, Compat.PlayerMoney())
+    local reason = ns.Run.ReplanReason(run, ns.MarketDataAt(), Compat.PlayerMoney())
     if reason then
         lines[#lines + 1] = Style.Yellow("Replan suggested: " .. reason .. ". Menu > Replan.")
     end
@@ -362,10 +405,8 @@ local function figuresFor(step)
     return {}
 end
 
---- Everything the panel shows, as data (the frame only draws it; the tests read it too):
---- { icon (item id or texture path), head, sub, figures = { { label, value } },
----   progress = { text, done, total, color } or nil, plan = { finished, total } or nil, body = { lines } }.
-function StepPanel.View()
+--- The plan's part of the view (StepPanel.View).
+local function planView()
     local step, run, current = shownStep()
     if not run then
         return { icon = ICON_ADDON, head = "No plan being followed", sub = "", figures = {},
@@ -394,6 +435,19 @@ function StepPanel.View()
             done = step.done, total = step.qty, color = Style.ACTION_COLORS[step.type] }
     end
     return view
+end
+
+--- Everything the panel shows, as data (the frame only draws it; the tests read it too):
+--- { icon (item id or texture path), head, sub, figures = { { label, value } },
+---   progress = { text, done, total, color } or nil, plan = { finished, total } or nil, body = { lines } }.
+--- A scan in progress adds its line last.
+function StepPanel.View()
+    local v = planView()
+    local scanning = ns.Scanner and ns.Scanner.Status()
+    if scanning then
+        v.body[#v.body + 1] = Style.Gray(scanning)
+    end
+    return v
 end
 
 --- The panel's message lines (also used by /fahp step without a plan).
@@ -508,11 +562,17 @@ function StepPanel.MenuItems()
                 advanced()
                 render()
             end },
+        { text = "Show in the AH", enabled = ahOpen and step ~= nil and step.itemId ~= nil, onClick = function()
+            showInAH((shownStep()))
+        end },
         { text = "Link item to chat", enabled = step ~= nil and step.itemId ~= nil, onClick = function()
             announce((shownStep()), true)
         end },
         { text = "Replan", enabled = run ~= nil, onClick = function()
             StepPanel.ReplanNow()
+        end },
+        { text = "Scan the AH", enabled = ahOpen and not ns.Scanner.Busy(), onClick = function()
+            ns.Scanner.Start()
         end },
         { text = "Reload data", onClick = function()
             ns.PlanWindow.ReloadData()
@@ -603,12 +663,17 @@ local function create()
     icon.tex:SetAllPoints()
     icon:SetScript("OnEnter", function(self)
         if iconItemId then
-            Compat.ShowTooltip(self, iconItemId, {}) -- the item's own tooltip
+            -- The item's own tooltip, then what a click does.
+            Compat.ShowTooltip(self, iconItemId, { Style.Gray(ahOpen and "Click: show its listings in the auction window."
+                or "At the AH, click to show its listings.") })
         else
             Compat.ShowTooltip(self, nil, { StepPanel.Title(), StepPanel.View().head }) -- a trip, or no plan
         end
     end)
     icon:SetScript("OnLeave", Compat.HideTooltip)
+    icon:SetScript("OnClick", function()
+        showInAH((shownStep()))
+    end)
     f.icon = icon
 
     local head = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
@@ -617,6 +682,18 @@ local function create()
     head:SetJustifyH("LEFT")
     head:SetWordWrap(false)
     f.head = head
+    -- The item name in the headline is its link: click it to put the link where a shift-click
+    -- would (the chat box you're typing in, a search box), as with items in your bags.
+    if f.SetHyperlinksEnabled then
+        f:SetHyperlinksEnabled(true)
+    end
+    f:SetScript("OnHyperlinkClick", function(_, _, text)
+        Compat.InsertLink(text)
+    end)
+    f:SetScript("OnHyperlinkEnter", function(self, link)
+        Compat.ShowLinkTooltip(self, link, { Style.Gray("Click: put the link in chat, or in the box you're typing in.") })
+    end)
+    f:SetScript("OnHyperlinkLeave", Compat.HideTooltip)
 
     local sub = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     sub:SetPoint("TOPLEFT", f, "TOPLEFT", 58, -62)
@@ -762,7 +839,7 @@ end
 
 --- Remember what a run was built from, for the replan suggestion (Run.ReplanReason).
 local function stamp(run)
-    run.dataAt = FAHP_Data and FAHP_Data.generatedAt
+    run.dataAt = ns.MarketDataAt()
     run.goldAt = Compat.PlayerMoney()
 end
 
@@ -961,11 +1038,25 @@ handlers.BAG_UPDATE_DELAYED = recount
 --- purchase: each keeps its own count and the largest wins (see track).
 local function purchased(source, itemId, qty, name)
     debug(string.format("%s: %s x%s", source, tostring(itemId or name), tostring(qty)))
-    local step = currentStep()
-    if not (step and step.type == "buy" and track and track.index == step.index) then
-        return
+    local step, run = currentStep()
+    local function matches(s)
+        return itemId == s.itemId or (name ~= nil and name == Compat.ItemName(s.itemId))
     end
-    if itemId ~= step.itemId and not (name and name == Compat.ItemName(step.itemId)) then
+    if step and not matches(step) then
+        -- Bought another ready buy step's item (opened while browsing, say): that step becomes
+        -- current and the purchase counts toward it.
+        for _, s in ipairs(run.steps) do
+            if s.type == "buy" and s.status == "todo" and (side == nil or s.where == side) and matches(s)
+                and ns.Run.Blocker(run, s) == nil then
+                ns.Run.Focus(run, s)
+                viewing = nil
+                advanced()
+                step = s
+                break
+            end
+        end
+    end
+    if not (step and step.type == "buy" and track and track.index == step.index and matches(step)) then
         return
     end
     track.sources[source] = (track.sources[source] or 0) + (qty or 1)
@@ -997,6 +1088,17 @@ function handlers.ITEM_PURCHASED(itemId)
     purchased("ITEM_PURCHASED", itemId, 1)
 end
 
+--- The item key info a "Show in the AH" was waiting for has loaded: show it now.
+function handlers.ITEM_KEY_ITEM_INFO_RECEIVED(itemId)
+    if pendingShow and pendingShow == itemId and ahOpen then
+        pendingShow = nil
+        local step = shownStep()
+        if step and step.itemId == itemId then
+            showInAH(step)
+        end
+    end
+end
+
 function handlers.GET_ITEM_INFO_RECEIVED(itemId)
     local step = currentStep()
     if pendingLink and step and step.index == pendingLink and step.itemId == itemId then
@@ -1015,7 +1117,9 @@ function handlers.AUCTION_HOUSE_THROTTLED_MESSAGE_SENT()
     sent = sent + 1
     local mine = sent
     Compat.After(StepPanel.WATCHDOG_SECONDS, function()
-        if ahOpen and answered < mine and not warned then
+        -- A full scan's request may never get the per-search answer this counts.
+        if ahOpen and answered < mine and not warned
+            and not ns.Scanner.Active(StepPanel.WATCHDOG_SECONDS + 5) then
             warned = true
             Compat.Print("|cffff5555The auction house hasn't answered a search for "
                 .. StepPanel.WATCHDOG_SECONDS .. " s.|r If searches stay stuck, restart the game client"

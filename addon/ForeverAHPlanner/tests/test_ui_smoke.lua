@@ -4,7 +4,8 @@
 -- luacheck: globals CreateFrame UIParent UISpecialFrames DEFAULT_CHAT_FRAME UnitFactionGroup UnitName
 -- luacheck: globals GetRealmName GetServerTime GetMoney C_GameRules C_Item C_Timer Enum SlashCmdList
 -- luacheck: globals ForeverAHPlannerDB SLASH_FOREVERAHPLANNER1 UnitExists C_AuctionHouse AuctionHouseFrame MenuUtil
--- luacheck: globals GameTooltip C_UI Minimap GetCursorPosition
+-- luacheck: globals GameTooltip C_UI Minimap GetCursorPosition AuctionHouseFrameDisplayMode ChatFrameUtil
+-- luacheck: globals IsShiftKeyDown
 
 return function(t)
     local function readToc()
@@ -75,7 +76,7 @@ return function(t)
     local function setup(money)
         frames = {}
         local chat = {}
-        world = { bags = {}, npc = nil, results = {} }
+        world = { bags = {}, npc = nil, results = {}, replicate = {}, loaded = {} }
         CreateFrame = function(kind, name, parent)
             local f = stub(kind)
             f.name, f.parent = name, parent
@@ -99,28 +100,64 @@ return function(t)
         C_GameRules = { IsGameRuleActive = function() return false end } -- Normal ruleset
         C_Item = {
             GetItemNameByID = function(id) return id == 4338 and "Mageweave Cloth" or nil end,
-            RequestLoadItemDataByID = function() end,
+            RequestLoadItemDataByID = function(id) world.loaded[id] = true end,
             GetItemInfo = function(id)
                 if id == 4338 then
                     return "Mageweave Cloth", "|cffffffff|Hitem:4338::::::::60:::::::::|h[Mageweave Cloth]|h|r"
                 end
             end,
             GetItemCount = function(id) return world.bags[id] or 0 end,
+            DoesItemExistByID = function(id) return id ~= 404 end,
         }
         C_AuctionHouse = {
             GetNumCommoditySearchResults = function(id) return #(world.results[id] or {}) end,
             GetCommoditySearchResultInfo = function(id, i) return world.results[id][i] end,
             HasFullCommoditySearchResults = function() return true end,
             CalculateCommodityDeposit = function(_, duration, qty) return duration == 2 and 50 * qty or nil end,
-            -- Addon-started searches jam Forever's AH until a client restart: never call these.
+            -- The addon doesn't search for you (yet): you press Search in the window.
             SendSearchQuery = function() error("addon code sent an AH search") end,
             SendBrowseQuery = function() error("addon code sent an AH browse query") end,
+            -- Full scans: world.replicate rows are { itemId, qty, buyout, link, slow } (slow: the
+            -- client loads the item's data only after it is asked for it).
+            IsThrottledMessageSystemReady = function() return not world.throttled end,
+            MakeItemKey = function(id) return { itemID = id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } end,
+            -- Key info the client hasn't loaded yet comes back nil (world.keyInfoMissing).
+            GetItemKeyInfo = function(key)
+                if world.keyInfoMissing then
+                    return nil
+                end
+                return { itemID = key.itemID, isCommodity = true }
+            end,
+            ReplicateItems = function() world.scans = (world.scans or 0) + 1 end,
+            GetNumReplicateItems = function() return #world.replicate end,
+            GetReplicateItemInfo = function(i)
+                local r = world.replicate[i + 1]
+                local ready = not r.slow or world.loaded[r.itemId] == true
+                return "name", 1, r.qty, 1, true, 1, "", 0, 0, r.buyout, 0, nil, nil, "Seller", "Seller", 0, r.itemId,
+                    ready
+            end,
+            GetReplicateItemLink = function(i)
+                local r = world.replicate[i + 1]
+                if r.slow and not world.loaded[r.itemId] then
+                    return nil
+                end
+                return r.link
+            end,
         }
         AuctionHouseFrame = stub("AuctionHouseFrame")
+        -- What the window was asked to show: { browse = itemKey } or { search = text }.
+        AuctionHouseFrame.SelectBrowseResult = function(_, result) world.shown = { browse = result.itemKey } end
+        AuctionHouseFrame.SetSearchText = function(_, text)
+            world.searchText = text
+            return true
+        end
+        AuctionHouseFrame.SearchBar = { StartSearch = function() world.shown = { search = world.searchText } end }
+        AuctionHouseFrameDisplayMode = { Buy = 1, CommoditiesSell = 2, ItemSell = 3 }
         GameTooltip = {
             SetOwner = function(self) self.lines, self.item = {}, nil end,
             SetItemByID = function(self, id) self.item = id end,
             SetText = function(self, text) self.lines[#self.lines + 1] = text end,
+            SetHyperlink = function(self, link) self.link = link end,
             AddLine = function(self, text) self.lines[#self.lines + 1] = text end,
             Show = function(self) self.shown = true end,
             Hide = function(self) self.shown = false end,
@@ -142,6 +179,19 @@ return function(t)
         }
         C_Timer = { After = function(_, fn) fn() end }
         C_UI = { Reload = function() world.reloaded = true end }
+        -- The client's link handler: world.typing = a box has focus (it takes the link), else
+        -- chat opens with it.
+        ChatFrameUtil = {
+            InsertLink = function(text)
+                if world.typing then
+                    world.inserted = text
+                    return true
+                end
+                return false
+            end,
+            OpenChat = function(text) world.chatOpened = text end,
+        }
+        IsShiftKeyDown = function() return world.shift == true end
         Minimap = stub("Minimap")
         Minimap.GetCenter = function() return 100, 100 end
         Minimap.GetWidth = function() return 140 end
@@ -375,14 +425,14 @@ return function(t)
         t.eq(run.steps[1].status, "done")
         t.truthy(chatHas(chat, "Step 2 of 8: Buy up to 1 x item 15226"))
         t.truthy(panelText():find("Buy 1 x item 15226"), "panel shows step 2")
-        t.truthy(panelText():find("Shift%-click the item link"))
+        t.truthy(panelText():find("Click the item's icon to see its listings"))
         click("Done")
         t.truthy(chatHas(chat, "Step 3 of 8: Buy up to 20 x |Hitem:4338"), "step 3 printed as a link")
 
         -- The window loads Mageweave listings: 15 at or below the 9s 56c max.
         world.results[4338] = { commodity(700, 5), commodity(900, 10, 2), commodity(1000, 50) }
         fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4338)
-        t.truthy(panelText():find("only 13 at or below 9s 56c%. Buy 13: total 1g 7s"), panelText())
+        t.truthy(panelText():find("only 13 at or below 9s 56c%.%s+Buy 13: total 1g 7s"), panelText())
         t.eq(run.steps[3].qty, 13)
         -- Purchases arrive by mail on Forever: purchase signals count them, bags or not. The
         -- window's buy dialog holds what it confirmed; the "won" message names the item.
@@ -397,7 +447,7 @@ return function(t)
         fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4338)
         t.eq(run.steps[3].status, "todo")
         t.eq(run.steps[3].qty, 13)
-        t.truthy(panelText():find("nothing more at or below 9s 56c%. Press Done when finished"), panelText())
+        t.truthy(panelText():find("nothing more at or below 9s 56c%.%s+Press Done when finished"), panelText())
         AuctionHouseFrame.BuyDialog = { itemID = 4338, quantity = 7 }
         fire("COMMODITY_PURCHASE_SUCCEEDED")
         t.eq(run.steps[3].status, "done")
@@ -415,7 +465,7 @@ return function(t)
         fire("AUCTION_HOUSE_SHOW")
         world.results[4338] = { commodity(1400, 10), commodity(1200, 2, 2) }
         fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4338)
-        t.truthy(panelText():find("lowest 14s%. Post 13 at 13s 99c each for 24 h"), panelText())
+        t.truthy(panelText():find("lowest 14s%.%s+Post 13 at 13s 99c each for 24 h"), panelText())
         t.truthy(panelText():find("Deposit 6s 50c for 24 h"), panelText())
         world.bags[4338] = 3
         fire("BAG_UPDATE_DELAYED")
@@ -434,7 +484,7 @@ return function(t)
         t.truthy(chatHas(chat, "Plan finished"))
     end)
 
-    t.it("follows the item you open, then returns to plan order", function()
+    t.it("opening a later step's item doesn't move you; buying it or picking it to sell does", function()
         local _, chat = setup(100 * 10000)
         SlashCmdList.FOREVERAHPLANNER("plans")
         click("Follow")
@@ -442,11 +492,16 @@ return function(t)
         world.npc = "Alliance"
         fire("AUCTION_HOUSE_SHOW")
         t.truthy(panelText():find("Buy 1 x item 15226"), panelText())
-        -- You search Mageweave (step 3) first.
+        -- You open Mageweave (step 3) on the Buy tab: still on step 2, with a note.
         world.results[4338] = { commodity(700, 30) }
         fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4338)
-        t.truthy(panelText():find("Buy 20 x"), panelText())
+        t.truthy(panelText():find("Buy 1 x item 15226"), panelText())
+        t.truthy(panelText():find("Mageweave Cloth%]|h is for step 3: buy it and the panel moves there%."), panelText())
+        -- Browsing to step 3 shows its live check; you're still on step 2.
+        click(">")
         t.truthy(panelText():find("30 listed at or below"), panelText())
+        t.truthy(panelText():find("You're on step 2"), panelText())
+        -- Buying it moves you there and counts.
         AuctionHouseFrame.BuyDialog = { itemID = 4338, quantity = 20 }
         fire("COMMODITY_PURCHASE_SUCCEEDED")
         t.truthy(chatHas(chat, "Step 3 done: bought 20%."))
@@ -455,6 +510,7 @@ return function(t)
         fire("AUCTION_HOUSE_CLOSED")
         world.bags[4338] = 20
         fire("AUCTION_HOUSE_SHOW")
+        AuctionHouseFrame.displayMode = AuctionHouseFrameDisplayMode.CommoditiesSell
         world.results[4338] = { commodity(1400, 10) }
         fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4338)
         t.truthy(panelText():find("Post 20 x"), panelText())
@@ -463,12 +519,15 @@ return function(t)
         fire("BAG_UPDATE_DELAYED")
         t.eq(run.steps[6].status, "done")
         t.truthy(panelText():find("Buy 1 x item 15226"), panelText())
-        -- Searching step 4's item jumps ahead of step 2 too.
+        AuctionHouseFrame.displayMode = AuctionHouseFrameDisplayMode.Buy
+        -- Step 4's item: looking leaves you on step 2; buying it (the "won" message names it)
+        -- finishes step 4 and returns.
         world.results[13926] = { commodity(100, 1) }
         fire("COMMODITY_SEARCH_RESULTS_UPDATED", 13926)
-        t.truthy(panelText():find("Buy 1 x item 13926"), panelText())
+        t.truthy(panelText():find("Buy 1 x item 15226"), panelText())
         AuctionHouseFrame.BuyDialog = { itemID = 13926, quantity = 1 }
         fire("COMMODITY_PURCHASE_SUCCEEDED")
+        t.eq(run.steps[4].status, "done")
         t.truthy(panelText():find("Buy 1 x item 15226"), panelText())
         -- Its post is at Blackwater: opening it here says so instead of doing nothing.
         fire("COMMODITY_SEARCH_RESULTS_UPDATED", 13926)
@@ -908,5 +967,210 @@ return function(t)
         local events = eventFrame()
         events.scripts.OnEvent(events, "ADDON_LOADED", "ForeverAHPlanner")
         t.eq(ForeverAHPlannerDB.settings.windowDays, 3)
+    end)
+
+    --- Timers that wait: C_Timer.After queues, and flush() runs them in order (those under
+    --- `below` seconds; later ones stay queued). Returns the setup's ns, chat.
+    local timers
+    local function queuedTimers()
+        timers = {}
+        C_Timer = { After = function(seconds, fn) timers[#timers + 1] = { seconds, fn } end }
+    end
+    local function flush(below)
+        local ran = true
+        while ran do
+            ran = false
+            for i, tm in ipairs(timers) do
+                if tm[1] < (below or math.huge) then
+                    table.remove(timers, i)
+                    tm[2]()
+                    ran = true
+                    break
+                end
+            end
+        end
+    end
+
+    local MAGEWEAVE = "|cffffffff|Hitem:4338::::::::60:::::::::|h[Mageweave Cloth]|h|r"
+    local LINEN = "|cffffffff|Hitem:2589::::::::60:::::::::|h[Linen Cloth]|h|r"
+
+    t.it("scans the open auction house and plans with the scan", function()
+        local ns, chat = setup(100 * 10000)
+        queuedTimers()
+        SlashCmdList.FOREVERAHPLANNER("scan")
+        t.truthy(chatHas(chat, "Open an auction house first"), "needs the AH open")
+        world.npc = "Alliance"
+        fire("AUCTION_HOUSE_SHOW")
+        world.replicate = {
+            { itemId = 4338, qty = 20, buyout = 20 * 500, link = MAGEWEAVE },
+            { itemId = 4338, qty = 10, buyout = 10 * 700, link = MAGEWEAVE, slow = true },
+            { itemId = 2589, qty = 5, buyout = 0, link = LINEN }, -- bid only
+            { itemId = 404, qty = 1, buyout = 100, link = nil }, -- an item that doesn't exist
+        }
+        SlashCmdList.FOREVERAHPLANNER("scan")
+        t.eq(world.scans, 1)
+        t.truthy(chatHas(chat, "Scanning the Alliance AH%. Keep the auction window open"))
+        t.truthy(ns.StepPanel.View().body[#ns.StepPanel.View().body]:find("waiting for the auction list"))
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        flush(ns.Scanner.TIMEOUT)
+        t.truthy(chatHas(chat, "Scanned the Alliance AH: 3 auctions of 2 items %(1 unreadable, left out%)%. Plans use"),
+            chat[#chat])
+        local scan = ForeverAHPlannerDB.scans["normal-alliance"]
+        t.eq({ scan.auctions, scan.items }, { 3, 2 })
+        local result = ns.BuildPlans()
+        t.eq(result.footer, "Data 10m old, 9 days of history  |  AH scanned 0m ago  |  gold 100g")
+        local view = ns.Market.View(ns.DataFile.FieldIndex(FAHP_Data), result.env.own, "4338")
+        t.eq({ view.min, view.qty, view.p25 }, { 500, 30, 500 })
+        t.eq(ns.Market.View(ns.DataFile.FieldIndex(FAHP_Data), result.env.own, "2589").qty, 0, "only bids now")
+        t.eq(ns.MarketDataAt(), GetServerTime())
+        flush() -- the timeout after the answer does nothing
+        t.truthy(not chatHas(chat, "didn't answer"))
+        SlashCmdList.FOREVERAHPLANNER("scan")
+        t.truthy(chatHas(chat, "one full scan per 15 minutes: next in 15:00"))
+        t.eq(world.scans, 1)
+        SlashCmdList.FOREVERAHPLANNER("status")
+        t.truthy(chatHas(chat, "AH scans in use: normal%-alliance 0m ago %(2 items%)"))
+    end)
+
+    t.it("a scan suggests a replan; skipped buys come back after a scan of their house", function()
+        local ns, chat = setup(100 * 10000)
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        click("Follow")
+        t.truthy(not panelText():find("Replan suggested"), panelText())
+        ForeverAHPlannerDB.chars["Tester-"].skipped = { ["4338@own"] = GetServerTime() - 1,
+            ["2589@neutral"] = GetServerTime() - 1 }
+        world.npc = "Alliance"
+        fire("AUCTION_HOUSE_SHOW")
+        world.replicate = { { itemId = 4338, qty = 20, buyout = 20 * 500, link = MAGEWEAVE } }
+        queuedTimers()
+        SlashCmdList.FOREVERAHPLANNER("scan")
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        flush(ns.Scanner.TIMEOUT)
+        t.truthy(chatHas(chat, "Menu > Replan to update yours"), chat[#chat])
+        t.truthy(panelText():find("Replan suggested: new market data since this plan was made"), panelText())
+        ns.BuildPlans(true)
+        local skipped = ForeverAHPlannerDB.chars["Tester-"].skipped
+        t.eq(skipped["4338@own"], nil, "scanned since: the skip is over")
+        t.truthy(skipped["2589@neutral"], "Blackwater wasn't scanned: still skipped")
+    end)
+
+    t.it("a scan waits for the AH's queue, stops when the window closes, and times out", function()
+        local ns, chat = setup(100 * 10000)
+        queuedTimers()
+        world.npc = "Alliance"
+        fire("AUCTION_HOUSE_SHOW")
+        world.throttled = true
+        SlashCmdList.FOREVERAHPLANNER("scan")
+        t.eq(world.scans, nil, "not sent while the queue is busy")
+        t.truthy(ns.StepPanel.View().body[#ns.StepPanel.View().body]:find("waiting for the auction house"))
+        world.throttled = false
+        fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+        t.eq(world.scans, 1)
+        fire("AUCTION_HOUSE_CLOSED")
+        t.truthy(chatHas(chat, "Scan stopped: the auction window closed"))
+        t.eq(ns.Scanner.Busy(), false)
+        ForeverAHPlannerDB.scanAt = nil -- 15 minutes later
+        fire("AUCTION_HOUSE_SHOW")
+        SlashCmdList.FOREVERAHPLANNER("scan")
+        flush() -- no answer
+        t.truthy(chatHas(chat, "didn't answer the scan in 90 s"))
+        t.eq(ForeverAHPlannerDB.scans["normal-alliance"], nil)
+    end)
+
+    t.it("Blackwater scans are saved for the Blackwater house; the menu scans", function()
+        local ns, chat = setup(100 * 10000)
+        world.npc = "goblin"
+        fire("AUCTION_HOUSE_SHOW")
+        local entry
+        for _, e in ipairs(ns.StepPanel.MenuItems()) do
+            if e.text == "Scan the AH" then
+                entry = e
+            end
+        end
+        t.eq(entry.enabled, true)
+        world.replicate = { { itemId = 2589, qty = 10, buyout = 10 * 30, link = LINEN } }
+        queuedTimers()
+        entry.onClick()
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        flush(ns.Scanner.TIMEOUT)
+        t.truthy(chatHas(chat, "Scanned the Blackwater AH: 1 auctions of 1 items"))
+        t.truthy(ForeverAHPlannerDB.scans["normal-blackwater"])
+        t.truthy(ns.BuildPlans().footer:find("Blackwater scanned"))
+        local stale = ForeverAHPlannerDB.scans["normal-blackwater"]
+        stale.at = FAHP_Data.houses["normal-blackwater"].snapshotAt -- older than the file
+        local events = eventFrame()
+        events.scripts.OnEvent(events, "PLAYER_LOGIN")
+        t.eq(ForeverAHPlannerDB.scans["normal-blackwater"], nil, "pruned at login")
+    end)
+
+    t.it("the step panel's icon shows the step's item in the auction window", function()
+        local ns, chat = setup(100 * 10000)
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        click("Follow")
+        local run = ForeverAHPlannerDB.chars["Tester-"].run
+        local buy
+        for _, st in ipairs(run.steps) do
+            if st.type == "buy" and st.key == "4338" then
+                buy = st
+            end
+        end
+        ns.StepPanel.ShowStep(buy.index)
+        local icon = find("Button", function(f) return rawget(f, "tex") ~= nil end)
+        icon.scripts.OnClick(icon)
+        t.truthy(chatHas(chat, "Open an auction window first"), "nothing to show it in")
+        t.eq(world.shown, nil)
+        world.npc = "Alliance"
+        fire("AUCTION_HOUSE_SHOW")
+        ns.StepPanel.ShowStep(buy.index)
+        icon.scripts.OnClick(icon)
+        t.eq(world.shown, { browse = { itemID = 4338, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } })
+        icon.scripts.OnEnter(icon)
+        t.truthy(plain(GameTooltip.lines[#GameTooltip.lines]):find("Click: show its listings"))
+        -- Key info not loaded yet: shown once it arrives.
+        world.shown, world.keyInfoMissing = nil, true
+        t.eq(menu("Show in the AH").enabled, true)
+        t.eq(world.shown, nil)
+        world.keyInfoMissing = nil
+        fire("ITEM_KEY_ITEM_INFO_RECEIVED", 4338)
+        t.truthy(world.shown and world.shown.browse, "shown when the key info arrived")
+        -- An item with variants (a random suffix) is searched by name instead.
+        world.shown = nil
+        buy.key = "4338:1.2"
+        icon.scripts.OnClick(icon)
+        t.eq(world.shown, { search = "Mageweave Cloth" })
+        t.truthy(chatHas(chat, "click the item's icon on the step panel to see its listings"))
+    end)
+
+    t.it("clicking the item name links it where a shift-click would; shift-click on a plan row too", function()
+        local ns = setup(100 * 10000)
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        click("Follow")
+        local run = ForeverAHPlannerDB.chars["Tester-"].run
+        local buy
+        for _, st in ipairs(run.steps) do
+            if st.type == "buy" and st.key == "4338" then
+                buy = st
+            end
+        end
+        ns.StepPanel.ShowStep(buy.index)
+        local panel = find("Frame", function(f) return f.name == "ForeverAHPlannerStep" end)
+        t.truthy(panel.head.text:find("|Hitem:4338", 1, true), "the headline holds the item's link")
+        world.typing = true
+        panel.scripts.OnHyperlinkClick(panel, "item:4338", MAGEWEAVE, "LeftButton")
+        t.eq(world.inserted, MAGEWEAVE)
+        world.typing = false
+        panel.scripts.OnHyperlinkClick(panel, "item:4338", MAGEWEAVE, "LeftButton")
+        t.eq(world.chatOpened, MAGEWEAVE, "no box to take it: chat opens with it")
+        panel.scripts.OnHyperlinkEnter(panel, "item:4338")
+        t.eq(GameTooltip.link, "item:4338")
+        t.truthy(plain(GameTooltip.lines[#GameTooltip.lines]):find("Click: put the link in chat"))
+        -- Plan window: shift-click a row links its item; a plain click still opens the step.
+        local row = rowWith(planRows(), "Mageweave").row
+        world.typing, world.inserted, world.shift = true, nil, true
+        row.scripts.OnClick(row)
+        t.truthy(world.inserted and world.inserted:find("|Hitem:4338", 1, true), tostring(world.inserted))
+        world.shift = false
+        row.scripts.OnEnter(row)
+        t.truthy(plain(GameTooltip.lines[#GameTooltip.lines]):find("Shift%-click: link the item"))
     end)
 end

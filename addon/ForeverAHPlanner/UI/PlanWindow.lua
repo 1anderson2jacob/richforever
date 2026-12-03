@@ -198,12 +198,20 @@ local function onRowEnter(row)
     local lines = detailLines(entry.step, result and result.env and result.env.travelMinutes)
     lines[#lines + 1] = Style.Yellow(row.followed and "Click: show it in the step panel."
         or "Follow this plan to track its steps.")
+    if entry.step.itemId then
+        lines[#lines + 1] = Style.Gray("Shift-click: link the item (chat, or the box you're typing in).")
+    end
     Compat.ShowTooltip(row, entry.step.itemId, lines)
 end
 
 local function onRowClick(row)
     local entry = row.entry
     if not (entry and entry.step) then
+        return
+    end
+    -- Shift-click links the item, as in your bags.
+    if Compat.ShiftDown() and entry.step.itemId then
+        Compat.InsertLink(Compat.ItemLink(entry.step.itemId))
         return
     end
     if row.followed then
@@ -450,7 +458,7 @@ local function create()
 
     local scroll = CreateFrame("ScrollFrame", nil, f, "UIPanelScrollFrameTemplate")
     scroll:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -168)
-    scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -32, 40)
+    scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -32, 58) -- above the footer row
     local content = CreateFrame("Frame", nil, scroll)
     content:SetSize(WIDTH - 52, 1)
     scroll:SetScrollChild(content)
@@ -526,8 +534,10 @@ local function create()
     reload:SetScript("OnLeave", Compat.HideTooltip)
 
     local footer = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    footer:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 16, 16)
-    footer:SetPoint("RIGHT", reload, "LEFT", -8, 0)
+    -- One line across the window, on its own row above the buttons (beside them it was cut
+    -- off once scan times joined it, 3 Dec 2026).
+    footer:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 16, 40)
+    footer:SetPoint("RIGHT", f, "RIGHT", -16, 0)
     footer:SetJustifyH("LEFT")
     footer:SetWordWrap(false)
     f.footer = footer

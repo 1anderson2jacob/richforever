@@ -19,11 +19,13 @@ globals = {
 -- WoW API the addon reads. Add here when Compat.lua starts using something new.
 read_globals = {
   "AuctionHouseFrame",
+  "AuctionHouseFrameDisplayMode",
   "C_AuctionHouse",
   "C_GameRules",
   "C_Item",
   "C_Timer",
   "C_UI",
+  "ChatFrameUtil",
   "CreateFrame",
   "DEFAULT_CHAT_FRAME",
   "Enum",
@@ -32,6 +34,7 @@ read_globals = {
   "GetRealmName",
   "GameTooltip",
   "GetServerTime",
+  "IsShiftKeyDown",
   "MenuUtil",
   "Minimap",
   "ReloadUI",

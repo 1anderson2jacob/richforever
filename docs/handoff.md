@@ -1,6 +1,6 @@
 # Handoff: phase 2 in progress
 
-Updated 3 Dec 2026: milestone 2b done and verified in game (plus a round of UI work); 2c next. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the 2a and 2b **[impl]** notes). It is a snapshot; the spec is the source of truth.
+Updated 3 Dec 2026: milestone 2b done and verified in game (plus a round of UI work); 2s scan verified in game; Show in the AH built, in-game check pending; then 2c. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the 2a and 2b **[impl]** notes). It is a snapshot; the spec is the source of truth.
 
 ## Where things stand
 
@@ -22,7 +22,7 @@ The user plays **Roleplay Alliance** on macOS. They commit and push themselves: 
 - `UI/StepPanel.lua`: panel docked to `AuctionHouseFrame`; events; bag-count tracking; search watchdog.
 - Plan window **Follow** button; `/fahp step`, `/fahp stop`, `/fahp debug`.
 
-**In-game checklist** (the user reports with screenshots; `/fahp debug` on first):
+**In-game checklist** (verified 3 Dec 2026: the scan worked; the footer then ran into the buttons, so scans moved to a second footer line; the user reports with screenshots; `/fahp debug` on first):
 
 1. `/fahp plans` → Follow. Chat shows "Following …" and step 1 with an item link.
 2. **Verified 2 Dec 2026** (panel docks; side `own`). Open the Alliance AH: the panel docks to the right of the window; debug prints `auction house side: own`. At a Blackwater auctioneer it must print `neutral` (goblins: `UnitFactionGroup("npc")` assumed nil).
@@ -43,7 +43,34 @@ Still open: Blackwater's deposit, `/run print(C_AuctionHouse.CalculateCommodityD
 
 Known limits worth remembering: data loads only at login or `/reload`; after the Mac sleeps, the first sync lands a few minutes after wake (the user declined a run-at-game-start trigger). Plans are thin and risk is "high" while sale history is short.
 
-## Next: 2c (detection + crafting)
+## 2s (AH scan): scan built and verified in game 3 Dec 2026
+
+3 Dec 2026: Auctionator showed that AH queries from addon code **do** work on Forever (spec: "AH queries from addon code do work"), overturning the 2 Dec conclusion behind "guide, don't drive". The user ran Auctionator's summary scan (10,908 items), its replicate scan (10,876) and its Selling-tab item search, all answered. The user chose to do 2s before 2c.
+
+Built (spec: "Phase 2s [impl]"): `Planner/Scan.lua` (pure: the collector's min / p10 / p25 / market value ported, one-string encoding, overlay on the file's house), `UI/Scanner.lua` (the replicate flow copied from Auctionator's `Source_ModernAH/FullScan/Mixins/Frame.lua` in the user's install), Compat calls, `/fahp scan`, Menu > Scan the AH, footer and `/fahp status` lines, replan suggestion and skip expiry on a scan. 81 Lua tests, including a simulated scan. Against the real file: aggregate + overlay + all plans under 0.1 s (LuaJIT, JIT off), about 300 KB saved per house.
+
+**In-game checklist** (verified 3 Dec 2026: the scan worked; the footer then ran into the buttons, so scans moved to a second footer line; `/fahp debug` on first; Auctionator's scan shares the 15-minute limit, so don't run both within 15 minutes):
+
+1. Copy the addon over and `/reload`. At the Alliance AH: `/fahp scan`. Chat: "Scanning the Alliance AH...", debug "scan answered: N auctions", the panel's last line counts up, then "Scanned the Alliance AH: N auctions of M items". M should be close to Auctionator's 10,876.
+2. `/fahp plans`: footer ends "AH scanned 0m ago"; `/fahp status` lists the scan. Plans may differ from before (fresh listings).
+3. `/fahp scan` again: "next in 14:xx".
+4. `/reload`: the footer still says scanned (saved); a data file that arrives later and is newer replaces it at login.
+5. Optional: close the AH mid-scan ("Scan stopped"); Menu > Scan the AH greyed out away from the AH.
+6. Later, at Blackwater: a scan there is saved as the Blackwater house ("Blackwater scanned" in the footer).
+
+Watch for: the no-answer message after 90 s (would mean the call is ignored from this addon's code, unlike Auctionator's), a long freeze while reading, many "unreadable" auctions.
+
+**Show in the AH** (built 3 Dec 2026 at the user's request, in-game check pending; spec "Show in the AH [impl]"): clicking the step panel's item icon (or Menu > Show in the AH) opens the item's listings via `AuctionHouseFrame:SelectBrowseResult`; items with variants get a name search. Checklist:
+
+1. Follow a plan, open the Alliance AH, browse to a buy step, click the icon: the window shows that item's listings and the panel's "Live:" line appears (debug: "show item N: shown").
+2. **Buy one unit** from listings opened this way with the window's Buy Now: it must go through with no "Interface action failed because of an AddOn" error. This is the open risk: the addon, not your click, set the window's item.
+3. On the Sell tab, click the icon: it switches to Buy and shows the listings.
+4. A random-suffix item (if a plan has one): the name is searched, you click the row.
+5. Item links (user's request): open the chat box (Enter), click the item name in the panel's headline: its link goes into the chat box. With the AH open and no chat box, it goes into the AH search box. With neither, chat opens with the link. Shift-click a plan window row: same.
+
+Possibly next: an automatic scan on AH open when the last is over 15 minutes old (ask the user).
+
+## Then: 2c (detection + crafting)
 
 Gold, bags, bank, mail per character; professions and recipes; Craft and Convert steps using the published `recipes`; replan from holdings (2b only adjusts a failed step and its dependents). Then **2d** investments + scheduling.
 

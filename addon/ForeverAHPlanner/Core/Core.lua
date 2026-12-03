@@ -20,6 +20,10 @@ local function defaults()
             windowDays = 3, -- most-gold-by-deadline window
             travelMinutes = 8, -- round trip to a Blackwater AH from where you trade
         },
+        -- AH scans per house key: { at, auctions, items, data (Planner/Scan.lua's encoding) },
+        -- used while newer than the data file's snapshot of that house. scanAt: the last full
+        -- scan requested (the AH allows one per 15 minutes).
+        scans = {},
     }
 end
 
@@ -90,6 +94,96 @@ local function printStatus()
     Compat.Print(string.format("House %s (id %d, ruleset %s): %d items, snapshot %s ago. Blackwater: %s.",
         DataFile.HouseKey(ruleset, Compat.PlayerFaction()), own.id, source or "only one in file", count,
         DataFile.FormatAge(Compat.Now() - own.snapshotAt), neutral and "yes" or "not in file"))
+    local scans = {}
+    for key, scan in pairs(ForeverAHPlannerDB.scans) do
+        scans[#scans + 1] = string.format("%s %s ago (%d items)", key, DataFile.FormatAge(Compat.Now() - scan.at),
+            scan.items or 0)
+    end
+    table.sort(scans)
+    if #scans > 0 then
+        Compat.Print("AH scans in use: " .. table.concat(scans, "; ") .. ".")
+    end
+end
+
+--- The house a scan at the open auction house belongs to: its key ("rp-alliance",
+--- "rp-blackwater") and a label ("Alliance AH"), or nil and why not. `side` is "own" or
+--- "neutral" (Compat.AuctionHouseSide).
+function ns.ScanHouse(side)
+    local _, _, check, err, ruleset = currentHouses()
+    if not check.ok then
+        return nil, DataFile.ReasonText(check.reason)
+    elseif err == "ruleset-unknown" then
+        return nil, "Pick your ruleset first: /fahp ruleset <name>"
+    elseif not ruleset then
+        return nil, "Your auction house is not in the data file. /fahp status shows why."
+    elseif side ~= "own" and side ~= "neutral" then
+        return nil, "Can't tell which auction house this is. Talk to the auctioneer again, then scan."
+    end
+    local faction = side == "own" and Compat.PlayerFaction() or "Neutral"
+    local key = DataFile.HouseKey(ruleset, faction)
+    if not FAHP_Data.houses[key] then
+        return nil, key .. " is not in the data file, so a scan of it can't be used."
+    end
+    return key, side == "own" and (faction .. " AH") or "Blackwater AH"
+end
+
+local overlays = {} -- house key -> { at, gen, house }: the scan laid over the file, built once
+
+--- The house the planner should use: the data file's, or the file's with the last scan's
+--- listings laid over it when that scan is newer than the file's snapshot. Second value: the
+--- scan's time, or nil.
+local function withScan(house, key)
+    local scan = house and ForeverAHPlannerDB.scans[key]
+    if not (scan and scan.at > (house.snapshotAt or 0)) then
+        return house, nil
+    end
+    local data = FAHP_Data
+    local o = overlays[key]
+    if not (o and o.at == scan.at and o.gen == data.generatedAt) then
+        o = { at = scan.at, gen = data.generatedAt,
+            house = ns.Scan.Overlay(data.itemFields, house, ns.Scan.Decode(scan.data), scan.at) }
+        overlays[key] = o
+    end
+    return o.house, scan.at
+end
+
+--- Your faction house and Blackwater as the planner sees them (scans applied), their scan
+--- times (nil = data file only), and the currentHouses status.
+local function plannedHouses()
+    local own, neutral, check, err, ruleset = currentHouses()
+    if not check.ok or err or not own then
+        return own, neutral, check, err
+    end
+    local ownAt, neutralAt
+    own, ownAt = withScan(own, DataFile.HouseKey(ruleset, Compat.PlayerFaction()))
+    neutral, neutralAt = withScan(neutral, DataFile.HouseKey(ruleset, "neutral"))
+    return own, neutral, check, err, ownAt, neutralAt
+end
+
+--- When the market data behind plans was taken: the data file's time, or a later scan's.
+function ns.MarketDataAt()
+    local data = FAHP_Data
+    local at = data and data.generatedAt
+    local _, _, check, _, ownAt, neutralAt = plannedHouses()
+    if check and check.ok then
+        at = math.max(at or 0, ownAt or 0, neutralAt or 0)
+    end
+    return at
+end
+
+--- Scans older than the data file's snapshot of their house are no use: drop them.
+local function pruneScans()
+    local data = FAHP_Data
+    if not (DataFile.Check(data, Compat.Now()).ok) then
+        return
+    end
+    local scans = ForeverAHPlannerDB.scans
+    for key, scan in pairs(scans) do
+        local house = data.houses[key]
+        if not house or scan.at <= (house.snapshotAt or 0) then
+            scans[key] = nil
+        end
+    end
 end
 
 local lastKey, lastResult -- the last plans built, reused while nothing they depend on changed
@@ -99,7 +193,7 @@ local lastKey, lastResult -- the last plans built, reused while nothing they dep
 --- house, gold and settings are unchanged (opening the window must not rebuild); `force`
 --- (Replan) always rebuilds.
 function ns.BuildPlans(force)
-    local own, neutral, check, err = currentHouses()
+    local own, neutral, check, err, ownAt, neutralAt = plannedHouses()
     if not check.ok then
         return { error = DataFile.ReasonText(check.reason) }
     elseif err == "ruleset-unknown" then
@@ -110,10 +204,13 @@ function ns.BuildPlans(force)
     local data = FAHP_Data
     local settings = ForeverAHPlannerDB.settings
     -- Buys you skipped stay out of new plans until a data file built after you skipped them
-    -- loads: the file that planned them showed listings that were gone when you looked.
+    -- loads, or a scan of that house: the data that planned them showed listings that were
+    -- gone when you looked. Keys are "item@own" / "item@neutral".
     local skipped, skip, skipKeys = charState().skipped or {}, {}, {}
+    local freshAt = { own = math.max(data.generatedAt or 0, ownAt or 0),
+        neutral = math.max(data.generatedAt or 0, neutralAt or 0) }
     for k, at in pairs(skipped) do
-        if at >= (data.generatedAt or 0) then
+        if at >= (freshAt[string.match(k, "@(%a+)$")] or data.generatedAt or 0) then
             skip[k] = true
             skipKeys[#skipKeys + 1] = k
         else
@@ -122,6 +219,7 @@ function ns.BuildPlans(force)
     end
     table.sort(skipKeys)
     local key = table.concat({ tostring(data.generatedAt), tostring(own.id), tostring(neutral and neutral.id),
+        tostring(ownAt), tostring(neutralAt),
         table.concat(skipKeys, ","),
         Compat.PlayerMoney(), settings.goldTargetCopper, settings.windowDays, settings.maxCapitalCopper,
         settings.timeBudgetMinutes, settings.travelMinutes }, "|")
@@ -144,8 +242,17 @@ function ns.BuildPlans(force)
         stale = check.stale,
         skip = skip,
     }
-    local footer = string.format("Data %s old, %d days of history, gold %s", DataFile.FormatAge(check.age),
-        env.historyDays, DataFile.FormatMoneyShort(env.gold))
+    local parts = { string.format("Data %s old, %d day%s of history", DataFile.FormatAge(check.age),
+        env.historyDays, env.historyDays == 1 and "" or "s") }
+    local now = Compat.Now()
+    if ownAt then
+        parts[#parts + 1] = "AH scanned " .. DataFile.FormatAge(now - ownAt) .. " ago"
+    end
+    if neutralAt then
+        parts[#parts + 1] = "Blackwater scanned " .. DataFile.FormatAge(now - neutralAt) .. " ago"
+    end
+    parts[#parts + 1] = "gold " .. DataFile.FormatMoneyShort(env.gold)
+    local footer = table.concat(parts, "  |  ")
     lastKey = key
     lastResult = { plans = ns.Plans.BuildAll(env), env = env, own = own, footer = footer }
     return lastResult
@@ -261,6 +368,8 @@ local function handleSlash(msg)
         setOption(arg)
     elseif cmd == "ruleset" then
         setRuleset(string.lower(arg))
+    elseif cmd == "scan" then
+        ns.Scanner.Start()
     elseif cmd == "step" then
         ns.StepPanel.Toggle()
     elseif cmd == "stop" then
@@ -284,7 +393,7 @@ local function handleSlash(msg)
         ForeverAHPlannerDB = defaults()
         Compat.Print("Saved settings reset.")
     else
-        Compat.Print("Commands: /fahp status | /fahp plans [chat] | /fahp step | /fahp stop | /fahp set"
+        Compat.Print("Commands: /fahp status | /fahp plans [chat] | /fahp scan | /fahp step | /fahp stop | /fahp set"
             .. " | /fahp minimap | /fahp coins | /fahp ruleset <name|auto> | /fahp debug | /fahp reset")
     end
 end
@@ -298,6 +407,7 @@ frame:SetScript("OnEvent", function(self, event, arg1)
         if type(ForeverAHPlannerDB) ~= "table" or ForeverAHPlannerDB.version ~= DB_VERSION then
             ForeverAHPlannerDB = defaults()
         end
+        ForeverAHPlannerDB.scans = ForeverAHPlannerDB.scans or {} -- added with 2s
         -- Settings added since the saved copy was made.
         local saved = ForeverAHPlannerDB.settings
         for k, v in pairs(defaults().settings) do
@@ -311,6 +421,7 @@ frame:SetScript("OnEvent", function(self, event, arg1)
         local state = charState()
         state.ruleset = DataFile.RulesetFromRules(Compat.RulesetFlags())
         state.faction = Compat.PlayerFaction()
+        pruneScans()
         ns.StepPanel.OnLogin()
         ns.PlanWindow.OnLogin()
         ns.MinimapButton.OnLogin()

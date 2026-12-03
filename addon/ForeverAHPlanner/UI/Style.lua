@@ -22,10 +22,12 @@ Style.COIN_COLORS = { g = "ffffd700", s = "ffc7c7cf", c = "ffeda55f" }
 local plainMoney = DataFile.FormatMoney
 
 -- Coin icons in place of the letters (Blizzard's own money icons, sized to the text).
+-- |Tpath:height:width:x:y|t; height 0 = the text's height. y -2 sits the coin on the text's
+-- baseline: at 0 it drew too high in game (3 Dec 2026).
 Style.COIN_ICONS = {
-    g = "|TInterface\\MoneyFrame\\UI-GoldIcon:0:0:2:0|t",
-    s = "|TInterface\\MoneyFrame\\UI-SilverIcon:0:0:2:0|t",
-    c = "|TInterface\\MoneyFrame\\UI-CopperIcon:0:0:2:0|t",
+    g = "|TInterface\\MoneyFrame\\UI-GoldIcon:0:0:2:-2|t",
+    s = "|TInterface\\MoneyFrame\\UI-SilverIcon:0:0:2:-2|t",
+    c = "|TInterface\\MoneyFrame\\UI-CopperIcon:0:0:2:-2|t",
 }
 
 --- Coin icons (the default) or letters; /fahp coins switches (ForeverAHPlannerDB.ui.coinLetters).

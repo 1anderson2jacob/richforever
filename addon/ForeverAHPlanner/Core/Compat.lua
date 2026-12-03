@@ -108,10 +108,148 @@ function Compat.AuctionHouseSide()
     return "neutral"
 end
 
+--- Whether the AH's throttled message queue takes a query now. Clients without the call:
+--- assume yes.
+function Compat.AHThrottleReady()
+    local AH = C_AuctionHouse
+    if AH and AH.IsThrottledMessageSystemReady then
+        return AH.IsThrottledMessageSystemReady() == true
+    end
+    return true
+end
+
+--- Ask the AH for every auction (a full "replicate" scan); REPLICATE_ITEM_LIST_UPDATE fires
+--- when they're readable. The AH answers one per 15 minutes. Verified to work from addon code
+--- on Forever, 3 Dec 2026 (docs/spec.md, "AH queries from addon code do work"). Returns false
+--- when the client lacks the call.
+function Compat.ReplicateItems()
+    local AH = C_AuctionHouse
+    if not (AH and AH.ReplicateItems) then
+        return false
+    end
+    return (pcall(AH.ReplicateItems))
+end
+
+function Compat.NumReplicateItems()
+    local AH = C_AuctionHouse
+    return AH and AH.GetNumReplicateItems and AH.GetNumReplicateItems() or 0
+end
+
+--- Auction `index` (0-based) of the last full scan: { qty, buyout (copper, whole auction;
+--- 0 = bid-only), itemId, ready (the client has the item's data), link }, or nil.
+function Compat.ReplicateAuction(index)
+    local AH = C_AuctionHouse
+    if not (AH and AH.GetReplicateItemInfo) then
+        return nil
+    end
+    local ok, _, _, count, _, _, _, _, _, _, buyout, _, _, _, _, _, _, itemId, hasAllInfo =
+        pcall(AH.GetReplicateItemInfo, index)
+    if not ok or not itemId then
+        return nil
+    end
+    local link = AH.GetReplicateItemLink and AH.GetReplicateItemLink(index)
+    return { qty = count or 0, buyout = buyout or 0, itemId = itemId, ready = hasAllInfo == true, link = link }
+end
+
+--- Show an item in the open auction window, as if you'd clicked it in the search results.
+--- `exact`: the item has no variants (no bonus lists), so its listings open directly
+--- (AuctionHouseFrame:SelectBrowseResult, which switches to the item's Buy view and sends the
+--- search); `price` is shown until the listings load. Otherwise, or if that fails, the name
+--- goes in the Buy tab's search box and is searched, and you pick the row. Returns "shown",
+--- "searched", "pending" (the client is loading the item's key info; ITEM_KEY_ITEM_INFO_RECEIVED
+--- fires, then call again), or nil (no auction window, or the client refused).
+function Compat.ShowInAuctionHouse(itemId, exact, price)
+    local f, AH = AuctionHouseFrame, C_AuctionHouse
+    if not (f and f:IsShown() and AH and AH.MakeItemKey) then
+        return nil
+    end
+    if exact and f.SelectBrowseResult and AH.GetItemKeyInfo then
+        local key = AH.MakeItemKey(itemId)
+        if not AH.GetItemKeyInfo(key) then
+            return "pending"
+        end
+        if pcall(f.SelectBrowseResult, f, { itemKey = key, minPrice = price or 0 }) then
+            return "shown"
+        end
+    end
+    local name = Compat.ItemName(itemId)
+    local bar = f.SearchBar
+    if not (name and bar and bar.StartSearch and f.SetSearchText) then
+        return nil
+    end
+    if f.SetDisplayMode and AuctionHouseFrameDisplayMode then
+        pcall(f.SetDisplayMode, f, AuctionHouseFrameDisplayMode.Buy) -- the search box is on the Buy tab
+    end
+    if not f:SetSearchText(name) then
+        return nil
+    end
+    if not pcall(bar.StartSearch, bar) then
+        return nil
+    end
+    return "searched"
+end
+
+--- Put an item link where a shift-click on an item would: the chat box you're typing in, the
+--- macro editor, the professions or auction house search box (ChatFrameUtil.InsertLink, the
+--- client's own handler). With no box to take it, chat opens with the link in it. Returns
+--- "inserted", "chat", or nil.
+function Compat.InsertLink(link)
+    if type(link) ~= "string" then
+        return nil
+    end
+    local util = ChatFrameUtil
+    if util and util.InsertLink then
+        local ok, taken = pcall(util.InsertLink, link)
+        if ok and taken then
+            return "inserted"
+        end
+        if util.OpenChat and pcall(util.OpenChat, link) then
+            return "chat"
+        end
+    end
+    return nil
+end
+
+--- Whether Shift is held (shift-click links an item, as in your bags).
+function Compat.ShiftDown()
+    return IsShiftKeyDown and IsShiftKeyDown() == true or false
+end
+
+--- The game tooltip for a hyperlink ("item:4338:...") beside `owner`, then `lines`.
+function Compat.ShowLinkTooltip(owner, link, lines)
+    if not GameTooltip then
+        return
+    end
+    GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+    pcall(GameTooltip.SetHyperlink, GameTooltip, link)
+    for _, line in ipairs(lines or {}) do
+        GameTooltip:AddLine(line, 1, 1, 1, true)
+    end
+    GameTooltip:Show()
+end
+
+--- Whether the auction window is on its Sell tab (an item picked to post), from its display
+--- mode (Blizzard_AuctionHouseFrame.lua: CommoditiesSell / ItemSell).
+function Compat.AuctionHouseSelling()
+    local f, modes = AuctionHouseFrame, AuctionHouseFrameDisplayMode
+    if not (f and modes and f.displayMode) then
+        return false
+    end
+    return f.displayMode == modes.CommoditiesSell or f.displayMode == modes.ItemSell
+end
+
+--- Whether the item id exists (scans sometimes return auctions of items that don't).
+function Compat.ItemExists(itemId)
+    if C_Item and C_Item.DoesItemExistByID then
+        local ok, exists = pcall(C_Item.DoesItemExistByID, itemId)
+        return ok and exists == true
+    end
+    return true
+end
+
 --- Listings the auction window has loaded for a commodity, as { unit, qty, own } rows; your
 --- own units in a row are split into a row of their own. Second value: all rows loaded.
---- Reading results is allowed from addon code; starting a search is not (docs/spec.md, "AH
---- queries"), so this never queries.
+--- This only reads; searches come from the window (you press Search).
 function Compat.CommodityRows(itemId)
     local AH, rows = C_AuctionHouse, {}
     if not (AH and AH.GetNumCommoditySearchResults and AH.GetCommoditySearchResultInfo) then
