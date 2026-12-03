@@ -15,7 +15,7 @@ ns.PlanWindow = PlanWindow
 local WIDTH, HEIGHT = 620, 540
 local ROW_HEIGHT = 18
 local TAB_LABELS = { quickest = "Quickest", most = "Most by deadline", lowrisk = "Low risk", perhour = "Gold / hour" }
-local RISK_COLORS = { none = "ff9d9d9d", low = "ff20ff20", medium = "ffffcc00", high = "ffff5555" }
+local RISK_COLORS = Style.RISK_COLORS
 -- Small icons for the followed plan's rows (fonts have no check mark or arrow).
 local ICON_DONE = "|TInterface\\RaidFrame\\ReadyCheck-Ready:14|t"
 local ICON_CURRENT = "|TInterface\\Buttons\\UI-SpellbookIcon-NextPage-Up:16|t"
@@ -117,6 +117,9 @@ local function detailLines(step, travelMinutes)
         lines[#lines + 1] = gray(string.format("Booty Bay, Gadgetzan or Everlook. Round trip planned at %d min"
             .. " (/fahp set travel).", travelMinutes or 0))
     end
+    if step.risk then
+        lines[#lines + 1] = Style.RiskLine(step.risk)
+    end
     return lines
 end
 
@@ -141,7 +144,8 @@ local function rowCells(row)
     row.mark = cell("CENTER", 0, 18)
     row.num = cell("RIGHT", 18, 22)
     row.action = cell("LEFT", 46, 34)
-    row.item = cell("LEFT", 84, 316)
+    row.item = cell("LEFT", 84, 254)
+    row.risk = cell("LEFT", 344, 56) -- the item's risk level
     row.price = cell("RIGHT", 404, 92)
     row.extra = cell("LEFT", 502, 52)
     row.heading = cell("LEFT", 18, 530)
@@ -150,7 +154,7 @@ end
 --- Fill a row: a step (with its followed status when `run` is given) or a heading.
 local function fillRow(row, entry, run, current)
     local s = entry.step
-    for _, k in ipairs({ "mark", "num", "action", "item", "price", "extra", "heading" }) do
+    for _, k in ipairs({ "mark", "num", "action", "item", "risk", "price", "extra", "heading" }) do
         row[k]:SetText("")
     end
     row:SetAlpha(1)
@@ -179,6 +183,9 @@ local function fillRow(row, entry, run, current)
     row.action:SetText(Style.Action(s.type))
     row.item:SetText(string.format("%d x %s", s.qty, Style.ItemText(s.itemId)))
     row.price:SetText(Style.Money(s.price))
+    if s.risk then
+        row.risk:SetText(Style.RiskTag(s.risk.level))
+    end
     if s.status == "skipped" then
         row.extra:SetText(gray("skipped"))
     elseif s.type == "buy" then

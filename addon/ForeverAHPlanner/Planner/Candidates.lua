@@ -147,7 +147,7 @@ function Candidates.Evaluate(ctx, key, src, sink, maxQty)
         local daysHeld = Market.DaysToSell(dst, units, days)
         hours = Market.PostHours(daysHeld) -- fewer units than the cap may sell fast enough for 8 h
         deposit = Market.Deposit(vendorSell, hours)
-        local net, risk = netPerUnit(price, daysHeld)
+        local net, risk, priceRisk = netPerUnit(price, daysHeld)
 
         c.kind = src == sink and "flip" or "arbitrage"
         c.qty = units
@@ -158,10 +158,11 @@ function Candidates.Evaluate(ctx, key, src, sink, maxQty)
         c.deposit = deposit
         c.postHours = hours
         c.risk = math.floor(units * risk)
+        c.priceRisk = math.floor(units * priceRisk) -- the part from price swings; the rest is data
         c.capital = c.cost + units * deposit
         c.days = daysHeld
         c.minutes = Candidates.BUY_MINUTES + Candidates.POST_MINUTES * posts
-        c.conf, c.vol, c.sellThru = dst.conf, dst.vol, dst.sellThru
+        c.conf, c.vol, c.sellThru, c.soldPerDay = dst.conf, dst.vol, dst.sellThru, dst.soldPerDay
         c.value = dst.value -- the sink's market value, for the live post check
         -- Lowest price worth posting at: below this the sale no longer covers what we paid.
         c.minSell = math.ceil(c.cost / units / (1 - cut))

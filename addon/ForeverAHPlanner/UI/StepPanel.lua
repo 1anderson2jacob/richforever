@@ -420,6 +420,9 @@ local function planView()
             body = { Style.Yellow("Menu > Replan") .. " for a new one." } }
     end
     local view = { plan = plan, figures = figuresFor(step), body = messageLines(run, step, current) }
+    if step.risk then
+        view.body[#view.body + 1] = Style.RiskLine(step.risk)
+    end
     if step.type == "travel" then
         view.icon = ICON_TRAVEL
         view.head = Style.TravelText(step)

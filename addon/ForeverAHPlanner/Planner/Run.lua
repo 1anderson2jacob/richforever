@@ -8,7 +8,8 @@ ns = ns or {}
 local Run = {}
 ns.Run = Run
 
-local COPY = { "type", "where", "key", "itemId", "qty", "price", "minPrice", "value", "avgBuy", "hours", "start" }
+local COPY = { "type", "where", "key", "itemId", "qty", "price", "minPrice", "value", "avgBuy", "hours", "start",
+    "risk" }
 
 --- Start following `plan` (from Plans.BuildAll). Only plain data is kept, for SavedVariables.
 function Run.New(plan, now)

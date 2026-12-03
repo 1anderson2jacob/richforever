@@ -73,6 +73,26 @@ function Style.Action(kind, word)
     return "|c" .. (Style.ACTION_COLORS[kind] or "ffffffff") .. (word or Style.ACTION_WORDS[kind] or kind) .. "|r"
 end
 
+-- Risk levels: the plan's (none / low / medium / high) and per item, plus "learning" (gray)
+-- while there are under 3 days of history (Plans.ActionRisk).
+Style.RISK_COLORS = { none = "ff9d9d9d", low = "ff20ff20", medium = "ffffcc00", high = "ffff5555",
+    learning = "ff9d9d9d" }
+
+--- A risk level as a colored word ("medium").
+function Style.RiskTag(level)
+    return "|c" .. (Style.RISK_COLORS[level] or "ffffffff") .. level .. "|r"
+end
+
+--- A step's risk in one line: "Risk: medium, 1g 20s: few sales seen, slow to sell (about 3
+--- days)." `risk` is the step's { level, amount, why } (Plans.ActionRisk); nil gives nil.
+function Style.RiskLine(risk)
+    if not risk then
+        return nil
+    end
+    local amount = risk.amount and risk.amount > 0 and (", " .. DataFile.FormatMoneyShort(risk.amount)) or ""
+    return "Risk: " .. Style.RiskTag(risk.level) .. Style.Gray(amount .. ": " .. table.concat(risk.why, ", ") .. ".")
+end
+
 --- "Alliance AH" / "Blackwater AH".
 function Style.PlaceName(where)
     if where == "neutral" then

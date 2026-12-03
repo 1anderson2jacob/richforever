@@ -204,10 +204,11 @@ function Market.DaysToSell(it, units, days)
 end
 
 --- Risk per unit in copper: price swings over the days held, plus uncertainty in the sale data.
+--- Also returns the two parts (price, data), for saying why an item is risky.
 function Market.RiskPerUnit(it, price, pSold, daysHeld)
     local priceRisk = Market.RISK_WEIGHT * it.vol * math.sqrt(daysHeld) * price
     local dataRisk = Market.UNCERTAINTY_WEIGHT * (1 - clamp(it.conf, 0, 1)) * price * pSold
-    return priceRisk + dataRisk
+    return priceRisk + dataRisk, priceRisk, dataRisk
 end
 
 return Market

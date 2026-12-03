@@ -1,6 +1,6 @@
 # Handoff: phase 2 in progress
 
-Updated 3 Dec 2026: milestone 2b done and verified in game (plus a round of UI work); 2s scan verified in game; Show in the AH built, in-game check pending; then 2c. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the 2a and 2b **[impl]** notes). It is a snapshot; the spec is the source of truth.
+Updated 3 Dec 2026: 2b and 2s done and verified in game, per-item risk added; **2c is next**. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the **[impl]** notes for 2a, 2b and 2s). It is a snapshot; the spec is the source of truth.
 
 ## Where things stand
 
@@ -13,7 +13,7 @@ Updated 3 Dec 2026: milestone 2b done and verified in game (plus a round of UI w
 
 The user plays **Roleplay Alliance** on macOS. They commit and push themselves: give them a paste-ready `git add / commit / push` block and say whether the VM needs `git pull` or a rebuild.
 
-## 2b (AH step panel + live checks): built 2 Dec 2026, in-game check pending
+## 2b (AH step panel + live checks): built 2 Dec 2026, verified in game 3 Dec 2026
 
 "Guide, don't drive" (spec: "AH queries", and "Phase 2b [impl]" under Addon). Built and tested offline (47 Lua tests, including a smoke test that walks a plan through a simulated AH visit and fails if addon code ever calls `SendSearchQuery` / `SendBrowseQuery`):
 
@@ -60,7 +60,7 @@ Built (spec: "Phase 2s [impl]"): `Planner/Scan.lua` (pure: the collector's min /
 
 Watch for: the no-answer message after 90 s (would mean the call is ignored from this addon's code, unlike Auctionator's), a long freeze while reading, many "unreadable" auctions.
 
-**Show in the AH** (built 3 Dec 2026 at the user's request, in-game check pending; spec "Show in the AH [impl]"): clicking the step panel's item icon (or Menu > Show in the AH) opens the item's listings via `AuctionHouseFrame:SelectBrowseResult`; items with variants get a name search. Checklist:
+**Show in the AH** (built and verified in game 3 Dec 2026, with item links and the step-switching change; spec "Show in the AH [impl]"): clicking the step panel's item icon (or Menu > Show in the AH) opens the item's listings via `AuctionHouseFrame:SelectBrowseResult`; items with variants get a name search. Checklist:
 
 1. Follow a plan, open the Alliance AH, browse to a buy step, click the icon: the window shows that item's listings and the panel's "Live:" line appears (debug: "show item N: shown").
 2. **Buy one unit** from listings opened this way with the window's Buy Now: it must go through with no "Interface action failed because of an AddOn" error. This is the open risk: the addon, not your click, set the window's item.
@@ -70,7 +70,11 @@ Watch for: the no-answer message after 90 s (would mean the call is ignored from
 
 Possibly next: an automatic scan on AH open when the last is over 15 minutes old (ask the user).
 
-## Then: 2c (detection + crafting)
+## Per-item risk: built 3 Dec 2026
+
+The user asked for each item's risk in both windows, gray "learning" until 3 days of history (spec: "Per-item risk [impl]"). On the real file (1.6 days) every step reads "learning"; forced to 9 days, today's data gives medium/high with "few sales seen". Check: plan window rows show a gray "learning" column; a row's tooltip and the step panel say "Risk: learning, 2g: 1 of 3 days of history, ...". After 5 Dec the levels should turn colored. A plan followed before this change has no risk on its steps (the user hit this): Replan fixes it; followed runs keep the risk from when they were made.
+
+## Next: 2c (detection + crafting)
 
 Gold, bags, bank, mail per character; professions and recipes; Craft and Convert steps using the published `recipes`; replan from holdings (2b only adjusts a failed step and its dependents). Then **2d** investments + scheduling.
 
@@ -82,6 +86,7 @@ Still open: Blackwater's deposit rate. The panel shows the real deposit at a Bla
 
 All in the spec; the ones that bite:
 
+- AH queries from addon code work on Forever (3 Dec 2026; the 2 Dec "not answered" finding was wrong): `ReplicateItems`, `SendBrowseQuery`, `SendSearchQuery`, `AuctionHouseFrame:SelectBrowseResult`. Send one at a time when `IsThrottledMessageSystemReady()`, and search an item only once `GetItemKeyInfo` returns data. Auctionator (installed in the user's AddOns) is a working reference.
 - WoW Lua 5.1 has a per-function constant limit; large maps must go through `chunkedFill` in `packages/shared/src/lua.ts`.
 - On Forever `GetRealmName()` is empty. The ruleset comes from `C_GameRules.IsGameRuleActive(Enum.GameRule.PvPRuleset|RPRuleset|HardcoreRuleset)`.
 - In-game `/run` macros are capped at 255 characters; keep test snippets short. The user sends screenshots of chat output.

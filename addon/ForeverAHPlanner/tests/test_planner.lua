@@ -196,4 +196,45 @@ return function(t)
         t.eq(ns.DataFile.FormatMoneyShort(1000000), "100g")
         t.eq(ns.DataFile.FormatMoneyShort(2200), "22s")
     end)
+
+    t.it("rates each action's risk from its share of the profit, with reasons", function()
+        local ns = t.fresh()
+        local R = ns.Plans.ActionRisk
+        local e = { historyDays = 9, learningDays = 3 }
+        t.eq(R({ sink = "vendor", risk = 0, profit = 500 }, e).level, "none")
+        local steady = { sink = "own", risk = 50, profit = 1000, vol = 0.05, conf = 0.8, days = 1, soldPerDay = 40 }
+        t.eq(R(steady, e), { level = "low", amount = 50, why = { "steady prices and regular sales" } })
+        local shaky = { sink = "neutral", risk = 400, profit = 1000, vol = 0.32, conf = 0.1, days = 3.4,
+            soldPerDay = 1 }
+        t.eq(R(shaky, e), { level = "high", amount = 400, why = { "prices vary about 32% from day to day",
+            "few sales seen", "thin Blackwater market", "slow to sell (about 3 days)" } })
+        t.eq(R({ sink = "own", risk = 150, profit = 1000, vol = 0, conf = 0.9, days = 1 }, e).level, "medium")
+        -- Under 3 days of history every item reads alike: say so instead of a level.
+        local learning = R(steady, { historyDays = 1, learningDays = 3 })
+        t.eq(learning.level, "learning")
+        t.eq(learning.why, { "1 of 3 days of history, so this mostly reflects too little data" })
+    end)
+
+    t.it("plan steps carry their action's risk, and a followed run keeps it", function()
+        local ns, data = t.fresh()
+        local plan = ns.Plans.BuildAll(env(ns, data)).most
+        local seen = 0
+        for _, st in ipairs(plan.steps) do
+            if st.type ~= "travel" then
+                t.truthy(st.risk and st.risk.level, "step " .. st.index .. " has a risk")
+                seen = seen + 1
+            end
+        end
+        t.truthy(seen > 0)
+        local run = ns.Run.New(plan, 0)
+        t.eq(run.steps[2].risk, plan.steps[2].risk)
+        local young = ns.Plans.BuildAll(env(ns, data, { historyDays = 1 })).most
+        for _, st in ipairs(young.steps) do
+            if st.risk then
+                -- Vendor sales have no AH risk at any age; everything else is "learning".
+                t.eq(st.risk.level, st.type == "vendor" and "none" or (st.action.sink == "vendor" and "none")
+                    or "learning", "step " .. st.index)
+            end
+        end
+    end)
 end

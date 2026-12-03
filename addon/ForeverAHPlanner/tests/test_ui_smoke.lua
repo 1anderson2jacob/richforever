@@ -1173,4 +1173,28 @@ return function(t)
         row.scripts.OnEnter(row)
         t.truthy(plain(GameTooltip.lines[#GameTooltip.lines]):find("Shift%-click: link the item"))
     end)
+
+    t.it("shows each item's risk in the plan rows, their tooltips and the step panel", function()
+        local ns = setup(100 * 10000)
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        local row = rowWith(planRows(), "Mageweave").row
+        local level = plain(row.risk.text)
+        t.truthy(level == "low" or level == "medium" or level == "high", level)
+        row.scripts.OnEnter(row)
+        local tip = plain(table.concat(GameTooltip.lines, "\n"))
+        t.truthy(tip:find("Risk: " .. level .. ", "), tip)
+        click("Follow")
+        local run = ForeverAHPlannerDB.chars["Tester-"].run
+        for _, st in ipairs(run.steps) do
+            if st.type == "buy" and st.key == "4338" then
+                ns.StepPanel.ShowStep(st.index)
+            end
+        end
+        t.truthy(panelText():find("Risk: " .. level .. ", "), panelText())
+        -- With 1 day of history, new plans say "learning" (a followed plan keeps what it had).
+        ns.StepPanel.Stop()
+        FAHP_Data.historyDays = 1
+        ns.PlanWindow.Refresh(true)
+        t.eq(plain(rowWith(planRows(), "Mageweave").row.risk.text), "learning")
+    end)
 end

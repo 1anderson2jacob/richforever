@@ -96,17 +96,17 @@ local function layoutSteps(plan)
     local buyStep = {}
     local function buy(c)
         buyStep[c] = add({ type = "buy", where = c.src, action = c, key = c.key, itemId = c.itemId, qty = c.qty,
-            price = c.maxBuy, avgBuy = c.avgBuy, gold = -c.cost })
+            price = c.maxBuy, avgBuy = c.avgBuy, gold = -c.cost, risk = c.riskInfo })
     end
     local function sell(c)
         if c.sink == "vendor" then
             add({ type = "vendor", where = c.src, action = c, key = c.key, itemId = c.itemId, qty = c.qty,
-                price = c.vendorSell, gold = c.revenue, depends = { buyStep[c] } })
+                price = c.vendorSell, gold = c.revenue, depends = { buyStep[c] }, risk = c.riskInfo })
         else
             add({ type = "post", where = c.sink, action = c, key = c.key, itemId = c.itemId, qty = c.qty,
                 price = c.sellPrice, minPrice = c.minSell, value = c.value, hours = c.postHours,
                 gold = c.profit + c.cost,
-                depends = { buyStep[c] } })
+                depends = { buyStep[c] }, risk = c.riskInfo })
         end
     end
     local function each(filter, fn)
@@ -279,9 +279,56 @@ local function describe(kind, plan, env)
     return strengths, risk
 end
 
+-- Per-item risk reasons fire at these levels.
+Plans.RISK_SWING = 0.15 -- daily price variation (vol) worth mentioning
+Plans.RISK_FEW_SALES = 0.3 -- confidence below this: few sales seen
+Plans.RISK_THIN = 3 -- Blackwater sales per day below this: a thin market
+Plans.RISK_SLOW_DAYS = 2 -- days to sell from this on: slow
+
+--- One action's risk for display: { level, amount (copper, the action's risk), why (reasons) }.
+--- level is "none" (vendor sales), "low" / "medium" / "high" (risk as a share of the action's
+--- profit, the same rule as the plan's), or "learning" while there are fewer days of history
+--- than env.learningDays: then the figure mostly says the data is thin, for every item alike.
+function Plans.ActionRisk(c, env)
+    if c.sink == "vendor" then
+        return { level = "none", amount = 0, why = { "a vendor sale: no auction house risk" } }
+    end
+    local amount = c.risk or 0
+    if (env.historyDays or 0) < (env.learningDays or 0) then
+        return { level = "learning", amount = amount, why = { string.format(
+            "%d of %d days of history, so this mostly reflects too little data", env.historyDays or 0,
+            env.learningDays) } }
+    end
+    local level = "high"
+    if c.profit > 0 then
+        local share = amount / c.profit
+        level = share < 0.1 and "low" or share < 0.25 and "medium" or "high"
+    end
+    local why = {}
+    if (c.vol or 0) >= Plans.RISK_SWING then
+        why[#why + 1] = string.format("prices vary about %d%% from day to day", math.floor(c.vol * 100 + 0.5))
+    end
+    if (c.conf or 0) < Plans.RISK_FEW_SALES then
+        why[#why + 1] = "few sales seen"
+    end
+    if c.sink == "neutral" and (c.soldPerDay or 0) < Plans.RISK_THIN then
+        why[#why + 1] = "thin Blackwater market"
+    end
+    if (c.days or 0) >= Plans.RISK_SLOW_DAYS then
+        why[#why + 1] = string.format("slow to sell (about %d days)", math.floor(c.days + 0.5))
+    end
+    if #why == 0 then
+        why[1] = "steady prices and regular sales"
+    end
+    return { level = level, amount = amount, why = why }
+end
+
 local function finish(kind, plan, env, extra)
     plan.kind = kind
     plan.title = Plans.TITLES[kind]
+    for _, c in ipairs(plan.actions) do
+        c.riskInfo = Plans.ActionRisk(c, env)
+    end
     plan.steps = layoutSteps(plan)
     plan.riskLevel = riskLevel(plan)
     plan.strengths, plan.mainRisk = describe(kind, plan, env)
