@@ -1,0 +1,224 @@
+-- What a character holds and can craft (phase 2c): item counts from bags, bank and mailbox,
+-- professions, known recipes and their cooldowns. Core/Detect.lua reads the game through
+-- Compat and saves the readings per character; this file tallies and merges them and turns
+-- them into what the planner and /fahp status need. Pure Lua 5.1 (no WoW API).
+
+local _, ns = ...
+ns = ns or {}
+
+local Holdings = {}
+ns.Holdings = Holdings
+
+-- Item classes plans may sell as they are (decided with the user 3 Dec 2026): trade goods and
+-- consumables, never gear, recipes, containers or quest items. Enum.ItemClass: 0 Consumable,
+-- 3 Gem, 5 Reagent, 7 Tradegoods. Soulbound units never count.
+Holdings.SELLABLE_CLASSES = { [0] = true, [3] = true, [5] = true, [7] = true }
+
+-- Where held items are, in the order /fahp held lists them.
+Holdings.PLACES = { "bags", "bank", "mail", "warband" }
+Holdings.PLACE_NAMES = { bags = "bags", bank = "bank", mail = "mailbox", warband = "warband bank" }
+
+--- Item key for a slot: from its link (random suffixes, caged pets), else the item id.
+local function slotKey(s)
+    local key = s.link and ns.Scan and ns.Scan.KeyFromLink(s.link, s.itemId)
+    return key or (s.itemId and tostring(s.itemId))
+end
+
+--- Tally slot readings { itemId, link, count, bound, class } into { [key] = { n, b, c } }:
+--- units, soulbound units, item class (nil when the client didn't say).
+function Holdings.Tally(slots)
+    local items = {}
+    for _, s in ipairs(slots) do
+        local key = slotKey(s)
+        if key and (s.count or 0) > 0 then
+            local e = items[key]
+            if not e then
+                e = { n = 0, b = 0, c = s.class }
+                items[key] = e
+            end
+            e.n = e.n + s.count
+            if s.bound then
+                e.b = e.b + s.count
+            end
+        end
+    end
+    return items
+end
+
+--- Everything a character holds: { [key] = { n, b, c, bags, bank, mail, warband } }, units per
+--- place. `state` is the character's saved state (bags, bank, mail: { at, items }); `warband`
+--- the account bank's ({ at, items }) or nil.
+function Holdings.Merge(state, warband)
+    local all = {}
+    local sources = { bags = state.bags, bank = state.bank, mail = state.mail, warband = warband }
+    for _, place in ipairs(Holdings.PLACES) do
+        local src = sources[place]
+        for key, e in pairs(src and src.items or {}) do
+            local m = all[key]
+            if not m then
+                m = { n = 0, b = 0, c = e.c }
+                all[key] = m
+            end
+            m.n = m.n + e.n
+            m.b = m.b + (e.b or 0)
+            m.c = m.c or e.c
+            m[place] = (m[place] or 0) + e.n
+        end
+    end
+    return all
+end
+
+--- Units of a held entry that plans may sell as they are: unbound trade goods and consumables.
+function Holdings.Sellable(e)
+    if not (e and e.c and Holdings.SELLABLE_CLASSES[e.c]) then
+        return 0
+    end
+    return math.max(0, e.n - (e.b or 0))
+end
+
+--- Totals of a place's items: kinds, units.
+function Holdings.Count(items)
+    local kinds, units = 0, 0
+    for _, e in pairs(items or {}) do
+        kinds = kinds + 1
+        units = units + e.n
+    end
+    return kinds, units
+end
+
+--- Held items worth selling as they are, most valuable first: { key, units, value (per unit),
+--- total, e }, valued at the house's market value (Market.View's `value`; 0 when it has no
+--- market). Also returns the number of kinds held that plans won't sell as they are.
+function Holdings.ForSale(held, fields, house)
+    local list, other = {}, 0
+    for key, e in pairs(held) do
+        local units = Holdings.Sellable(e)
+        if units > 0 then
+            local view = ns.Market.View(fields, house, key)
+            local value = view and view.value or 0
+            list[#list + 1] = { key = key, units = units, value = value, total = units * value, e = e }
+        else
+            other = other + 1
+        end
+    end
+    table.sort(list, function(a, b)
+        if a.total ~= b.total then
+            return a.total > b.total
+        end
+        return a.key < b.key
+    end)
+    return list, other
+end
+
+--- A recipe from the data file as named fields ({ item, qty, reagents, skillLine, yellow, gray,
+--- cooldown, cdCategory }), or nil. Keyed by the spell id the client uses.
+function Holdings.Recipe(data, spellId)
+    local row = data and data.recipes and data.recipes[tostring(spellId)]
+    if not row then
+        return nil
+    end
+    local r = {}
+    for i, name in ipairs(data.recipeFields or {}) do
+        r[name] = row[i]
+    end
+    return r
+end
+
+--- The character's known recipes as a set { [spellId] = true }, over every profession read.
+function Holdings.Known(state)
+    local known = {}
+    for _, prof in pairs(state.recipes or {}) do
+        for _, id in ipairs(prof.ids or {}) do
+            known[id] = true
+        end
+    end
+    return known
+end
+
+--- Record a profession window's reading: { skillLine, name, rank, max, known = { spell ids } }.
+--- Replaces that profession's list. Returns how many of the known recipes the data file has.
+function Holdings.SaveRecipes(state, data, reading, now)
+    state.recipes = state.recipes or {}
+    local ids, inFile = {}, 0
+    for i, id in ipairs(reading.known) do
+        ids[i] = id
+        if data and data.recipes and data.recipes[tostring(id)] then
+            inFile = inFile + 1
+        end
+    end
+    table.sort(ids)
+    state.recipes[tostring(reading.skillLine)] = { name = reading.name, at = now, ids = ids, rank = reading.rank,
+        max = reading.max, inFile = inFile }
+    return inFile
+end
+
+--- A recipe just learned (NEW_RECIPE_LEARNED): add it to its profession's list when that list
+--- has been read. Returns true when added.
+function Holdings.Learned(state, data, spellId)
+    local r = Holdings.Recipe(data, spellId)
+    local prof = r and state.recipes and state.recipes[tostring(r.skillLine)]
+    if not prof then
+        return false
+    end
+    for _, id in ipairs(prof.ids) do
+        if id == spellId then
+            return false
+        end
+    end
+    prof.ids[#prof.ids + 1] = spellId
+    table.sort(prof.ids)
+    prof.inFile = (prof.inFile or 0) + 1
+    return true
+end
+
+--- The profession window says a recipe's cooldown has `remaining` seconds left (0 = ready).
+function Holdings.SetCooldown(state, spellId, remaining, now)
+    state.cooldowns = state.cooldowns or {}
+    state.cooldowns[spellId] = remaining > 0 and math.floor(now + remaining) or 0
+end
+
+--- You cast `spellId`: when it is a recipe with a cooldown, it and every known recipe sharing
+--- its cooldown category (the Alchemy transmutes) are ready again after the cooldown. Returns
+--- true when a cooldown started.
+function Holdings.OnCast(state, data, spellId, now)
+    local r = Holdings.Recipe(data, spellId)
+    if not (r and (r.cooldown or 0) > 0) then
+        return false
+    end
+    state.cooldowns = state.cooldowns or {}
+    local readyAt = now + r.cooldown
+    state.cooldowns[spellId] = readyAt
+    if (r.cdCategory or 0) ~= 0 then
+        for id in pairs(Holdings.Known(state)) do
+            local other = Holdings.Recipe(data, id)
+            if other and other.cdCategory == r.cdCategory then
+                state.cooldowns[id] = readyAt
+            end
+        end
+    end
+    return true
+end
+
+--- Known recipes with a cooldown: { spellId, item (made), cooldown (s), readyAt (nil: unknown),
+--- left (s, 0 = ready; nil: unknown) }, soonest ready first.
+function Holdings.Cooldowns(state, data, now)
+    local list = {}
+    for id in pairs(Holdings.Known(state)) do
+        local r = Holdings.Recipe(data, id)
+        if r and (r.cooldown or 0) > 0 then
+            local readyAt = state.cooldowns and state.cooldowns[id]
+            list[#list + 1] = { spellId = id, item = r.item, cooldown = r.cooldown, readyAt = readyAt,
+                left = readyAt and math.max(0, readyAt - now) or nil }
+        end
+    end
+    table.sort(list, function(a, b)
+        local la, lb = a.left or math.huge, b.left or math.huge
+        if la ~= lb then
+            return la < lb
+        end
+        return a.spellId < b.spellId
+    end)
+    return list
+end
+
+return Holdings

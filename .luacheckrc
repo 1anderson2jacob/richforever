@@ -18,6 +18,16 @@ globals = {
 
 -- WoW API the addon reads. Add here when Compat.lua starts using something new.
 read_globals = {
+  "ATTACHMENTS_MAX_RECEIVE",
+  "C_Container",
+  "C_Spell",
+  "C_TradeSkillUI",
+  "GetInboxHeaderInfo",
+  "GetInboxItem",
+  "GetInboxItemLink",
+  "GetInboxNumItems",
+  "GetProfessionInfo",
+  "GetProfessions",
   "AuctionHouseFrame",
   "AuctionHouseFrameDisplayMode",
   "C_AuctionHouse",

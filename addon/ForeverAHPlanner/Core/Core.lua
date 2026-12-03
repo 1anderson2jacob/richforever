@@ -11,7 +11,10 @@ local function defaults()
         version = DB_VERSION,
         -- Per character ("Name-Realm"): { ruleset, faction } seen at login, plus
         -- rulesetOverride when set with /fahp ruleset, and run: the plan being followed.
+        -- Detection (Core/Detect.lua, 2c): gold, bags, bank, mail ({ at, items }), professions,
+        -- recipes (per skill line { name, at, ids }), cooldowns ({ [spellId] = readyAt }).
         chars = {},
+        -- warband = { at, items }: the account bank, when it has tabs (any character sees it).
         settings = {
             changeProfessions = "no", -- "no" | "alts" | "any"
             timeBudgetMinutes = 60, -- session length for the gold-per-hour plan
@@ -183,6 +186,202 @@ local function pruneScans()
         if not house or scan.at <= (house.snapshotAt or 0) then
             scans[key] = nil
         end
+    end
+end
+
+local function plural(n, word)
+    return n .. " " .. word .. (n == 1 and "" or "s")
+end
+
+local function ago(at)
+    return DataFile.FormatAge(Compat.Now() - at) .. " ago"
+end
+
+--- Character names without the empty realm Forever gives ("Name-" -> "Name").
+local function charName(key)
+    return (string.gsub(key, "%-$", ""))
+end
+
+--- Whether the data file has recipes of a profession (skill line): crafting, not gathering.
+local function craftsIn(data, skillLine)
+    local index
+    for i, name in ipairs(data and data.recipeFields or {}) do
+        if name == "skillLine" then
+            index = i
+        end
+    end
+    if not (index and skillLine) then
+        return false
+    end
+    for _, row in pairs(data.recipes or {}) do
+        if row[index] == skillLine then
+            return true
+        end
+    end
+    return false
+end
+
+--- A recipe's name for lists: its spell's name, else the item it makes, else its id.
+local function recipeName(spellId)
+    local name = Compat.SpellName(spellId)
+    if name then
+        return name
+    end
+    local r = ns.Holdings.Recipe(FAHP_Data, spellId)
+    return r and r.item and r.item > 0 and ns.Style.ItemText(r.item) or ("recipe " .. spellId)
+end
+
+--- "Arcanite Bar ready", "Transmute: Arcanite in 23h 5m", "... (open Alchemy to read it)".
+local function cooldownText(c)
+    local name = recipeName(c.spellId)
+    if not c.left then
+        return name .. " not read yet"
+    elseif c.left <= 0 then
+        return name .. " ready"
+    end
+    return name .. " in " .. DataFile.FormatAge(c.left)
+end
+
+--- What this character holds and can craft (2c detection), for /fahp status. `own` is the
+--- house plans use (for valuing what you hold), or nil.
+local function holdingsLines(own)
+    local H, s, data = ns.Holdings, charState(), FAHP_Data
+    local money = DataFile.FormatMoneyShort
+    local lines = {}
+    local parts = {}
+    if s.bags then
+        local kinds, units = H.Count(s.bags.items)
+        parts[#parts + 1] = string.format("bags %d (%s)", units, plural(kinds, "kind"))
+    end
+    if s.bank then
+        local kinds, units = H.Count(s.bank.items)
+        parts[#parts + 1] = string.format("bank %d (%s), %s", units, plural(kinds, "kind"), ago(s.bank.at))
+    else
+        parts[#parts + 1] = "bank not seen yet (open it once)"
+    end
+    if s.mail then
+        local _, units = H.Count(s.mail.items)
+        parts[#parts + 1] = string.format("mailbox %s%s, %s", plural(units, "item"),
+            (s.mail.money or 0) > 0 and (" and " .. money(s.mail.money)) or "", ago(s.mail.at))
+    else
+        parts[#parts + 1] = "mailbox not seen yet"
+    end
+    lines[#lines + 1] = "Held: " .. table.concat(parts, "; ") .. "."
+    if own and data then
+        local forSale = H.ForSale(H.Merge(s, ForeverAHPlannerDB.warband), DataFile.FieldIndex(data), own)
+        local total = 0
+        for _, f in ipairs(forSale) do
+            total = total + f.total
+        end
+        lines[#lines + 1] = string.format("Trade goods and consumables: %s, worth about %s at your AH."
+            .. " /fahp held lists them.", plural(#forSale, "kind"), money(total))
+    end
+    local profs = {}
+    for _, p in ipairs(s.professions and s.professions.list or {}) do
+        profs[#profs + 1] = string.format("%s %s/%s", p.name, tostring(p.rank), tostring(p.max))
+    end
+    if #profs > 0 then
+        lines[#lines + 1] = "Professions: " .. table.concat(profs, ", ") .. "."
+    end
+    for _, p in ipairs(s.professions and s.professions.list or {}) do
+        local read = s.recipes and s.recipes[tostring(p.skillLine)]
+        if read then
+            lines[#lines + 1] = string.format("%s recipes: %d known (%d in the data file), read %s.", p.name,
+                #read.ids, read.inFile or 0, ago(read.at))
+        elseif craftsIn(data, p.skillLine) then
+            lines[#lines + 1] = string.format("%s recipes: open its window once so plans know them.", p.name)
+        end
+    end
+    local cds = {}
+    for _, c in ipairs(H.Cooldowns(s, data, Compat.Now())) do
+        cds[#cds + 1] = cooldownText(c)
+    end
+    if #cds > 0 then
+        lines[#lines + 1] = "Cooldowns: " .. table.concat(cds, "; ") .. "."
+    end
+    local alts = {}
+    local me = Compat.CharacterKey()
+    for key, c in pairs(ForeverAHPlannerDB.chars) do
+        if key ~= me and c.gold then
+            alts[#alts + 1] = string.format("%s %s (%s)", charName(key), money(c.gold), ago(c.goldAt or 0))
+        end
+    end
+    table.sort(alts)
+    if #alts > 0 then
+        lines[#lines + 1] = "Gold on your other characters: " .. table.concat(alts, ", ") .. "."
+    end
+    return lines
+end
+
+--- /fahp held [text]: trade goods and consumables you hold (bags, bank, mailbox), most
+--- valuable first, with where they are; `text` filters by name.
+local function printHeld(filter)
+    local H, s = ns.Holdings, charState()
+    local own = plannedHouses()
+    local data = FAHP_Data
+    local fields = data and data.itemFields and DataFile.FieldIndex(data) or {}
+    local list, other = H.ForSale(H.Merge(s, ForeverAHPlannerDB.warband), fields, own)
+    filter = filter ~= "" and string.lower(filter) or nil
+    local shown = 0
+    for _, f in ipairs(list) do
+        local id = ns.Market.ItemId(f.key)
+        local name = Compat.ItemName(id) or ("item " .. id)
+        if not filter or string.find(string.lower(name), filter, 1, true) then
+            shown = shown + 1
+            if shown <= 25 then
+                local where = {}
+                for _, place in ipairs(H.PLACES) do
+                    if f.e[place] then
+                        where[#where + 1] = H.PLACE_NAMES[place] .. " " .. f.e[place]
+                    end
+                end
+                Compat.Print(string.format("%d x %s: %s  |cff9d9d9d(%s%s)|r", f.units, ns.Style.ItemText(id, true),
+                    f.value > 0 and ns.Style.MoneyShort(f.total) or "no market", table.concat(where, ", "),
+                    f.e.b > 0 and (", " .. f.e.b .. " soulbound") or ""))
+            end
+        end
+    end
+    if shown > 25 then
+        Compat.Print(string.format("... and %d more. /fahp held <name> narrows the list.", shown - 25))
+    elseif shown == 0 then
+        Compat.Print(filter and "No trade goods or consumables held match that." or
+            "No trade goods or consumables held (bags read at login; bank and mailbox when you open them).")
+    end
+    if not filter and other > 0 then
+        Compat.Print(string.format("|cff9d9d9d%s held that plans won't sell as they are (gear, recipes,"
+            .. " quest items, soulbound).|r", plural(other, "other kind")))
+    end
+end
+
+--- /fahp recipes: the recipes read from your profession windows, and their cooldowns.
+local function printRecipes()
+    local H, s, data = ns.Holdings, charState(), FAHP_Data
+    local any = false
+    for _, read in pairs(s.recipes or {}) do
+        any = true
+        local names, missing = {}, 0
+        for _, id in ipairs(read.ids) do
+            if H.Recipe(data, id) then
+                names[#names + 1] = recipeName(id)
+            else
+                missing = missing + 1
+            end
+        end
+        table.sort(names)
+        Compat.Print(string.format("%s (skill %s/%s, %d known, read %s): %s%s", tostring(read.name),
+            tostring(read.rank), tostring(read.max), #read.ids, ago(read.at), table.concat(names, ", "),
+            missing > 0 and string.format(". |cffffcc00%d not in the data file.|r", missing) or "."))
+    end
+    if not any then
+        Compat.Print("No recipes read yet: open a profession window (Alchemy, say) once.")
+        return
+    end
+    local cds = {}
+    for _, c in ipairs(H.Cooldowns(s, data, Compat.Now())) do
+        cds[#cds + 1] = cooldownText(c)
+    end
+    if #cds > 0 then
+        Compat.Print("Cooldowns: " .. table.concat(cds, "; ") .. ".")
     end
 end
 
@@ -362,6 +561,13 @@ local function handleSlash(msg)
     cmd = string.lower(cmd or "")
     if cmd == "" or cmd == "status" then
         printStatus()
+        for _, line in ipairs(holdingsLines((plannedHouses()))) do
+            Compat.Print(line)
+        end
+    elseif cmd == "held" then
+        printHeld(string.lower(arg))
+    elseif cmd == "recipes" then
+        printRecipes()
     elseif cmd == "plans" then
         openPlans(string.lower(arg))
     elseif cmd == "set" then
@@ -386,14 +592,21 @@ local function handleSlash(msg)
     elseif cmd == "debug" then
         ns.debug = not ns.debug
         Compat.Print("Debug output " .. (ns.debug and "on" or "off") .. ".")
-        if ns.debug and #ns.StepPanel.unregistered > 0 then
-            Compat.Print("Events this client doesn't know: " .. table.concat(ns.StepPanel.unregistered, ", "))
+        local unknown = {}
+        for _, list in ipairs({ ns.StepPanel.unregistered, ns.Detect.unregistered }) do
+            for _, e in ipairs(list) do
+                unknown[#unknown + 1] = e
+            end
+        end
+        if ns.debug and #unknown > 0 then
+            Compat.Print("Events this client doesn't know: " .. table.concat(unknown, ", "))
         end
     elseif cmd == "reset" then
         ForeverAHPlannerDB = defaults()
         Compat.Print("Saved settings reset.")
     else
-        Compat.Print("Commands: /fahp status | /fahp plans [chat] | /fahp scan | /fahp step | /fahp stop | /fahp set"
+        Compat.Print("Commands: /fahp status | /fahp plans [chat] | /fahp held [name] | /fahp recipes | /fahp scan"
+            .. " | /fahp step | /fahp stop | /fahp set"
             .. " | /fahp minimap | /fahp coins | /fahp ruleset <name|auto> | /fahp debug | /fahp reset")
     end
 end
@@ -421,6 +634,7 @@ frame:SetScript("OnEvent", function(self, event, arg1)
         local state = charState()
         state.ruleset = DataFile.RulesetFromRules(Compat.RulesetFlags())
         state.faction = Compat.PlayerFaction()
+        ns.Detect.OnLogin()
         pruneScans()
         ns.StepPanel.OnLogin()
         ns.PlanWindow.OnLogin()

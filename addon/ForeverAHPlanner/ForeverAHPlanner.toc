@@ -17,9 +17,11 @@ Planner\Plans.lua
 Planner\Live.lua
 Planner\Scan.lua
 Planner\Run.lua
+Planner\Holdings.lua
 UI\Style.lua
 UI\PlanWindow.lua
 UI\StepPanel.lua
 UI\MinimapButton.lua
 UI\Scanner.lua
+Core\Detect.lua
 Core\Core.lua

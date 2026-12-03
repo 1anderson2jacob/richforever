@@ -5,7 +5,8 @@
 -- luacheck: globals GetRealmName GetServerTime GetMoney C_GameRules C_Item C_Timer Enum SlashCmdList
 -- luacheck: globals ForeverAHPlannerDB SLASH_FOREVERAHPLANNER1 UnitExists C_AuctionHouse AuctionHouseFrame MenuUtil
 -- luacheck: globals GameTooltip C_UI Minimap GetCursorPosition AuctionHouseFrameDisplayMode ChatFrameUtil
--- luacheck: globals IsShiftKeyDown
+-- luacheck: globals IsShiftKeyDown C_Container C_TradeSkillUI C_Spell GetInboxNumItems GetInboxHeaderInfo GetInboxItem
+-- luacheck: globals GetInboxItemLink GetProfessions GetProfessionInfo
 
 return function(t)
     local function readToc()
@@ -76,7 +77,11 @@ return function(t)
     local function setup(money)
         frames = {}
         local chat = {}
-        world = { bags = {}, npc = nil, results = {}, replicate = {}, loaded = {} }
+        world = { bags = {}, npc = nil, results = {}, replicate = {}, loaded = {},
+            -- Detection (2c): container slots per bag id ({ itemID, stackCount, isBound,
+            -- hyperlink }), the mailbox ({ money, cod, items = { { id, count } } }), professions,
+            -- the open profession window and recipe cooldowns (seconds left).
+            containers = {}, inbox = {}, professions = {}, trade = nil, recipeCooldowns = {} }
         CreateFrame = function(kind, name, parent)
             local f = stub(kind)
             f.name, f.parent = name, parent
@@ -96,7 +101,56 @@ return function(t)
         GetRealmName = function() return "" end
         GetServerTime = function() return FAHP_Data.generatedAt + 600 end
         GetMoney = function() return money end
-        Enum = { GameRule = { HardcoreRuleset = 10, RPRuleset = 214, PvPRuleset = 213 } }
+        Enum = { GameRule = { HardcoreRuleset = 10, RPRuleset = 214, PvPRuleset = 213 },
+            BagIndex = { Backpack = 0, ReagentBag = 5, CharacterBankTab_1 = 6, CharacterBankTab_2 = 7,
+                AccountBankTab_1 = 15 } }
+        C_Container = {
+            GetContainerNumSlots = function(bag)
+                local c = world.containers[bag]
+                return c and 16 or 0
+            end,
+            GetContainerItemInfo = function(bag, slot)
+                local c = world.containers[bag]
+                return c and c[slot]
+            end,
+        }
+        GetInboxNumItems = function() return #world.inbox, #world.inbox end
+        GetInboxHeaderInfo = function(i)
+            local m = world.inbox[i]
+            return nil, nil, "Auction House", "Won", m.money or 0, m.cod or 0, 30, #(m.items or {})
+        end
+        GetInboxItem = function(i, a)
+            local it = world.inbox[i].items and world.inbox[i].items[a]
+            if it then
+                return "name", it[1], 0, it[2], 1, true, false
+            end
+        end
+        GetProfessions = function()
+            local p = world.professions.indices or {}
+            return p[1], p[2], p[3], p[4], p[5]
+        end
+        GetProfessionInfo = function(index)
+            local p = world.professions[index]
+            return p[1], 0, p[2], p[3], 0, 0, p[4]
+        end
+        C_TradeSkillUI = {
+            GetBaseProfessionInfo = function()
+                local w = world.trade
+                return w and { professionID = w.skillLine, professionName = w.name, skillLevel = w.rank,
+                    maxSkillLevel = w.max }
+            end,
+            IsTradeSkillLinked = function() return world.trade and world.trade.linked == true end,
+            GetAllRecipeIDs = function()
+                local ids = {}
+                for id in pairs(world.trade.recipes) do
+                    ids[#ids + 1] = id
+                end
+                return ids
+            end,
+            GetRecipeInfo = function(id) return { recipeID = id, learned = world.trade.recipes[id] == true } end,
+            GetRecipeCooldown = function(id) return world.recipeCooldowns[id] end,
+        }
+        C_Spell = { GetSpellName = function(id) return id == 17187 and "Transmute: Arcanite" or nil end }
         C_GameRules = { IsGameRuleActive = function() return false end } -- Normal ruleset
         C_Item = {
             GetItemNameByID = function(id) return id == 4338 and "Mageweave Cloth" or nil end,
@@ -108,6 +162,11 @@ return function(t)
             end,
             GetItemCount = function(id) return world.bags[id] or 0 end,
             DoesItemExistByID = function(id) return id ~= 404 end,
+            -- Item classes: 4338 Mageweave and 2589 Linen are trade goods (7), 15226 a green (4).
+            GetItemInfoInstant = function(id)
+                local class = ({ [15226] = 4, [12360] = 7, [12359] = 7, [12363] = 7 })[id] or 7
+                return id, "", "", "", 0, class, 0
+            end,
         }
         C_AuctionHouse = {
             GetNumCommoditySearchResults = function(id) return #(world.results[id] or {}) end,
@@ -1196,5 +1255,75 @@ return function(t)
         FAHP_Data.historyDays = 1
         ns.PlanWindow.Refresh(true)
         t.eq(plain(rowWith(planRows(), "Mageweave").row.risk.text), "learning")
+    end)
+
+    t.it("detects bags, bank, mailbox, professions, recipes and transmute cooldowns", function()
+        local ns, chat = setup(100 * 10000)
+        local function item(id, count, bound)
+            return { itemID = id, stackCount = count, isBound = bound == true,
+                hyperlink = "|cffffffff|Hitem:" .. id .. "::::::::60:::::::::|h[x]|h|r" }
+        end
+        world.containers[0] = { item(4338, 20), item(15226, 1) }
+        world.containers[5] = { item(2589, 100) } -- the reagent bag
+        fire("BAG_UPDATE_DELAYED")
+        local state = ns.CharState()
+        t.eq(state.bags.items["4338"], { n = 20, b = 0, c = 7 })
+        t.eq(state.bags.items["2589"].n, 100)
+        -- The bank is read only while it is open; its tabs are bags 6 to 14.
+        world.containers[6] = { item(4338, 40) }
+        t.eq(state.bank, nil)
+        fire("BANKFRAME_OPENED")
+        t.eq(state.bank.items["4338"].n, 40)
+        fire("BANKFRAME_CLOSED")
+        world.containers[6] = nil
+        fire("BAG_UPDATE_DELAYED")
+        t.eq(state.bank.items["4338"].n, 40, "the last reading stays when the bank closes")
+        -- The mailbox: an AH purchase and a sale's gold; a COD mail is left out.
+        world.inbox = { { items = { { 12359, 5 } } }, { money = 25000 }, { cod = 500, items = { { 12363, 1 } } } }
+        fire("MAIL_INBOX_UPDATE")
+        t.eq(state.mail, nil, "only while the mailbox is open")
+        fire("MAIL_SHOW")
+        fire("MAIL_INBOX_UPDATE")
+        t.eq({ state.mail.items["12359"].n, state.mail.items["12363"], state.mail.money }, { 5, nil, 25000 })
+        fire("MAIL_CLOSED")
+        -- No First Aid: its slot comes back nil, and cooking after it must still be read.
+        world.professions = { indices = { 1, 2, nil, nil, 3 }, { "Alchemy", 280, 300, 171 },
+            { "Herbalism", 300, 300, 182 }, { "Cooking", 75, 150, 185 } }
+        fire("SKILL_LINES_CHANGED")
+        ForeverAHPlannerDB.chars["Alt-"] = { gold = 300000, goldAt = FAHP_Data.generatedAt }
+        SlashCmdList.FOREVERAHPLANNER("status")
+        t.truthy(chatHas(chat, "Held: bags 121 %(3 kinds%); bank 40 %(1 kind%), 0m ago; mailbox 5 items and 2g 50s, 0m ago%."),
+            "held summary")
+        t.truthy(chatHas(chat, "Trade goods and consumables: 3 kinds, worth about"), "the green isn't for sale")
+        t.truthy(chatHas(chat, "Professions: Alchemy 280/300, Herbalism 300/300, Cooking 75/150%."))
+        t.truthy(chatHas(chat, "Alchemy recipes: open its window once so plans know them%."))
+        t.truthy(not chatHas(chat, "Herbalism recipes"), "gathering has no recipes")
+        t.truthy(chatHas(chat, "Gold on your other characters: Alt 30g %(10m ago%)%."))
+        -- Opening Alchemy reads its recipes and the transmute's cooldown.
+        world.trade = { skillLine = 171, name = "Alchemy", rank = 280, max = 300,
+            recipes = { [17187] = true, [2330] = true, [3931] = false } }
+        world.recipeCooldowns[17187] = 3600
+        fire("TRADE_SKILL_SHOW")
+        t.eq(state.recipes["171"].ids, { 2330, 17187 })
+        t.eq(state.cooldowns[17187], FAHP_Data.generatedAt + 600 + 3600)
+        SlashCmdList.FOREVERAHPLANNER("recipes")
+        t.truthy(chatHas(chat, "Alchemy %(skill 280/300, 2 known, read 0m ago%): Transmute: Arcanite%. 1 not in the"
+            .. " data file%."))
+        t.truthy(chatHas(chat, "Cooldowns: Transmute: Arcanite in 1h 0m%."))
+        -- Casting it restarts the 47 h cooldown.
+        fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 17187)
+        t.eq(state.cooldowns[17187], FAHP_Data.generatedAt + 600 + 169200)
+        fire("UNIT_SPELLCAST_SUCCEEDED", "party1", "cast", 17187)
+        -- Someone else's profession (a linked one) isn't yours: not read.
+        world.trade = { skillLine = 171, name = "Alchemy", linked = true, recipes = { [17187] = true } }
+        fire("TRADE_SKILL_LIST_UPDATE")
+        t.eq(state.recipes["171"].ids, { 2330, 17187 })
+        SlashCmdList.FOREVERAHPLANNER("held")
+        t.truthy(chatHas(chat, "60 x .*Mageweave Cloth.*: .*%(bags 20, bank 40%)"), "held items with where they are")
+        t.truthy(chatHas(chat, "1 other kind held that plans won't sell as they are"))
+        local before = #chat
+        SlashCmdList.FOREVERAHPLANNER("held mage")
+        t.eq(#chat, before + 1, "a name filter lists only the matches")
+        t.truthy(plain(chat[#chat]):find("60 x .*Mageweave"))
     end)
 end

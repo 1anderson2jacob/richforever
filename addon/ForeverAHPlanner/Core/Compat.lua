@@ -94,6 +94,187 @@ function Compat.ItemCount(itemId)
     return 0
 end
 
+--- The item's class (Enum.ItemClass: 0 Consumable, 2 Weapon, 4 Armor, 7 Tradegoods, ...), from
+--- static client data (no cache load needed), or nil.
+function Compat.ItemClass(itemId)
+    if not (C_Item and C_Item.GetItemInfoInstant) then
+        return nil
+    end
+    local ok, _, _, _, _, _, classId = pcall(C_Item.GetItemInfoInstant, itemId)
+    return ok and classId or nil
+end
+
+--- Container ids of your bags: the backpack, four bags, the reagent bag.
+function Compat.BagIds()
+    local B = Enum and Enum.BagIndex
+    local last = (B and B.ReagentBag) or 5
+    local ids = {}
+    for i = 0, last do
+        ids[#ids + 1] = i
+    end
+    return ids
+end
+
+--- Container ids of the character bank's tabs, and of the warband (account) bank's (Forever's
+--- bank has tabs, Enum.BagIndex.CharacterBankTab_1..9; Blizzard_UIPanels_Game/Camelot/BankFrame.lua).
+--- Readable only while the bank is open.
+function Compat.BankIds()
+    local B = Enum and Enum.BagIndex
+    local own, warband = {}, {}
+    if B then
+        for i = 1, 9 do
+            own[#own + 1] = B["CharacterBankTab_" .. i]
+            warband[#warband + 1] = B["AccountBankTab_" .. i]
+        end
+    end
+    return own, warband
+end
+
+--- Every filled slot of the containers `ids`: { itemId, link, count, bound, class }; and how many
+--- slots the containers have (0: none readable). nil when the client lacks C_Container.
+function Compat.ContainerSlots(ids)
+    local C = C_Container
+    if not (C and C.GetContainerNumSlots and C.GetContainerItemInfo) then
+        return nil, 0
+    end
+    local slots, size = {}, 0
+    for _, bag in ipairs(ids) do
+        local n = C.GetContainerNumSlots(bag) or 0
+        size = size + n
+        for slot = 1, n do
+            local info = C.GetContainerItemInfo(bag, slot)
+            if info and info.itemID then
+                slots[#slots + 1] = { itemId = info.itemID, link = info.hyperlink, count = info.stackCount or 1,
+                    bound = info.isBound == true, class = Compat.ItemClass(info.itemID) }
+            end
+        end
+    end
+    return slots, size
+end
+
+--- The mailbox's items and gold, readable while it is open: { slots (as ContainerSlots), money,
+--- shown, total }. COD mails are left out (theirs until paid). `total` can exceed `shown`: the
+--- inbox shows at most 50 mails at a time.
+function Compat.InboxContents()
+    if not (GetInboxNumItems and GetInboxHeaderInfo and GetInboxItem) then
+        return nil
+    end
+    local shown, total = GetInboxNumItems()
+    local out = { slots = {}, money = 0, shown = shown or 0, total = total or shown or 0 }
+    for i = 1, out.shown do
+        local _, _, _, _, money, cod, _, itemCount = GetInboxHeaderInfo(i)
+        if (cod or 0) == 0 then
+            out.money = out.money + (money or 0)
+            if (itemCount or 0) > 0 then
+                for a = 1, ATTACHMENTS_MAX_RECEIVE or 16 do
+                    local _, itemId, _, count = GetInboxItem(i, a)
+                    if itemId then
+                        out.slots[#out.slots + 1] = { itemId = itemId, link = GetInboxItemLink and GetInboxItemLink(i, a),
+                            count = count or 1, bound = false, class = Compat.ItemClass(itemId) }
+                    end
+                end
+            end
+        end
+    end
+    return out
+end
+
+--- Your professions and skill: { { name, skillLine, rank, max } } (primary, then first aid,
+--- fishing, cooking), or nil when the client lacks the calls.
+function Compat.Professions()
+    if not (GetProfessions and GetProfessionInfo) then
+        return nil
+    end
+    local list = {}
+    -- Missing professions come back nil in their slot, so walk every slot (not ipairs).
+    local slots = { GetProfessions() }
+    for i = 1, 5 do
+        local index = slots[i]
+        if index then
+            local name, _, rank, max, _, _, skillLine = GetProfessionInfo(index)
+            if name then
+                list[#list + 1] = { name = name, skillLine = skillLine, rank = rank, max = max }
+            end
+        end
+    end
+    return list
+end
+
+--- The open profession window's recipes, when it shows your own profession (not a linked,
+--- guild or NPC one): { skillLine, name, rank, max, listed, known = { recipe spell ids } }.
+--- nil and a reason otherwise. Recipe ids are spell ids (C_TradeSkillUI.GetRecipeInfo takes
+--- recipeSpellID), the data file's recipe keys.
+function Compat.ProfessionWindow()
+    local T = C_TradeSkillUI
+    if not (T and T.GetBaseProfessionInfo and T.GetRecipeInfo) then
+        return nil, "no C_TradeSkillUI"
+    end
+    for _, check in ipairs({ "IsTradeSkillLinked", "IsTradeSkillGuild", "IsNPCCrafting" }) do
+        if T[check] then
+            local ok, yes = pcall(T[check])
+            if ok and yes then
+                return nil, "not your own (" .. check .. ")"
+            end
+        end
+    end
+    local ok, info = pcall(T.GetBaseProfessionInfo)
+    if not (ok and type(info) == "table" and info.professionID) then
+        return nil, "no profession info"
+    end
+    local list = (T.GetAllRecipeIDs and T.GetAllRecipeIDs()) or (T.GetFilteredRecipeIDs and T.GetFilteredRecipeIDs())
+        or {}
+    local known = {}
+    for _, id in ipairs(list) do
+        local r = T.GetRecipeInfo(id)
+        if r and r.learned then
+            known[#known + 1] = r.recipeID or id
+        end
+    end
+    return { skillLine = info.professionID, name = info.professionName, rank = info.skillLevel,
+        max = info.maxSkillLevel, listed = #list, known = known }
+end
+
+--- Seconds left on a recipe's cooldown (0 = ready), or nil when the client can't say (the
+--- profession window may need to be open).
+function Compat.RecipeCooldown(spellId)
+    local T = C_TradeSkillUI
+    if not (T and T.GetRecipeCooldown) then
+        return nil
+    end
+    local ok, left = pcall(T.GetRecipeCooldown, spellId)
+    if not ok then
+        return nil
+    end
+    return left or 0
+end
+
+--- A spell's name ("Transmute: Arcanite"), or nil.
+function Compat.SpellName(spellId)
+    if C_Spell and C_Spell.GetSpellName then
+        local ok, name = pcall(C_Spell.GetSpellName, spellId)
+        return ok and name or nil
+    end
+    return nil
+end
+
+--- An event frame calling handlers[event](...) for each event in `handlers`. Each event is
+--- registered on its own: the client raises an error for an event it doesn't know, and one bad
+--- name must not leave the rest unregistered. Returns the names it couldn't register.
+function Compat.Listen(handlers)
+    local f = CreateFrame("Frame")
+    local failed = {}
+    for event in pairs(handlers) do
+        if not pcall(f.RegisterEvent, f, event) then
+            failed[#failed + 1] = event
+        end
+    end
+    table.sort(failed)
+    f:SetScript("OnEvent", function(_, event, ...)
+        handlers[event](...)
+    end)
+    return failed
+end
+
 --- Which house the open auction window belongs to, from the auctioneer's faction: "own" when
 --- it is yours, "neutral" for the goblin (Blackwater) auctioneers, nil when there's no
 --- auctioneer to ask.
