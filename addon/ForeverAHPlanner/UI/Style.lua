@@ -21,9 +21,27 @@ Style.COIN_COLORS = { g = "ffffd700", s = "ffc7c7cf", c = "ffeda55f" }
 
 local plainMoney = DataFile.FormatMoney
 
---- Color each coin amount of a formatted amount ("1g", "24s", "4c").
+-- Coin icons in place of the letters (Blizzard's own money icons, sized to the text).
+Style.COIN_ICONS = {
+    g = "|TInterface\\MoneyFrame\\UI-GoldIcon:0:0:2:0|t",
+    s = "|TInterface\\MoneyFrame\\UI-SilverIcon:0:0:2:0|t",
+    c = "|TInterface\\MoneyFrame\\UI-CopperIcon:0:0:2:0|t",
+}
+
+--- Coin icons (the default) or letters; /fahp coins switches (ForeverAHPlannerDB.ui.coinLetters).
+function Style.CoinIcons()
+    local db = ForeverAHPlannerDB
+    return not (db and db.ui and db.ui.coinLetters)
+end
+
+--- Color each coin amount of a formatted amount ("1g", "24s", "4c"), with its coin's icon in
+--- place of the letter unless letters are chosen.
 function Style.Coins(text)
+    local icons = Style.CoinIcons()
     return (string.gsub(text, "(%d+)([gsc])", function(digits, unit)
+        if icons then
+            return "|c" .. Style.COIN_COLORS[unit] .. digits .. "|r" .. Style.COIN_ICONS[unit]
+        end
         return "|c" .. Style.COIN_COLORS[unit] .. digits .. unit .. "|r"
     end))
 end
@@ -76,6 +94,30 @@ function Style.ItemText(itemId, link)
         return "item " .. itemId
     end
     return name
+end
+
+--- Give `widget` a hover description: a title and a line of text. `text` may be a function,
+--- called on hover, for buttons whose meaning changes (Follow / Stop, Replan).
+function Style.Tooltip(widget, title, text)
+    widget:SetScript("OnEnter", function(self)
+        local body = type(text) == "function" and text() or text
+        ns.Compat.ShowTooltip(self, nil, { type(title) == "function" and title() or title, body })
+    end)
+    widget:SetScript("OnLeave", ns.Compat.HideTooltip)
+end
+
+--- A small text button for a window's title bar (the Plans / Steps links between the windows):
+--- top-left corner, small font, a tooltip.
+function Style.TitleButton(parent, label, tip, onClick)
+    local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    b:SetSize(54, 18)
+    b:SetPoint("TOPLEFT", parent, "TOPLEFT", 6, -3)
+    b:SetText(label)
+    b:SetNormalFontObject("GameFontNormalSmall")
+    b:SetHighlightFontObject("GameFontHighlightSmall")
+    b:SetScript("OnClick", onClick)
+    Style.Tooltip(b, label, tip)
+    return b
 end
 
 --- A trip step's text: "Go to the Alliance AH" (where the plan starts), "Go to a Blackwater AH",

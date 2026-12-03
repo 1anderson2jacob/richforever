@@ -265,6 +265,13 @@ local function handleSlash(msg)
         ns.StepPanel.Toggle()
     elseif cmd == "stop" then
         ns.StepPanel.Stop()
+    elseif cmd == "coins" then
+        local ui = ForeverAHPlannerDB.ui or {}
+        ForeverAHPlannerDB.ui = ui
+        ui.coinLetters = not ui.coinLetters or nil
+        Compat.Print("Amounts now show coin " .. (ui.coinLetters and "letters (g s c)." or "icons."))
+        ns.PlanWindow.Render()
+        ns.StepPanel.Render()
     elseif cmd == "minimap" then
         ns.MinimapButton.Toggle()
     elseif cmd == "debug" then
@@ -278,13 +285,14 @@ local function handleSlash(msg)
         Compat.Print("Saved settings reset.")
     else
         Compat.Print("Commands: /fahp status | /fahp plans [chat] | /fahp step | /fahp stop | /fahp set"
-            .. " | /fahp minimap | /fahp ruleset <name|auto> | /fahp debug | /fahp reset")
+            .. " | /fahp minimap | /fahp coins | /fahp ruleset <name|auto> | /fahp debug | /fahp reset")
     end
 end
 
 local frame = CreateFrame("Frame")
 frame:RegisterEvent("ADDON_LOADED")
 frame:RegisterEvent("PLAYER_LOGIN")
+frame:RegisterEvent("LOADING_SCREEN_DISABLED")
 frame:SetScript("OnEvent", function(self, event, arg1)
     if event == "ADDON_LOADED" and arg1 == ADDON_NAME then
         if type(ForeverAHPlannerDB) ~= "table" or ForeverAHPlannerDB.version ~= DB_VERSION then
@@ -312,6 +320,8 @@ frame:SetScript("OnEvent", function(self, event, arg1)
         elseif check.stale then
             Compat.Print("Data is " .. DataFile.FormatAge(check.age) .. " old. Is fahp-sync running?")
         end
+    elseif event == "LOADING_SCREEN_DISABLED" then
+        ns.PlanWindow.Reopen()
     end
 end)
 

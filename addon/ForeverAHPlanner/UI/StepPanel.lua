@@ -21,6 +21,7 @@ local Style = ns.Style
 local money = Style.Money -- coin letters colored
 local frame -- the panel, built on first use
 local docked = false -- anchored to the auction window
+local iconItemId -- the item whose icon the panel shows (its tooltip on hover), or nil
 local viewing -- index of the step browsed with ‹ ›, or nil for the current step
 local ahOpen, merchantOpen, side = false, false, nil
 local live -- { index, check, deposit, mixed, full } from the last results for the current step
@@ -418,8 +419,8 @@ render = function()
     frame.title:SetText(StepPanel.Title())
     frame.planBar:SetMinMaxValues(0, math.max(1, v.plan and v.plan.total or 1))
     frame.planBar:SetValue(v.plan and v.plan.finished or 0)
-    frame.icon.itemId = type(v.icon) == "number" and v.icon or nil
-    frame.icon.tex:SetTexture(frame.icon.itemId and Compat.ItemIcon(v.icon) or v.icon)
+    iconItemId = type(v.icon) == "number" and v.icon or nil
+    frame.icon.tex:SetTexture(iconItemId and Compat.ItemIcon(v.icon) or v.icon)
     frame.head:SetText(v.head)
     frame.sub:SetText(v.sub ~= "" and Style.Gray(v.sub) or "")
     for i, fig in ipairs(frame.figures) do
@@ -443,6 +444,11 @@ render = function()
     frame.skip:SetEnabled(open)
     frame.prev:SetEnabled(run ~= nil and step ~= nil and step.index > 1)
     frame.next:SetEnabled(run ~= nil and step ~= nil and step.index < #run.steps)
+end
+
+--- Redraw (e.g. after /fahp coins).
+function StepPanel.Render()
+    render()
 end
 
 --- The panel's title: the plan and the step shown, e.g. "Quickest gold - Step 4 of 36".
@@ -563,25 +569,15 @@ local function create()
         end)
     end
 
+    -- The plan window, as a small Plans button in the title bar's left corner.
+    f.plansButton = Style.TitleButton(f, "Plans", "Open the plan window on the plan you follow.", openPlans)
+
+    -- The title fills the bar between that button and the close button; a long plan name is cut short.
     local title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    title:SetPoint("TOP", f, "TOP", 0, -5)
-    title:SetWidth(WIDTH - 60) -- clear of the close button; a long plan name is cut short
+    title:SetPoint("TOPLEFT", f, "TOPLEFT", 64, -5)
+    title:SetPoint("TOPRIGHT", f, "TOPRIGHT", -30, -5)
     title:SetWordWrap(false)
     f.title = title
-
-    -- The plan window, as a sheet-of-paper icon in the title bar's left corner.
-    local plans = CreateFrame("Button", nil, f)
-    plans:SetSize(18, 18)
-    plans:SetPoint("TOPLEFT", f, "TOPLEFT", 6, -3)
-    plans:SetNormalTexture("Interface\\Icons\\INV_Misc_Note_01")
-    plans:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
-    plans:SetScript("OnClick", openPlans)
-    plans:SetScript("OnEnter", function(self)
-        Compat.ShowTooltip(self, nil, { "Plans", "Open the plan window on the plan you follow." })
-    end)
-    plans:SetScript("OnLeave", Compat.HideTooltip)
-    plans.iconName = "plans" -- for the tests
-    f.plansButton = plans
 
     local function bar(height)
         local b = CreateFrame("StatusBar", nil, f)
@@ -606,8 +602,10 @@ local function create()
     icon.tex = icon:CreateTexture(nil, "ARTWORK")
     icon.tex:SetAllPoints()
     icon:SetScript("OnEnter", function(self)
-        if self.itemId then
-            Compat.ShowTooltip(self, self.itemId, {})
+        if iconItemId then
+            Compat.ShowTooltip(self, iconItemId, {}) -- the item's own tooltip
+        else
+            Compat.ShowTooltip(self, nil, { StepPanel.Title(), StepPanel.View().head }) -- a trip, or no plan
         end
     end)
     icon:SetScript("OnLeave", Compat.HideTooltip)
@@ -690,6 +688,10 @@ local function create()
     f.menu = button(f, "Menu", 74, "BOTTOMRIGHT", -12, 10, function(self)
         StepPanel.OpenMenu(self)
     end)
+    Style.Tooltip(f.done, "Done", "Mark the step shown as done. A buy marked done with nothing counted"
+        .. " counts as fully bought.")
+    Style.Tooltip(f.skip, "Skip", "Skip the step shown and the steps that depend on it (posting what you"
+        .. " skipped buying). A skipped buy stays out of new plans until newer data loads.")
     f:Hide()
     return f
 end

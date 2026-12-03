@@ -73,11 +73,13 @@ local function headerText(plan, following)
     return text
 end
 
---- The five figures under the header, as { label, value }.
+--- The five figures under the header, as { label, value }. The risk level sits in the label so
+--- the large value has room for its coins.
 local function stats(plan)
     return {
         { "PROFIT", coins(plan.profit) },
-        { "RISK", coins(plan.risk) .. " |c" .. (RISK_COLORS[plan.riskLevel] or "ffffffff") .. plan.riskLevel .. "|r" },
+        { "RISK  |c" .. (RISK_COLORS[plan.riskLevel] or "ffffffff") .. string.upper(plan.riskLevel) .. "|r",
+            coins(plan.risk) },
         { "CAPITAL", coins(plan.capital) },
         { "YOUR TIME", string.format("%d min", math.ceil(plan.minutes)) },
         { "SELLS IN", hoursText(plan.days) },
@@ -302,7 +304,7 @@ render = function()
     frame.header:SetText(headerText(plan, followingThis and following or nil))
     local figures = #plan.actions > 0 and stats(plan) or {}
     for i, st in ipairs(frame.stats) do
-        st.label:SetText(figures[i] and gray(figures[i][1]) or "")
+        st.label:SetText(figures[i] and Style.Gray(figures[i][1]) or "")
         st.value:SetText(figures[i] and figures[i][2] or "")
     end
     frame.bullets:SetText(bulletsText(plan))
@@ -354,20 +356,10 @@ local function create()
     title:SetPoint("TOP", f, "TOP", 0, -5)
     title:SetText("Forever AH Planner: plans")
 
-    -- The step panel, as a map icon in the title bar's left corner (the panel has a Plans icon).
-    local steps = CreateFrame("Button", nil, f)
-    steps:SetSize(18, 18)
-    steps:SetPoint("TOPLEFT", f, "TOPLEFT", 6, -3)
-    steps:SetNormalTexture("Interface\\Icons\\INV_Misc_Map_01")
-    steps:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
-    steps:SetScript("OnClick", function()
+    -- The step panel, as a small Steps button in the title bar's left corner (the panel has Plans).
+    Style.TitleButton(f, "Steps", "Open or close the step panel.", function()
         ns.StepPanel.ToggleShown()
     end)
-    steps:SetScript("OnEnter", function(self)
-        Compat.ShowTooltip(self, nil, { "Steps", "Open or close the step panel." })
-    end)
-    steps:SetScript("OnLeave", Compat.HideTooltip)
-    steps.iconName = "steps" -- for the tests
 
     f.tabs = {}
     local x = 12
@@ -431,18 +423,21 @@ local function create()
     inputLabel:SetPoint("RIGHT", input, "LEFT", -8, 0)
     f.inputLabel = inputLabel
 
-    -- Five figures in a row: small gray label over a large value.
+    -- Five figures in a row: small gray label over a large value. The three amounts get the
+    -- wider columns (coin icons take room); time and selling time need less.
     f.stats = {}
-    local columnWidth = math.floor((WIDTH - 32) / 5)
+    local widths = { 136, 136, 136, 90, 90 }
+    local left = 16
     for i = 1, 5 do
         local label = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        label:SetPoint("TOPLEFT", f, "TOPLEFT", 16 + (i - 1) * columnWidth, -86)
+        label:SetPoint("TOPLEFT", f, "TOPLEFT", left, -86)
         local value = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
         value:SetPoint("TOPLEFT", label, "BOTTOMLEFT", 0, -2)
-        value:SetWidth(columnWidth - 6)
+        value:SetWidth(widths[i] - 6)
         value:SetJustifyH("LEFT")
         value:SetWordWrap(false)
         f.stats[i] = { label = label, value = value }
+        left = left + widths[i]
     end
 
     local bullets = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -469,6 +464,14 @@ local function create()
     refresh:SetSize(90, 22)
     refresh:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 10)
     refresh:SetText("Replan")
+    Style.Tooltip(refresh, "Replan", function()
+        local following = ns.StepPanel.Following()
+        if following and following.kind == selected then
+            return "Rebuild the plans from your gold and data now, and switch the steps you follow to the new"
+                .. " version of this plan. Sales of items you already bought are kept."
+        end
+        return "Rebuild the plans from your gold and data now. The plan you follow (if any) stays as it is."
+    end)
     refresh:SetScript("OnClick", function()
         applyInput() -- a value typed without Enter counts too
         frame.input:ClearFocus()
@@ -485,6 +488,17 @@ local function create()
     follow:SetSize(90, 22)
     follow:SetPoint("RIGHT", refresh, "LEFT", -6, 0)
     follow:SetText("Follow")
+    Style.Tooltip(follow, function()
+        return frame.follow:GetText()
+    end, function()
+        local following = ns.StepPanel.Following()
+        if following and following.kind == selected then
+            return "Stop following this plan. The step panel stays open."
+        elseif following then
+            return "Follow this plan step by step in the step panel, instead of " .. following.title .. "."
+        end
+        return "Follow this plan step by step in the step panel."
+    end)
     follow:SetScript("OnClick", function()
         local following = ns.StepPanel.Following()
         local plan = result and result.plans and result.plans[selected]
@@ -551,12 +565,26 @@ function PlanWindow.ReloadData()
     Compat.ReloadUI()
 end
 
---- At login: reopen the window if Reload data closed it.
+local reopenKind -- the tab to reopen once the reload's loading screen is gone
+
+--- At login: if Reload data closed the window, reopen it, but not yet. Opened during login,
+--- it was closed again in game (3 Dec 2026), most likely as the loading screen finished: the
+--- game closes the windows Escape closes, and this is one (the step panel isn't, and stays).
+--- So wait for LOADING_SCREEN_DISABLED (Core.lua), with a timer in case it never comes.
 function PlanWindow.OnLogin()
     local ui = ForeverAHPlannerDB.ui
-    local kind = ui and ui.reopenPlans
-    if kind then
+    if ui and ui.reopenPlans then
+        reopenKind = ui.reopenPlans
         ui.reopenPlans = nil
+        Compat.After(5, PlanWindow.Reopen)
+    end
+end
+
+--- The loading screen is gone: reopen the window Reload data closed (once).
+function PlanWindow.Reopen()
+    if reopenKind then
+        local kind = reopenKind
+        reopenKind = nil
         PlanWindow.Toggle(kind)
     end
 end

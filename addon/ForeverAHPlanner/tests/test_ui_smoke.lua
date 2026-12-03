@@ -162,6 +162,9 @@ return function(t)
 
     --- Text without color codes (action words are colored; links keep their |H...|h part).
     local function plain(text)
+        text = text:gsub("|TInterface\\MoneyFrame\\UI%-GoldIcon[^|]*|t", "g")
+            :gsub("|TInterface\\MoneyFrame\\UI%-SilverIcon[^|]*|t", "s")
+            :gsub("|TInterface\\MoneyFrame\\UI%-CopperIcon[^|]*|t", "c") -- coin icons read as letters
         return (text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))
     end
 
@@ -187,11 +190,6 @@ return function(t)
         b.scripts.OnClick(b)
     end
 
-    --- Click the step panel's Plans icon.
-    local function plansIcon()
-        local b = find("Button", function(f) return rawget(f, "iconName") == "plans" end)
-        b.scripts.OnClick(b)
-    end
 
     --- Open the step panel's Menu and pick the entry starting with `label`; returns the entry.
     local function menu(label)
@@ -268,6 +266,8 @@ return function(t)
         local summary = find("FontString", function(f) return f.text and f.text:find("Most gold by deadline") end)
         t.truthy(summary, "summary shows the default tab")
         t.truthy(find("FontString", function(f) return f.text and plain(f.text) == "PROFIT" end), "figures row")
+        t.truthy(find("FontString", function(f) return f.text and plain(f.text):find("^RISK  [A-Z]+$") end),
+            "the risk level sits in the label")
         local rows = planRows()
         t.eq(rows[1].text, "1 Go to the Alliance AH", "step 1 takes you there; no heading")
         t.eq(rows[2].text, "2 Buy 1 x item 15226 29s 41c max", "unknown names fall back to the id")
@@ -382,7 +382,7 @@ return function(t)
         -- The window loads Mageweave listings: 15 at or below the 9s 56c max.
         world.results[4338] = { commodity(700, 5), commodity(900, 10, 2), commodity(1000, 50) }
         fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4338)
-        t.truthy(panelText():find("only 13 at or below 9s 56c%. Buy 13: total 1g 7s 0c"), panelText())
+        t.truthy(panelText():find("only 13 at or below 9s 56c%. Buy 13: total 1g 7s"), panelText())
         t.eq(run.steps[3].qty, 13)
         -- Purchases arrive by mail on Forever: purchase signals count them, bags or not. The
         -- window's buy dialog holds what it confirmed; the "won" message names the item.
@@ -415,7 +415,7 @@ return function(t)
         fire("AUCTION_HOUSE_SHOW")
         world.results[4338] = { commodity(1400, 10), commodity(1200, 2, 2) }
         fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4338)
-        t.truthy(panelText():find("lowest 14s 0c%. Post 13 at 13s 99c each for 24 h"), panelText())
+        t.truthy(panelText():find("lowest 14s%. Post 13 at 13s 99c each for 24 h"), panelText())
         t.truthy(panelText():find("Deposit 6s 50c for 24 h"), panelText())
         world.bags[4338] = 3
         fire("BAG_UPDATE_DELAYED")
@@ -458,7 +458,7 @@ return function(t)
         world.results[4338] = { commodity(1400, 10) }
         fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4338)
         t.truthy(panelText():find("Post 20 x"), panelText())
-        t.truthy(panelText():find("lowest 14s 0c"), panelText())
+        t.truthy(panelText():find("lowest 14s"), panelText())
         world.bags[4338] = 0
         fire("BAG_UPDATE_DELAYED")
         t.eq(run.steps[6].status, "done")
@@ -489,7 +489,7 @@ return function(t)
         local panel = find("Frame", function(f) return f.name == "ForeverAHPlannerStep" end)
         t.truthy(panel and panel.shown, "open from login")
         t.truthy(find("FontString", function(f) return f.text and f.text:find("No plan being followed") end))
-        plansIcon() -- opens the plan window from the panel
+        click("Plans") -- opens the plan window from the panel
         local window = find("Frame", function(f) return f.name == "ForeverAHPlannerPlans" end)
         t.truthy(window and window.shown)
         click("Follow")
@@ -561,16 +561,16 @@ return function(t)
         click(">")
         t.eq(ns.StepPanel.Title(), "Best gold per hour - Step 2 of " .. #run.steps)
         click("Most by deadline") -- look at another plan, then Plans goes back to the followed one
-        plansIcon()
+        click("Plans")
         local window = find("Frame", function(f) return f.name == "ForeverAHPlannerPlans" end)
         t.eq(window.shown, true)
         t.truthy(find("FontString", function(f) return f.text and f.text:find("^|cffffd100Best gold per hour") end))
-        plansIcon() -- already on it: closes
+        click("Plans") -- already on it: closes
         t.eq(window.shown, false)
         menu("Back to step 1") -- still browsing step 2
         t.eq(ns.StepPanel.Title(), "Best gold per hour - Step 1 of " .. #run.steps)
         t.eq(menu("Back to").enabled, false, "on the current step: nothing to go back to")
-        plansIcon()
+        click("Plans")
         t.eq(window.shown, true)
         t.truthy(panel.shown)
     end)
@@ -578,10 +578,18 @@ return function(t)
     t.it("colors each coin amount, and leaves gray subtext plain", function()
         local ns = setup(100 * 10000)
         local S = ns.Style
+        -- Icons by default: colored amount, then the coin's icon.
+        t.eq(S.Money(12345), "|c" .. S.COIN_COLORS.g .. "1|r" .. S.COIN_ICONS.g .. " |c" .. S.COIN_COLORS.s .. "23|r"
+            .. S.COIN_ICONS.s .. " |c" .. S.COIN_COLORS.c .. "45|r" .. S.COIN_ICONS.c)
+        local text = S.StepText({ type = "post", qty = 2, itemId = 4338, price = 1350, minPrice = 816, where = "own" })
+        t.truthy(text:find("|c" .. S.COIN_COLORS.s .. "13|r" .. S.COIN_ICONS.s, 1, true), text)
+        t.truthy(text:find("not below 8s 16c)", 1, true), "subtext amount stays plain")
+        -- /fahp coins switches to letters.
+        SlashCmdList.FOREVERAHPLANNER("coins")
         t.eq(S.Money(12345), "|c" .. S.COIN_COLORS.g .. "1g|r |c" .. S.COIN_COLORS.s .. "23s|r |c"
             .. S.COIN_COLORS.c .. "45c|r")
         t.eq(S.MoneyShort(-500), "-|c" .. S.COIN_COLORS.s .. "5s|r")
-        local text = S.StepText({ type = "post", qty = 2, itemId = 4338, price = 1350, minPrice = 816, where = "own" })
+        text = S.StepText({ type = "post", qty = 2, itemId = 4338, price = 1350, minPrice = 816, where = "own" })
         t.truthy(text:find("|c" .. S.COIN_COLORS.s .. "13s|r |c" .. S.COIN_COLORS.c .. "50c|r", 1, true), text)
         t.truthy(text:find("not below 8s 16c)", 1, true), "subtext amount stays plain")
     end)
@@ -749,7 +757,7 @@ return function(t)
         t.truthy(not find("FontString", function(f) return f.text and f.text:find("Inputs: /fahp set") end))
     end)
 
-    t.it("icons: steps from the plan window; minimap button opens plans, drags, hides", function()
+    t.it("the plan window's Steps button; minimap button opens plans, drags, hides", function()
         local _, chat = setup(100 * 10000)
         local panel = find("Frame", function(f) return f.name == "ForeverAHPlannerStep" end)
         local mini = find("Button", function(f) return f.name == "ForeverAHPlannerMinimapButton" end)
@@ -757,7 +765,7 @@ return function(t)
         mini.scripts.OnClick(mini)
         local window = find("Frame", function(f) return f.name == "ForeverAHPlannerPlans" end)
         t.truthy(window and window.shown, "click opens the plans")
-        local steps = find("Button", function(f) return rawget(f, "iconName") == "steps" end)
+        local steps = find("Button", function(f) return f.text == "Steps" end)
         steps.scripts.OnClick(steps)
         t.eq(panel.shown, false, "the steps icon closes the panel")
         steps.scripts.OnClick(steps)
@@ -786,8 +794,12 @@ return function(t)
         local window = find("Frame", function(f) return f.name == "ForeverAHPlannerPlans" end)
         t.eq(window.shown, false)
         local events = find("Frame", function(f) return f.events.PLAYER_LOGIN end)
+        C_Timer.After = function() end -- timers wait (the 5 s fallback)
         events.scripts.OnEvent(events, "PLAYER_LOGIN") -- after the reload
+        t.eq(window.shown, false, "not during login: the loading screen would close it")
+        events.scripts.OnEvent(events, "LOADING_SCREEN_DISABLED")
         t.eq(window.shown, true)
+        C_Timer.After = function(_, fn) fn() end
         t.truthy(find("FontString", function(f) return f.text and plain(f.text) == "Best gold per hour" end))
         t.eq(ForeverAHPlannerDB.ui.reopenPlans, nil)
         -- From the step menu with the plan window closed: nothing to reopen.
@@ -796,6 +808,36 @@ return function(t)
         menu("Reload data")
         t.eq(world.reloaded, true)
         t.eq(ForeverAHPlannerDB.ui.reopenPlans, nil)
+    end)
+
+    t.it("every button in both windows has a hover description, except the self-explanatory ones", function()
+        setup(100 * 10000)
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        click("Follow") -- the step panel's buttons, and Follow as Stop
+        -- Left without one at the user's request (3 Dec 2026).
+        local exempt = { Quickest = true, ["Most by deadline"] = true, ["Low risk"] = true, ["Gold / hour"] = true,
+            ["<"] = true, [">"] = true, Menu = true }
+        local count = 0
+        for _, f in ipairs(frames) do
+            if exempt[rawget(f, "text") or ""] then
+                t.eq(f.scripts.OnEnter, nil, "no hover description: " .. f.text)
+            elseif f.kind == "Button" or f.kind == "EditBox" then
+                local label = tostring(rawget(f, "text") or rawget(f, "name") or "?")
+                t.truthy(f.scripts.OnEnter, "no hover description: " .. label)
+                GameTooltip.lines = {}
+                f.scripts.OnEnter(f)
+                if not rawget(f, "num") then -- plan rows: their item tooltips are covered elsewhere
+                    t.truthy(#GameTooltip.lines >= 2, "empty hover description: " .. label)
+                end
+                count = count + 1
+            end
+        end
+        t.truthy(count >= 15, "buttons checked: " .. count)
+        local stop = find("Button", function(f) return f.text == "Stop" and f.parent
+            and f.parent.name == "ForeverAHPlannerPlans" end)
+        stop.scripts.OnEnter(stop)
+        t.eq(GameTooltip.lines[1], "Stop")
+        t.truthy(GameTooltip.lines[2]:find("Stop following this plan"))
     end)
 
     t.it("checks only steps at the house you're at", function()

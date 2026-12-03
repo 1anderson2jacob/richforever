@@ -147,18 +147,24 @@ function DataFile.FormatAge(seconds)
     return string.format("%dm", m)
 end
 
---- Copper -> "12g 34s 56c"
+--- Copper -> "12g 34s 56c" (zero coins left out: "1g", "9s", "1g 5c")
 function DataFile.FormatMoney(copper)
     copper = math.floor(copper + 0.5)
     local g = math.floor(copper / 10000)
     local s = math.floor((copper % 10000) / 100)
     local c = copper % 100
+    -- Exact, but without zero coins ("1g", "9s", "1g 5c"), as Blizzard's money text does.
+    local parts = {}
     if g > 0 then
-        return string.format("%dg %ds %dc", g, s, c)
-    elseif s > 0 then
-        return string.format("%ds %dc", s, c)
+        parts[#parts + 1] = g .. "g"
     end
-    return string.format("%dc", c)
+    if s > 0 then
+        parts[#parts + 1] = s .. "s"
+    end
+    if c > 0 or #parts == 0 then
+        parts[#parts + 1] = c .. "c"
+    end
+    return table.concat(parts, " ")
 end
 
 --- Copper -> two most significant units, dropping a zero second unit: "12g 34s", "100g",
