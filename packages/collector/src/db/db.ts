@@ -119,6 +119,18 @@ const MIGRATIONS: string[] = [
     fetched_at INTEGER NOT NULL
   );
   `,
+  // 3: recipe items (item class 9): the spell each teaches and the skill it needs. Looked up
+  // once per item (the search doesn't carry them); spell_id 0 marks items that teach no
+  // profession recipe (Season of Discovery spell notes, books), so they aren't looked up again.
+  `
+  CREATE TABLE recipe_item (
+    item_id INTEGER PRIMARY KEY,
+    spell_id INTEGER NOT NULL,
+    profession_id INTEGER NOT NULL,
+    skill_level INTEGER NOT NULL,
+    fetched_at INTEGER NOT NULL
+  );
+  `,
 ];
 
 export function openDb(path: string): DB {

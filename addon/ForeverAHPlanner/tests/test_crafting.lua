@@ -256,6 +256,84 @@ return function(t)
         t.eq(sink, "own")
     end)
 
+    t.it("finds recipes to learn from the AH: known professions, enough skill, not known, listed", function()
+        local ns, data = t.fresh()
+        local function learnable(opts)
+            return ns.Candidates.Learnable(context(ns, data, opts))
+        end
+        local list = learnable({ professions = { [171] = 280 }, known = { [2330] = true } })
+        t.eq(#list, 1)
+        t.eq({ list[1].key, list[1].spellId, list[1].level, list[1].price }, { "12958", 17187, 275, 90000 })
+        t.eq(#learnable({ professions = { [171] = 270 } }), 0, "skill too low")
+        t.eq(#learnable({ professions = { [171] = 280 }, known = { [17187] = true } }), 0, "already known")
+        t.eq(#learnable({ professions = {} }), 0, "Alchemy's recipes never read: can't tell it isn't known")
+        t.eq(#learnable({ professions = { [171] = 280 }, skip = { ["12958@own"] = true } }), 0, "a skipped buy")
+        local c = ns.Candidates.EvaluateLearn(context(ns, data, { professions = { [171] = 280 } }), list[1], "own")
+        local craft = ns.Candidates.EvaluateCraft(context(ns, data, {}), 17187, "own")
+        t.eq(c.profit, craft.profit - 90000, "the recipe's price comes off the craft's profit")
+        t.eq(c.capital, craft.capital + 90000)
+        t.eq(c.learn.perDay, (craft.profit - craft.risk) / 3)
+        t.eq(c.learn.payback, 90000 / c.learn.perDay)
+    end)
+
+    t.it("the Investments plan buys and learns recipes that pay back in time, quickest first", function()
+        local ns, data = t.fresh()
+        local e = env(data, { professions = { [171] = 280 }, known = { [2330] = true }, paybackDays = 14 })
+        local invest = ns.Plans.BuildAll(e).invest
+        t.eq(#invest.actions, 1)
+        local l = invest.actions[1].learn
+        t.truthy(l.payback > 3 and l.payback <= 14, "pays back in " .. l.payback .. " days")
+        t.eq({ invest.capital, invest.perDay, invest.payback }, { 90000, l.perDay, 90000 / l.perDay })
+        local kinds = {}
+        for _, s in ipairs(invest.steps) do
+            kinds[#kinds + 1] = s.type
+        end
+        t.eq(kinds, { "travel", "buy", "learn" })
+        local buy, learn = invest.steps[2], invest.steps[3]
+        t.eq({ buy.itemId, buy.teaches, buy.avgBuy, buy.level }, { 12958, 17187, 90000, 275 })
+        t.eq(buy.price, math.floor(math.min(2 * 90000, l.perDay * 14)), "the most to pay still pays back in 14 days")
+        t.eq({ learn.spellId, learn.depends }, { 17187, { 2 } })
+        t.truthy(invest.strengths[1]:find("Pays for itself in about %d+ days"), invest.strengths[1])
+        -- A shorter limit leaves it out, and says so.
+        local strict = ns.Plans.BuildAll(env(data, { professions = { [171] = 280 }, paybackDays = 3 })).invest
+        t.eq(#strict.actions, 0)
+        t.truthy(strict.mainRisk:find("pays back within 3 days"), strict.mainRisk)
+        -- Not enough gold for the recipe.
+        t.eq(#ns.Plans.BuildAll(env(data, { professions = { [171] = 280 }, gold = 10000 })).invest.actions, 0)
+    end)
+
+    t.it("the Most gold plan learns a recipe when crafting pays it back within its window", function()
+        local ns, data = t.fresh()
+        local short = ns.Plans.BuildAll(env(data, { professions = { [171] = 280 }, windowDays = 3 })).most
+        for _, c in ipairs(short.actions) do
+            t.truthy(not c.learn, "3 days of transmutes don't repay the recipe")
+        end
+        local long = ns.Plans.BuildAll(env(data, { professions = { [171] = 280 }, windowDays = 14 })).most
+        local learned
+        for _, c in ipairs(long.actions) do
+            learned = learned or c.learn
+        end
+        t.truthy(learned, "over 14 days they do")
+        local buy, learn, craft
+        for _, s in ipairs(long.steps) do
+            if s.type == "buy" and s.teaches then
+                buy = s
+            elseif s.type == "learn" then
+                learn = s
+            elseif s.type == "craft" and s.spellId == 17187 then
+                craft = s
+            end
+        end
+        t.truthy(buy and learn and craft, "buy the recipe, learn it, craft")
+        t.eq(learn.depends, { buy.index })
+        local dependsOnLearn = false
+        for _, d in ipairs(craft.depends) do
+            dependsOnLearn = dependsOnLearn or d == learn.index
+        end
+        t.truthy(dependsOnLearn, "the craft waits for the recipe")
+        t.truthy(buy.index < learn.index and learn.index < craft.index)
+    end)
+
     t.it("two transmutes in one cooldown category never share a plan", function()
         local ns, data = t.fresh()
         data.recipes["17559"] = { 12360, 1, { ["12359"] = 2 }, 171, 275, 290, 82800, 310 } -- a made-up second one

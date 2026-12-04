@@ -1,8 +1,9 @@
 // Data-file format version. Bump MAJOR when an older addon would misread the file (it then shows
 // "update the addon"); bump MINOR for additive changes old addons can ignore.
 export const FORMAT_VERSION = 1;
-export const FORMAT_MINOR = 1;
+export const FORMAT_MINOR = 2;
 // Minor history: 1 = item fields p10/p25/mvMed, recipe fields after reagents, `recipeFields` header.
+// 2 = `recipeItems` (recipe item id -> [spellId, skill level]).
 
 /**
  * Positions of the per-item array in `houses[key].items[itemKey]`. Arrays instead of named

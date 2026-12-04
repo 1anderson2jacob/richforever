@@ -110,9 +110,14 @@ return function(t)
         for _, kind in ipairs(ns.Plans.ORDER) do
             local p = plans[kind]
             t.truthy(p and p.title, kind)
-            t.truthy(#p.strengths >= 1 and #p.strengths <= 3, kind .. " strengths")
+            if kind ~= "invest" then
+                t.truthy(#p.strengths >= 1 and #p.strengths <= 3, kind .. " strengths")
+            end
             t.truthy(type(p.mainRisk) == "string", kind .. " risk")
         end
+        -- No profession read: nothing to invest in, and it says why.
+        t.eq(#plans.invest.actions, 0)
+        t.truthy(plans.invest.mainRisk:find("Open each profession window once"), plans.invest.mainRisk)
         local most = plans.most
         t.eq(#most.actions, 3)
         t.eq(most.mainRisk, "Needs a trip to the Blackwater auction house")

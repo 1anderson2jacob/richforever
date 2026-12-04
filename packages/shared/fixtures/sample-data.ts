@@ -30,6 +30,7 @@ export const sampleData: DataFile = {
         '13926': [30000, 28000, 20, 1, 0.4, 0, 0.1, 0.6, 28500, 29000, 30000], // Golden Pearl: cheaper here than Blackwater
         '3857': [19999, 19999, 16, 250, 0.42, 0, 0, 0.5, 19999, 19999, 1100], // Coal: cheap supply sold out, troll listing left
         '3577': [1285, 1199, 369, 696, 0.29, 0, 0, 0.6, 1199, 1250, 1285], // Gold Bar: busy market
+        '12958': [100000, 90000, 2, 0.2, 0.3, 0, 0.1, 0.3, 90000, 95000, 100000], // Recipe: Transmute Arcanite
         // Minor Healing Potion and its herbs: floors too close to market value to flip, so they
         // only show up in plans through crafting or holdings.
         '118': [300, 290, 200, 80, 0.6, 0, 0.1, 0.8, 292, 295, 300], // Minor Healing Potion
@@ -71,6 +72,7 @@ export const sampleData: DataFile = {
     '2447': { vendorSell: 5, vendorBuy: 0, stackable: true },
     '765': { vendorSell: 5, vendorBuy: 0, stackable: true },
     '3371': { vendorSell: 1, vendorBuy: 4, stackable: true }, // Empty Vial: vendor-bought
+    '12958': { vendorSell: 12500, vendorBuy: 0, stackable: false }, // Recipe: Transmute Arcanite
   },
   recipes: {
     // Transmute: Arcanite — 1 Thorium Bar + 1 Arcane Crystal -> 1 Arcanite Bar; Alchemy, 47 h
@@ -82,5 +84,9 @@ export const sampleData: DataFile = {
     '7428': [0, 0, { '10938': 1 }, 333, 80, 120, 0, 0],
     // Coarse Dynamite: the API gives 1-4 per cast; the file carries the mean.
     '3931': [4365, 2.5, { '4364': 3, '2589': 1 }, 202, 90, 105, 0, 0],
+  },
+  recipeItems: {
+    // Recipe: Transmute Arcanite (listed on the Alliance AH): teaches 17187, needs Alchemy 275.
+    '12958': [17187, 275],
   },
 };

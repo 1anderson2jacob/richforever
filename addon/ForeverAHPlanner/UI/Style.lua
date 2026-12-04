@@ -15,9 +15,10 @@ Style.ACTION_COLORS = {
     travel = "ff7cfc9a", -- mint green
     craft = "ff40e0d0", -- turquoise
     collect = "ffe6cc80", -- tan
+    learn = "ffffd100", -- gold: an investment
 }
 Style.ACTION_WORDS = { buy = "Buy", vendorbuy = "Buy", post = "Post", vendor = "Sell", travel = "Go", craft = "Craft",
-    collect = "Get" } -- "Collect" didn't fit the plan window's action column
+    collect = "Get", learn = "Learn" } -- "Collect" didn't fit the plan window's action column
 
 local PLACES = { bank = "your bank", mail = "your mailbox" }
 
@@ -173,12 +174,29 @@ function Style.TravelText(step)
     return Style.Action("travel") .. " back to the " .. Style.PlaceName(step.where)
 end
 
+--- A recipe's name: its spell's ("Transmute: Arcanite"), else the item that teaches it.
+function Style.RecipeName(spellId, itemId)
+    return (spellId and Compat.SpellName(spellId)) or (itemId and Style.ItemText(itemId)) or ("recipe " .. tostring(spellId))
+end
+
+--- A recipe's payback line: "Teaches Transmute: Arcanite (skill 275). Crafting with it nets about
+--- 1g 20s a day after risk; pays for itself in 9 days." Plain text, for gray subtext.
+function Style.PaybackText(step)
+    local days = step.payback and (step.payback < 1 and "under a day" or string.format("%d days", math.ceil(step.payback)))
+    return string.format("Teaches %s (skill %d). Crafting with it nets about %s a day after risk%s.",
+        Style.RecipeName(step.teaches or step.spellId, step.itemId), step.level or 0,
+        DataFile.FormatMoneyShort(step.perDay or 0), days and ("; pays for itself in " .. days) or "")
+end
+
 --- One step as text, its action word colored. opts.links: item links instead of names (chat
 --- and the step panel); opts.travelMinutes: the planned round trip, shown on the trip step.
 function Style.StepText(step, opts)
     opts = opts or {}
     local item = step.itemId and Style.ItemText(step.itemId, opts.links)
-    if step.type == "buy" then
+    if step.type == "learn" then
+        return string.format("%s %s from %s  %s", Style.Action("learn"), Style.RecipeName(step.spellId, step.itemId), item,
+            Style.Gray("(right-click it in your bags)"))
+    elseif step.type == "buy" then
         local about = step.avgBuy and (", about " .. plainMoney(step.avgBuy) .. " each") or ""
         return string.format("%s up to %d x %s at %s or less  %s", Style.Action("buy"), step.qty, item,
             money(step.price), Style.Gray("(" .. Style.PlaceName(step.where) .. about .. ")"))

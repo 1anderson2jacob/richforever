@@ -26,6 +26,7 @@ import { streamAuctions } from './ingest/stream';
 import type { Logger } from './log';
 import { buildDataFile, selectPublishHouses, writeOutputs } from './publish/build';
 import { ensureStaticItems } from './static/items';
+import { refreshRecipeItems } from './static/recipe-items';
 import { refreshRecipes } from './static/recipes';
 
 /** Share of auctions in a snapshot allowed to fail validation before the snapshot is rejected. */
@@ -256,6 +257,7 @@ export class Collector {
         this.log.warn('static item lookup failed; will retry next run', { err: e as Error });
       }
       await this.maybeRefreshRecipes(now);
+      await this.maybeRefreshRecipeItems(now);
       published = this.publish(now);
     }
     await this.maybeBackup(now);
@@ -302,6 +304,23 @@ export class Collector {
       setMeta(this.db, 'recipes_fetched_at', String(now));
     } catch (e) {
       this.log.error('recipe refresh failed; keeping the stored recipes, retrying in a day', { err: e as Error });
+    }
+  }
+
+  /**
+   * Weekly recipe-item refresh: a search of item class 9, then a lookup of each item not seen
+   * before (about 1,900 the first time, a handful after). Same failure handling as recipes.
+   */
+  async maybeRefreshRecipeItems(now: number): Promise<void> {
+    const last = Number(getMeta(this.db, 'recipe_items_fetched_at') ?? 0);
+    const tried = Number(getMeta(this.db, 'recipe_items_attempted_at') ?? 0);
+    if (now - last < RECIPE_REFRESH_SECONDS || now - tried < RECIPE_RETRY_SECONDS) return;
+    setMeta(this.db, 'recipe_items_attempted_at', String(now));
+    try {
+      await refreshRecipeItems(this.db, this.deps.client, now, this.log);
+      setMeta(this.db, 'recipe_items_fetched_at', String(now));
+    } catch (e) {
+      this.log.error('recipe item refresh failed; keeping the stored ones, retrying in a day', { err: e as Error });
     }
   }
 

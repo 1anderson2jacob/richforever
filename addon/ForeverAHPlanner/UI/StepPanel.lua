@@ -20,7 +20,8 @@ local ICON_TRAVEL = "Interface\\Icons\\INV_Misc_Map_01"
 local ICON_ADDON = "Interface\\Icons\\INV_Misc_Coin_02"
 local ICON_COLLECT = "Interface\\Icons\\INV_Misc_Bag_08"
 -- Where a step happens, under its headline, when it isn't an auction house.
-local SUBS = { vendor = "Any vendor", vendorbuy = "A vendor that sells it", craft = "Your profession window" }
+local SUBS = { vendor = "Any vendor", vendorbuy = "A vendor that sells it", craft = "Your profession window",
+    learn = "Your bags" }
 StepPanel.WATCHDOG_SECONDS = 20
 
 local Style = ns.Style
@@ -59,7 +60,18 @@ local function currentStep()
     if not run then
         return nil, nil
     end
-    ns.Run.SyncCooldowns(run, ns.CharState().cooldowns)
+    local state = ns.CharState()
+    ns.Run.SyncCooldowns(run, state.cooldowns)
+    -- A recipe you already know (learned before this was tracked) needs no Learn step.
+    local known
+    for _, s in ipairs(run.steps) do
+        if s.type == "learn" and s.status == "todo" then
+            known = known or ns.Holdings.Known(state)
+            if known[s.spellId] then
+                ns.Run.Complete(run, s, true)
+            end
+        end
+    end
     return ns.Run.Current(run, Compat.Now()), run
 end
 
@@ -179,7 +191,7 @@ local function trackedDelta(step)
 end
 
 local DONE_VERB = { buy = "bought", post = "posted", vendor = "sold", vendorbuy = "bought", craft = "crafted",
-    collect = "collected" }
+    collect = "collected", learn = "learned" }
 
 local render
 local advanced
@@ -396,7 +408,7 @@ local function liveLines(step)
 end
 
 local VERB = { buy = "Bought", post = "Posted", vendor = "Sold", vendorbuy = "Bought", craft = "Crafted",
-    collect = "Collected" }
+    collect = "Collected", learn = "Learned" }
 
 --- Why an item you opened isn't the step shown: it belongs to step N at the other house, to a
 --- vendor, or to a step still waiting for another.
@@ -477,6 +489,9 @@ local function messageLines(run, step, current)
             for _, l in ipairs(liveLines(step)) do
                 lines[#lines + 1] = l
             end
+            if step.teaches then
+                lines[#lines + 1] = Style.Gray(Style.PaybackText(step))
+            end
         end
     elseif step.type == "vendor" and not merchantOpen then
         lines[#lines + 1] = "Open any vendor."
@@ -507,6 +522,11 @@ local function messageLines(run, step, current)
         end
         if not wait then
             lines[#lines + 1] = "Craft them in your profession window; each cast counts."
+        end
+    elseif step.type == "learn" then
+        lines[#lines + 1] = "Take the recipe from your mailbox, then right-click it in your bags."
+        if step.perDay then
+            lines[#lines + 1] = Style.Gray(Style.PaybackText(step))
         end
     elseif step.type == "collect" then
         -- What's still to take (units gained in bags since the step began count as taken); the
@@ -581,6 +601,12 @@ local function figuresFor(step)
         }
     elseif step.type == "collect" then
         return { { "ITEMS", tostring(step.qty) } }
+    elseif step.type == "learn" then
+        return {
+            { "SKILL", tostring(step.level or "-") },
+            { "PER DAY", step.perDay and money(step.perDay) or "-" },
+            { "PAYS BACK", step.payback and string.format("%d days", math.ceil(step.payback)) or "-" },
+        }
     elseif step.type == "travel" and step.where == "neutral" then
         local minutes = ForeverAHPlannerDB.settings and ForeverAHPlannerDB.settings.travelMinutes
         return { { "ROUND TRIP", minutes and (minutes .. " min") or "-" } }
@@ -615,6 +641,10 @@ local function planView()
         view.icon = ICON_COLLECT
         view.head = string.format("%s %d item%s", Style.Action("collect"), step.qty, step.qty == 1 and "" or "s")
         view.sub = step.where == "bank" and "Your bank" or "Your mailbox"
+    elseif step.type == "learn" then
+        view.icon = step.itemId
+        view.head = Style.Action("learn") .. " " .. Style.RecipeName(step.spellId, step.itemId)
+        view.sub = SUBS.learn
     else
         view.icon = step.itemId
         view.head = string.format("%s %d x %s", Style.Action(step.type), step.qty, Style.ItemText(step.itemId, true))
@@ -1399,6 +1429,22 @@ function handlers.UNIT_SPELLCAST_SUCCEEDED(unit, _, spellId)
     if step.status == "todo" and ns.Run.WaitLeft(step, Compat.Now()) then
         advanced() -- on to what's next while the cooldown runs
         render()
+    end
+end
+
+--- A recipe learned: its Learn step is done (Detect records it among your known recipes).
+function handlers.NEW_RECIPE_LEARNED(spellId)
+    local run = currentRun()
+    for _, s in ipairs(run and run.steps or {}) do
+        if s.type == "learn" and s.status == "todo" and s.spellId == spellId then
+            s.done = 1
+            ns.Run.Complete(run, s)
+            Compat.Print(string.format("Step %d done: learned %s.", s.index, Style.RecipeName(s.spellId, s.itemId)))
+            viewing = nil
+            advanced()
+            render()
+            return
+        end
     end
 end
 

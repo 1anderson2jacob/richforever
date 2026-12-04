@@ -5,6 +5,9 @@
 //
 // Per profession recipe (SkillLineAbility.ID, which equals the Blizzard API recipe id):
 //   [spellId, skillLine, yellow, gray, cooldownSeconds, cooldownCategory]
+// Per recipe item (`recipeItems`, item id -> the recipe spell it teaches): the item's effect with
+// TriggerType 6 (learn spell), via ItemXItemEffect. The Blizzard API names the taught spell for
+// only about 1 in 9 recipe items (3 Dec 2026), though it gives every one's skill level.
 
 import { writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -59,6 +62,8 @@ async function table(name: string, columns: string[]): Promise<Record<string, st
 const int = (s: string | undefined) => Number.parseInt(s ?? '0', 10) || 0;
 
 const abilities = await table('SkillLineAbility', ['ID', 'SkillLine', 'Spell', 'TrivialSkillLineRankLow', 'TrivialSkillLineRankHigh']);
+const itemEffects = await table('ItemEffect', ['ID', 'TriggerType', 'SpellID']);
+const itemXEffects = await table('ItemXItemEffect', ['ItemEffectID', 'ItemID']);
 const categories = await table('SpellCategories', ['SpellID', 'Category', 'DifficultyID']);
 const cooldowns = await table('SpellCooldowns', ['SpellID', 'CategoryRecoveryTime', 'RecoveryTime', 'DifficultyID']);
 
@@ -88,5 +93,17 @@ for (const r of abilities.sort((a, b) => int(a.ID) - int(b.ID))) {
   ];
 }
 
-writeFileSync(out, JSON.stringify({ build: BUILD, source: 'wago.tools db2 (product wowf)', recipes }, null, 0) + '\n');
-console.log(`wrote ${Object.keys(recipes).length} recipes to ${out}`);
+const LEARN_SPELL = 6; // ItemEffect.TriggerType: using the item teaches SpellID
+const recipeSpells = new Set(Object.values(recipes).map((r) => r[0]));
+const learns = new Map<number, number>();
+for (const e of itemEffects) {
+  if (int(e.TriggerType) === LEARN_SPELL && recipeSpells.has(int(e.SpellID))) learns.set(int(e.ID), int(e.SpellID));
+}
+const recipeItems: Record<string, number> = {};
+for (const x of itemXEffects.sort((a, b) => int(a.ItemID) - int(b.ItemID))) {
+  const spell = learns.get(int(x.ItemEffectID));
+  if (spell) recipeItems[x.ItemID!] = spell;
+}
+
+writeFileSync(out, JSON.stringify({ build: BUILD, source: 'wago.tools db2 (product wowf)', recipes, recipeItems }, null, 0) + '\n');
+console.log(`wrote ${Object.keys(recipes).length} recipes and ${Object.keys(recipeItems).length} recipe items to ${out}`);

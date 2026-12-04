@@ -107,8 +107,8 @@ export function writeDataFileLua(data: DataFile, opts: WriteLuaOptions = {}): st
     `-- Item rows: { ${data.itemFields.join(', ')} }; prices in copper per unit.`,
   ];
 
-  const { houses, static: statics, recipes, ...header } = data;
-  lines.push(`${DATA_GLOBAL} = ${luaValue({ ...header, houses: {}, static: {}, recipes: {} } as LuaValue)}`);
+  const { houses, static: statics, recipes, recipeItems, ...header } = data;
+  lines.push(`${DATA_GLOBAL} = ${luaValue({ ...header, houses: {}, static: {}, recipes: {}, recipeItems: {} } as LuaValue)}`);
 
   for (const [key, house] of Object.entries(houses)) {
     const { items, hourly, ...meta } = house;
@@ -118,6 +118,7 @@ export function writeDataFileLua(data: DataFile, opts: WriteLuaOptions = {}): st
   }
   lines.push(...chunkedFill(luaPath(DATA_GLOBAL, ['static']), Object.entries(statics) as [string, LuaValue][], chunk));
   lines.push(...chunkedFill(luaPath(DATA_GLOBAL, ['recipes']), Object.entries(recipes) as [string, LuaValue][], chunk));
+  lines.push(...chunkedFill(luaPath(DATA_GLOBAL, ['recipeItems']), Object.entries(recipeItems ?? {}) as [string, LuaValue][], chunk));
 
   return lines.join('\n') + '\n';
 }

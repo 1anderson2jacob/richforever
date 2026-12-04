@@ -73,6 +73,11 @@ export const dataFileSchema = z.object({
   houses: z.record(z.string().refine((k): boolean => isHouseKey(k), 'invalid house key'), houseDataSchema),
   static: z.record(z.string().regex(/^\d+$/), staticItemSchema),
   recipes: z.record(z.string().regex(/^\d+$/), recipeSchema),
+  /**
+   * Minor 2: recipe items that teach a published recipe, item id -> [spellId, skill level
+   * needed to learn it]. Absent in older files.
+   */
+  recipeItems: z.record(z.string().regex(/^\d+$/), z.tuple([z.number().int().positive(), skill])).optional(),
 });
 
 export type HouseData = z.infer<typeof houseDataSchema>;

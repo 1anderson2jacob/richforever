@@ -9,7 +9,8 @@ local Run = {}
 ns.Run = Run
 
 local COPY = { "type", "where", "key", "itemId", "qty", "price", "minPrice", "value", "avgBuy", "hours", "start",
-    "risk", "spellId", "perCraft", "makes", "cooldown", "reagents", "items", "reagent", "recurring", "readyAt" }
+    "risk", "spellId", "perCraft", "makes", "cooldown", "reagents", "items", "reagent", "recurring", "readyAt",
+    "teaches", "level", "perDay", "payback" }
 
 --- Start following `plan` (from Plans.BuildAll). Only plain data is kept, for SavedVariables.
 function Run.New(plan, now)

@@ -68,11 +68,20 @@ export class FakeApi {
 
     if (p === '/data/wow/search/item') {
       const [lo, hi] = JSON.parse(url.searchParams.get('id')!) as [number, number];
+      if (url.searchParams.get('item_class.id') === '9') {
+        // Recipe items; like the real search, results stop at the page size (pageCount stays 1).
+        const ids = [...this.recipeItems.keys()].filter((id) => id >= lo && id <= hi).sort((a, b) => a - b);
+        const size = Math.min(Number(url.searchParams.get('_pageSize')), this.searchCap);
+        const results = ids.slice(0, size).map((id) => ({ data: { id, name: `Recipe ${id}`, sell_price: 0, is_stackable: false } }));
+        return json({ page: 1, pageCount: 1, results });
+      }
       const results = [...this.staticItems.values()].filter((i) => i.id >= lo && i.id <= hi).map((data) => ({ data }));
       return json({ page: 1, pageCount: 1, results });
     }
     const item = /^\/data\/wow\/item\/(\d+)$/.exec(p);
     if (item) {
+      const recipe = url.searchParams.get('namespace') !== 'static-classic1x-us' && this.recipeItems.get(Number(item[1]));
+      if (recipe) return json(recipe);
       const found = url.searchParams.get('namespace') === 'static-classic1x-us' && this.classicEraItems.get(Number(item[1]));
       return found ? json(found) : new Response('not found', { status: 404 });
     }
@@ -82,6 +91,23 @@ export class FakeApi {
 
     return new Response('not found', { status: 404 });
   };
+
+  /** Most results one search returns (1000 on the real API); tests lower it to force splitting. */
+  searchCap = 1000;
+
+  /** Recipe item details by id, shaped like the real ones (verified 3 Dec 2026). */
+  recipeItems = new Map<number, unknown>([
+    // Recipe: Transmute Arcanite: one of the few whose details name the taught spell (17187).
+    [12958, { id: 12958, name: 'Recipe: Transmute Arcanite', preview_item: {
+      spells: [{ spell: { id: 17187, name: 'Transmute: Arcanite' }, description: 'Use: Teaches you how to transmute.' }],
+      requirements: { skill: { profession: { id: 171, name: 'Alchemy' }, level: 275, display_string: 'Requires Alchemy (275)' } } } }],
+    // Recipe: Elixir of the Mongoose: like most, only the skill; the client tables say it teaches
+    // 17571, which isn't a published recipe here.
+    [13491, { id: 13491, name: 'Recipe: Elixir of the Mongoose', preview_item: {
+      requirements: { skill: { profession: { id: 171, name: 'Alchemy' }, level: 280 } } } }],
+    // A Season of Discovery spell note: a "recipe" item that teaches no profession recipe.
+    [203748, { id: 203748, name: 'Spell Notes: Burnout', preview_item: { spells: [{ spell: { id: 401759 } }] } }],
+  ]);
 
   /** Recipe responses by id, shaped like the real ones (verified 2 Dec 2026). */
   recipes = new Map<number, unknown>([

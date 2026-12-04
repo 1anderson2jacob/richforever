@@ -23,6 +23,7 @@ import type { House } from '../blizzard/houses';
 import type { Region } from '../blizzard/client';
 import type { DB } from '../db/db';
 import { deriveHouse } from '../metrics/derive';
+import { publishedRecipeItems } from '../static/recipe-items';
 import { publishedRecipes } from '../static/recipes';
 
 export const LUA_FILE = 'ForeverAHData.lua';
@@ -60,7 +61,10 @@ export function buildDataFile(db: DB, houses: House[], opts: BuildOptions): Data
     // All profession recipes, whether or not their items trade: crafting plans need reagents
     // and outputs that may be soulbound.
     recipes: publishedRecipes(db),
+    recipeItems: {},
   };
+  // Recipe items that teach a published recipe (minor 2): what a character could buy and learn.
+  out.recipeItems = publishedRecipeItems(db, out.recipes);
 
   const itemIds = new Set<number>();
   for (const h of houses) {

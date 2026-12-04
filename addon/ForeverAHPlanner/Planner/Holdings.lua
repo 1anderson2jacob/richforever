@@ -135,6 +135,23 @@ function Holdings.Known(state)
     return known
 end
 
+--- Skill per profession whose known recipes have been read ({ [skillLine] = rank }): only then
+--- is "not known" certain, so only those professions get recipes to learn (2d part 2). The rank
+--- is the later of the profession window's reading and the skill list's (Detect reads both).
+function Holdings.ProfessionRanks(state)
+    local ranks = {}
+    for skillLine, read in pairs(state.recipes or {}) do
+        ranks[tonumber(skillLine)] = tonumber(read.rank) or 0
+    end
+    for _, p in ipairs(state.professions and state.professions.list or {}) do
+        local sl = tonumber(p.skillLine)
+        if sl and ranks[sl] and tonumber(p.rank) then
+            ranks[sl] = math.max(ranks[sl], tonumber(p.rank))
+        end
+    end
+    return ranks
+end
+
 --- Record a profession window's reading: { skillLine, name, rank, max, known = { spell ids } }.
 --- Replaces that profession's list. Returns how many of the known recipes the data file has.
 function Holdings.SaveRecipes(state, data, reading, now)

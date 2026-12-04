@@ -76,6 +76,7 @@ end
 --- own / neutral are house tables from DataFile.HousesFor; neutral may be nil. `opts` (2c):
 --- held (Holdings.Merge), reserve ({ [key] = units the followed plan already sells }), known
 --- (recipe spell ids), ready ({ [spellId] = false } for recipes on cooldown, wait unknown),
+--- professions ({ [skillLine] = rank } for professions whose known recipes were read: 2d part 2),
 --- readyAt ({ [spellId] = time } for recipes on cooldown) with now, sessionMinutes (cooldown
 --- casts), historyDays and learningDays (the sell cap shrinks while learning), skip (buys left
 --- out).
@@ -106,6 +107,7 @@ function Candidates.Context(data, own, neutral, days, opts)
         readyAt = opts.readyAt or {},
         now = opts.now or 0,
         sessionMinutes = opts.sessionMinutes,
+        professions = opts.professions or {},
         capScale = ns.Market.LearningScale(opts.historyDays, opts.learningDays),
         skip = opts.skip or {},
     }
@@ -599,6 +601,85 @@ function Candidates.EvaluateCraft(ctx, spellId, sink, maxCrafts, state)
         c.minSell = math.max(math.ceil((cost + opp) / units / (1 - s.cut)), math.ceil(c.vendorSell / (1 - s.cut)))
     end
     return c
+end
+
+-- Investments (2d part 2): recipes you could learn from a recipe item on your faction AH.
+Candidates.LEARN_MINUTES = 0.5 -- take the recipe from the mailbox and use it
+Candidates.RECIPE_STRETCH = 2 -- the most to pay for a recipe: twice its lowest listing
+
+--- Recipes this character could buy on its faction AH and learn now: a recipe item in the data
+--- file (`recipeItems`) that teaches a recipe of a profession whose known recipes were read
+--- (so "not known" is certain), at a skill it has, listed on the AH. One entry per recipe: the
+--- cheapest item teaching it. Returns { { key, itemId, spellId, level, price } }, by spell id.
+function Candidates.Learnable(ctx)
+    local Market, H = ns.Market, ns.Holdings
+    local best = {}
+    for itemKey, row in pairs(ctx.data.recipeItems or {}) do
+        local spellId, level = row[1], row[2]
+        local r = H.Recipe(ctx.data, spellId)
+        local rank = r and ctx.professions[r.skillLine]
+        if rank and rank >= level and not ctx.known[spellId] and not ctx.skip[itemKey .. "@own"] then
+            local it = Market.View(ctx.fields, ctx.houses.own, itemKey)
+            if it and it.min > 0 and it.qty > 0 and (not best[spellId] or it.min < best[spellId].price) then
+                best[spellId] = { key = itemKey, itemId = Market.ItemId(itemKey), spellId = spellId, level = level,
+                    price = it.min }
+            end
+        end
+    end
+    local list = {}
+    for _, e in pairs(best) do
+        list[#list + 1] = e
+    end
+    table.sort(list, function(a, b) return a.spellId < b.spellId end)
+    return list
+end
+
+--- Learning recipe `recipe` (from Candidates.Learnable) and crafting with it, sold at `sink`,
+--- within ctx's window: the craft as Candidates.EvaluateCraft prices it, plus the recipe's cost.
+--- `slack` is how much more than its lowest listing the recipe may cost (copper; the craft's
+--- margin in a plan, or what still pays back in time on the Investments tab). Fields added:
+--- c.learn = { key, itemId, spellId, level, price, maxBuy, perDay (craft net after risk a
+--- day), payback (days) }; profit, capital and minutes include buying and learning it. Returns
+--- nil when the craft doesn't pay, or (with `mustPay`) when it doesn't pay back within the window.
+function Candidates.EvaluateLearn(ctx, recipe, sink, maxCrafts, state, mustPay)
+    local c = Candidates.EvaluateCraft(ctx, recipe.spellId, sink, maxCrafts, state)
+    if not c then
+        return nil
+    end
+    local net = c.profit - c.risk - (c.opp or 0)
+    local perDay = net / ctx.days
+    if perDay <= 0 then
+        return nil
+    end
+    c.learn = { key = recipe.key, itemId = recipe.itemId, spellId = recipe.spellId, level = recipe.level,
+        price = recipe.price, perDay = perDay, payback = recipe.price / perDay }
+    c.profit = c.profit - recipe.price
+    c.capital = c.capital + recipe.price
+    c.minutes = c.minutes + Candidates.BUY_MINUTES + Candidates.LEARN_MINUTES
+    local slack = net - recipe.price - Candidates.MIN_PROFIT
+    if mustPay and slack < 0 then
+        return nil
+    end
+    c.learn.maxBuy = math.floor(math.min(Candidates.RECIPE_STRETCH * recipe.price,
+        recipe.price + math.max(0, slack) / (1 + Candidates.AH_MARGIN)))
+    return c
+end
+
+--- Every recipe worth learning and crafting with in ctx's window, for a plan: the best-paying
+--- sink of each learnable recipe whose craft pays back its cost within the window.
+function Candidates.Learning(ctx)
+    local list = {}
+    for _, recipe in ipairs(Candidates.Learnable(ctx)) do
+        local best
+        for _, sink in ipairs(SINKS) do
+            local c = (sink == "vendor" or ctx.houses[sink]) and Candidates.EvaluateLearn(ctx, recipe, sink, nil, nil, true)
+            if c and (not best or c.profit - c.risk > best.profit - best.risk) then
+                best = c
+            end
+        end
+        list[#list + 1] = best
+    end
+    return list
 end
 
 --- Every worthwhile held sale and craft for ctx's window, before plans share out what you

@@ -10,6 +10,7 @@ import { configSchema } from '../src/config';
 import { openDb, type DB } from '../src/db/db';
 import { silentLogger } from '../src/log';
 import { LUA_FILE } from '../src/publish/build';
+import { refreshRecipeItems } from '../src/static/recipe-items';
 import { FakeApi, HOUSE_INDEX, auction, itemAuction } from './fake-api';
 import { LUA_BIN, runLua } from '../../shared/test/lua-runtime';
 
@@ -198,6 +199,37 @@ describe('Collector end to end', () => {
     hour(24 * 7 + 2, 470);
     await collector.pollOnce();
     expect(recipeCalls()).toBe(calls); // retried after a day, not every poll
+  });
+
+  it('publishes recipe items that teach a published recipe, looking each up once', async () => {
+    hour(0, 500);
+    await collector.pollOnce();
+    const json = dataFileSchema.parse(JSON.parse(readFileSync(join(dir, 'out', 'data.json'), 'utf8')));
+    expect(json.recipeItems).toEqual({ '12958': [17187, 275] }); // 13491's spell isn't published here
+    const lookups = () => api.calls.filter((p) => /^\/data\/wow\/item\/\d+$/.test(p) && !p.endsWith('/19019')).length;
+    expect(lookups()).toBe(2); // the spell note isn't a profession recipe: not looked up
+    // A week later only new recipe items are looked up. Westfall Stew (728) teaches 2543.
+    api.recipeItems.set(728, { id: 728, preview_item: { requirements: { skill: { profession: { id: 185 }, level: 75 } } } });
+    hour(24 * 7 + 1, 480);
+    await collector.pollOnce();
+    expect(lookups()).toBe(3);
+    expect(api.calls.filter((p) => p === '/data/wow/item/728')).toHaveLength(1);
+  });
+
+  it('takes the taught spell from the client tables when the API leaves it out', async () => {
+    api.recipeItems.set(12958, { id: 12958, preview_item: { requirements: { skill: { profession: { id: 171 }, level: 275 } } } });
+    hour(0, 500);
+    await collector.pollOnce();
+    const json = dataFileSchema.parse(JSON.parse(readFileSync(join(dir, 'out', 'data.json'), 'utf8')));
+    expect(json.recipeItems).toEqual({ '12958': [17187, 275] });
+  });
+
+  it('splits a recipe-item search the API caps', async () => {
+    api.searchCap = 2;
+    const n = await refreshRecipeItems(db, makeClient(api), now, silentLogger, 2);
+    expect(n).toBe(2);
+    const ids = (db.prepare('SELECT item_id FROM recipe_item ORDER BY item_id').all() as { item_id: number }[]).map((r) => r.item_id);
+    expect(ids).toEqual([12958, 13491]);
   });
 
   it('skips unchanged feeds and does not republish', async () => {

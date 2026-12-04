@@ -8,13 +8,18 @@ ns = ns or {}
 local Plans = {}
 ns.Plans = Plans
 
-Plans.ORDER = { "quickest", "most", "lowrisk", "perhour" }
+Plans.ORDER = { "quickest", "most", "lowrisk", "perhour", "invest" }
 Plans.TITLES = {
     quickest = "Quickest gold",
     most = "Most gold by deadline",
     lowrisk = "Low risk, low capital",
     perhour = "Best gold per hour",
+    invest = "Investments",
 }
+-- The Investments plan (2d part 2): recipes to buy on your AH and learn, valued by a week of
+-- crafting with them, those that pay back within env.paybackDays, quickest payback first.
+Plans.INVEST_DAYS = 7
+Plans.INVEST_MAX = 10
 
 Plans.MAX_ACTIONS = 20
 -- Default round trip to a Blackwater AH (about 8 min from Stormwind to Booty Bay and back, per the user). It
@@ -40,7 +45,9 @@ end
 --- (casts for a craft); nil when it no longer pays.
 local function reevaluate(ctx, c, maxQty, state)
     local Candidates = ns.Candidates
-    if c.kind == "craft" then
+    if c.kind == "craft" and c.learn then
+        return Candidates.EvaluateLearn(ctx, c.learn, c.sink, maxQty, state, true)
+    elseif c.kind == "craft" then
         return Candidates.EvaluateCraft(ctx, c.spellId, c.sink, maxQty, state)
     elseif c.kind == "held" then
         return Candidates.EvaluateHeld(ctx, c.key, c.sink, maxQty, state.pool)
@@ -272,7 +279,7 @@ local function layoutSteps(plan, held, now)
         end
     end)
     for _, c in ipairs(plan.actions) do
-        if atOwn(c) or #reagentBuys > 0 then
+        if atOwn(c) or #reagentBuys > 0 or c.learn then
             add({ type = "travel", where = "own", start = true, gold = 0 })
             break
         end
@@ -281,6 +288,14 @@ local function layoutSteps(plan, held, now)
     -- arrive by mail on Forever, so their posts come after all the buys (one mailbox trip).
     each(function(c) return isHeld(c) and c.sink == "own" end, sell)
     each(function(c) return c.src == "own" end, buy)
+    -- Recipes to learn (2d part 2): bought with the rest, learned once out of the mailbox.
+    local recipeBuy = {}
+    each(function(c) return c.learn ~= nil end, function(c)
+        local l = c.learn
+        recipeBuy[c] = add({ type = "buy", where = "own", key = l.key, itemId = l.itemId, qty = 1, price = l.maxBuy,
+            avgBuy = l.price, gold = -l.price, teaches = l.spellId, level = l.level, perDay = l.perDay,
+            payback = l.payback, risk = c.riskInfo })
+    end)
     -- Reagents for every craft, one buy step per item at the strictest max price.
     local merged, order = {}, {}
     each(isCraft, function(c)
@@ -326,6 +341,11 @@ local function layoutSteps(plan, held, now)
             end
         end
     end)
+    local learnStep = {}
+    each(function(c) return c.learn ~= nil end, function(c)
+        learnStep[c] = add({ type = "learn", where = "bags", key = c.learn.key, itemId = c.learn.itemId, qty = 1,
+            spellId = c.learn.spellId, level = c.learn.level, gold = 0, depends = { recipeBuy[c] } })
+    end)
     local vendorStep = {}
     for _, v in ipairs(vendorOrder) do
         vendorStep[v.key] = add({ type = "vendorbuy", where = "vendor", key = v.key, itemId = v.itemId, qty = v.qty,
@@ -342,6 +362,9 @@ local function layoutSteps(plan, held, now)
             if vendorStep[g.key] then
                 deps[#deps + 1] = vendorStep[g.key]
             end
+        end
+        if learnStep[c] then
+            deps[#deps + 1] = learnStep[c]
         end
         craftStep[c] = add({ type = "craft", where = "any", action = c, key = c.key, itemId = c.itemId,
             spellId = c.spellId, qty = c.crafts, perCraft = c.perCraft, makes = c.qty, cooldown = c.cooldown,
@@ -558,11 +581,69 @@ function Plans.ActionRisk(c, env)
     return { level = level, amount = amount, why = why }
 end
 
+--- The Investments plan's steps: go to your AH, buy each recipe, learn each once it's out of the
+--- mailbox. Crafting with them is left to the other plans, which use what you know.
+local function investSteps(plan)
+    local steps = {}
+    local function add(step)
+        steps[#steps + 1] = step
+        step.index = #steps
+        return step.index
+    end
+    if #plan.actions == 0 then
+        return steps
+    end
+    add({ type = "travel", where = "own", start = true, gold = 0 })
+    local buys = {}
+    for i, c in ipairs(plan.actions) do
+        local l = c.learn
+        buys[i] = add({ type = "buy", where = "own", key = l.key, itemId = l.itemId, qty = 1, price = l.maxBuy,
+            avgBuy = l.price, gold = -l.price, teaches = l.spellId, level = l.level, perDay = l.perDay,
+            payback = l.payback, risk = c.riskInfo })
+    end
+    for i, c in ipairs(plan.actions) do
+        add({ type = "learn", where = "bags", key = c.learn.key, itemId = c.learn.itemId, qty = 1,
+            spellId = c.learn.spellId, level = c.learn.level, perDay = c.learn.perDay, payback = c.learn.payback,
+            gold = 0, depends = { buys[i] } })
+    end
+    return steps
+end
+
+--- Strengths and main risk of the Investments plan.
+local function describeInvest(plan, env)
+    local money = ns.DataFile.FormatMoneyShort
+    if #plan.actions == 0 then
+        if not next(env.professions or {}) then
+            return {}, "Open each profession window once, so the addon knows which recipes you have"
+        end
+        return {}, string.format("No recipe for your professions is on your AH and pays back within %d days",
+            env.paybackDays or 0)
+    end
+    local strengths = {
+        string.format("Pays for itself in about %s", plan.payback < 1 and "a day"
+            or string.format("%d days", math.ceil(plan.payback))),
+        "Then about " .. money(plan.perDay) .. " a day after risk",
+        string.format("%d recipe%s for your professions", #plan.actions, #plan.actions == 1 and "" or "s"),
+    }
+    local risk = "Assumes you craft and sell every day at today's prices"
+    if env.learning then
+        risk = string.format("Sale rates still learning (%d of %d days of data): profit per day is a rough guess",
+            env.historyDays, env.learningDays)
+    end
+    return strengths, risk
+end
+
 local function finish(kind, plan, env, extra)
     plan.kind = kind
     plan.title = Plans.TITLES[kind]
     for _, c in ipairs(plan.actions) do
         c.riskInfo = Plans.ActionRisk(c, env)
+    end
+    if kind == "invest" then
+        plan.steps = investSteps(plan)
+        plan.riskLevel = riskLevel(plan)
+        plan.strengths, plan.mainRisk = describeInvest(plan, env)
+        return plan
     end
     plan.steps = layoutSteps(plan, env.held, env.now)
     plan.riskLevel = riskLevel(plan)
@@ -631,8 +712,16 @@ function Plans.BuildAll(env)
     plans.quickest = finish("quickest", quickest, env, { target = env.goldTarget })
 
     -- Most gold by X time: most profit per gold invested over the window, within your gold.
+    -- It may also learn a recipe from the AH whose crafts pay it back within the window (2d part 2).
     local ctx, list = candidatesFor(env.windowDays)
-    plans.most = finish("most", pick(ctx, list, function(c)
+    local withLearning = {}
+    for _, c in ipairs(list) do
+        withLearning[#withLearning + 1] = c
+    end
+    for _, c in ipairs(Candidates.Learning(ctx)) do
+        withLearning[#withLearning + 1] = c
+    end
+    plans.most = finish("most", pick(ctx, withLearning, function(c)
         return adjusted(c) / math.max(c.capital, 1)
     end, limits({ capital = gold })), env, { windowDays = env.windowDays })
 
@@ -655,7 +744,53 @@ function Plans.BuildAll(env)
         return adjusted(c) / math.max(c.minutes, 0.1)
     end, limits({ capital = gold, minutes = env.sessionMinutes })), env, { sessionMinutes = env.sessionMinutes })
 
+    plans.invest = Plans.Investments(env)
     return plans
+end
+
+--- The Investments plan: every recipe you could buy on your AH and learn (Candidates.Learnable),
+--- valued by a week of crafting with it at its best sink (profit after risk a day), kept when
+--- it pays back within env.paybackDays (default 14), quickest payback first, up to
+--- Plans.INVEST_MAX and within your gold. Each recipe's max price is what still pays back in
+--- time (at most twice its lowest listing).
+function Plans.Investments(env)
+    local Candidates = ns.Candidates
+    local ctx = Candidates.Context(env.data, env.own, env.neutral, Plans.INVEST_DAYS, env)
+    local limit = env.paybackDays or 14
+    local options = {}
+    for _, recipe in ipairs(Candidates.Learnable(ctx)) do
+        local best
+        for _, sink in ipairs({ "own", "neutral", "vendor" }) do
+            local c = (sink == "vendor" or ctx.houses[sink]) and Candidates.EvaluateLearn(ctx, recipe, sink)
+            if c and (not best or c.learn.perDay > best.learn.perDay) then
+                best = c
+            end
+        end
+        if best and best.learn.payback <= limit then
+            best.learn.maxBuy = math.floor(math.min(Candidates.RECIPE_STRETCH * recipe.price, best.learn.perDay * limit))
+            options[#options + 1] = best
+        end
+    end
+    table.sort(options, function(a, b)
+        if a.learn.payback ~= b.learn.payback then
+            return a.learn.payback < b.learn.payback
+        end
+        return a.spellId < b.spellId
+    end)
+    local plan = { actions = {}, profit = 0, risk = 0, capital = 0, minutes = 0, days = 0, goldDays = 0,
+        neutral = false, perDay = 0, payback = 0 }
+    for _, c in ipairs(options) do
+        if #plan.actions < Plans.INVEST_MAX and plan.capital + c.learn.price <= env.gold then
+            plan.actions[#plan.actions + 1] = c
+            plan.capital = plan.capital + c.learn.price
+            plan.perDay = plan.perDay + c.learn.perDay
+            plan.profit = plan.profit + c.profit -- a week of crafting, less the recipe
+            plan.risk = plan.risk + c.risk
+            plan.minutes = plan.minutes + Candidates.BUY_MINUTES + Candidates.LEARN_MINUTES
+        end
+    end
+    plan.payback = plan.perDay > 0 and plan.capital / plan.perDay or 0
+    return finish("invest", plan, env, { paybackDays = limit })
 end
 
 return Plans

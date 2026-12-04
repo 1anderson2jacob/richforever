@@ -22,6 +22,7 @@ local function defaults()
             goldTargetCopper = 100 * 10000, -- quickest-gold target: profit to make, not a balance
             windowDays = 3, -- most-gold-by-deadline window
             travelMinutes = 8, -- round trip to a Blackwater AH from where you trade
+            paybackDays = 14, -- Investments: the longest payback to suggest (2d part 2)
         },
         -- AH scans per house key: { at, auctions, items, data (Planner/Scan.lua's encoding) },
         -- used while newer than the data file's snapshot of that house. scanAt: the last full
@@ -445,7 +446,7 @@ function ns.BuildPlans(force)
         table.concat(skipKeys, ","), tostring(ns.Detect.version), table.concat(reserveKeys, ","),
         table.concat(readyKeys, ","),
         Compat.PlayerMoney(), settings.goldTargetCopper, settings.windowDays, settings.maxCapitalCopper,
-        settings.timeBudgetMinutes, settings.travelMinutes }, "|")
+        settings.timeBudgetMinutes, settings.travelMinutes, settings.paybackDays }, "|")
     if not force and key == lastKey and lastResult then
         return lastResult
     end
@@ -469,6 +470,8 @@ function ns.BuildPlans(force)
         known = ns.Holdings.Known(state),
         readyAt = readyAt,
         now = now,
+        professions = ns.Holdings.ProfessionRanks(state),
+        paybackDays = settings.paybackDays,
     }
     local parts = { string.format("Data %s old, %d day%s of history", DataFile.FormatAge(check.age),
         env.historyDays, env.historyDays == 1 and "" or "s") }
@@ -526,8 +529,10 @@ local SETTINGS = {
     session = { key = "timeBudgetMinutes", scale = 1, min = 5, max = 600, unit = "min", help = "gold-per-hour plan's session" },
     travel = { key = "travelMinutes", scale = 1, min = 0, max = 120, unit = "min",
         help = "round trip to your nearest Blackwater AH (Booty Bay, Gadgetzan, Everlook)" },
+    payback = { key = "paybackDays", scale = 1, min = 1, max = 60, unit = "days",
+        help = "Investments: the longest payback period to suggest" },
 }
-local SETTING_ORDER = { "target", "window", "capital", "session", "travel" }
+local SETTING_ORDER = { "target", "window", "capital", "session", "travel", "payback" }
 
 local function setOption(arg)
     local settings = ForeverAHPlannerDB.settings

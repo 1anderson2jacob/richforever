@@ -14,7 +14,8 @@ ns.PlanWindow = PlanWindow
 
 local WIDTH, HEIGHT = 620, 540
 local ROW_HEIGHT = 18
-local TAB_LABELS = { quickest = "Quickest", most = "Most by deadline", lowrisk = "Low risk", perhour = "Gold / hour" }
+local TAB_LABELS = { quickest = "Quickest", most = "Most by deadline", lowrisk = "Low risk", perhour = "Gold / hour",
+    invest = "Investments" }
 local RISK_COLORS = Style.RISK_COLORS
 -- Small icons for the followed plan's rows (fonts have no check mark or arrow).
 local ICON_DONE = "|TInterface\\RaidFrame\\ReadyCheck-Ready:14|t"
@@ -26,6 +27,7 @@ local INPUTS = {
     most = { setting = "window", label = "Window", unit = "days" },
     lowrisk = { setting = "capital", label = "Capital cap", unit = "g" },
     perhour = { setting = "session", label = "Session", unit = "min" },
+    invest = { setting = "payback", label = "Pays back in", unit = "days" },
 }
 
 local NAME_RETRIES = 5 -- redraws, a second apart, while some rows still say "item N"
@@ -76,6 +78,17 @@ end
 --- The five figures under the header, as { label, value }. The risk level sits in the label so
 --- the large value has room for its coins.
 local function stats(plan)
+    if plan.kind == "invest" then
+        -- Recipes to buy: what they cost, what crafting with them nets a day, when that repays them.
+        return {
+            { "COST", coins(plan.capital) },
+            { "PER DAY", coins(plan.perDay or 0) },
+            { "RISK  |c" .. (RISK_COLORS[plan.riskLevel] or "ffffffff") .. string.upper(plan.riskLevel) .. "|r",
+                coins(plan.risk) },
+            { "PAYS BACK", plan.payback and plan.payback > 0 and hoursText(plan.payback) or "-" },
+            { "YOUR TIME", string.format("%d min", math.ceil(plan.minutes)) },
+        }
+    end
     return {
         { "PROFIT", coins(plan.profit) },
         { "RISK  |c" .. (RISK_COLORS[plan.riskLevel] or "ffffffff") .. string.upper(plan.riskLevel) .. "|r",
@@ -122,6 +135,11 @@ local function detailLines(step, travelMinutes)
             lines[#lines + 1] = gray("About " .. plainMoney(step.avgBuy) .. " each; the most to pay is "
                 .. plainMoney(step.price) .. ".")
         end
+        if step.teaches then
+            lines[#lines + 1] = gray(Style.PaybackText(step))
+        end
+    elseif step.type == "learn" then
+        lines[#lines + 1] = gray("Take the recipe from your mailbox, then right-click it in your bags.")
     elseif step.type == "post" then
         lines[#lines + 1] = gray(string.format("Post for %d h. Below %s the sale loses money.", step.hours or 24,
             plainMoney(step.minPrice or 0)))
@@ -208,7 +226,9 @@ local function fillRow(row, entry, run, current)
         return
     end
     row.action:SetText(Style.Action(s.type))
-    if s.type == "collect" then
+    if s.type == "learn" then
+        row.item:SetText(Style.RecipeName(s.spellId, s.itemId))
+    elseif s.type == "collect" then
         row.item:SetText(string.format("%d item%s from %s", s.qty, s.qty == 1 and "" or "s",
             Style.CollectPlace(s.where)))
     else
@@ -222,6 +242,8 @@ local function fillRow(row, entry, run, current)
     end
     if s.status == "skipped" then
         row.extra:SetText(gray("skipped"))
+    elseif s.type == "buy" and s.payback then
+        row.extra:SetText(gray(string.format("%d d back", math.ceil(s.payback)))) -- a recipe: its payback
     elseif s.type == "buy" then
         row.extra:SetText(gray("max"))
     elseif s.type == "post" then
@@ -422,7 +444,7 @@ local function create()
     local x = 12
     for _, kind in ipairs(ns.Plans.ORDER) do
         local tab = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-        tab:SetSize(144, 22)
+        tab:SetSize(114, 22) -- five tabs across the window
         tab:SetPoint("TOPLEFT", f, "TOPLEFT", x, -30)
         tab:SetText(TAB_LABELS[kind])
         tab:SetScript("OnClick", function()
@@ -430,7 +452,7 @@ local function create()
             render()
         end)
         f.tabs[kind] = tab
-        x = x + 150
+        x = x + 119
     end
 
     local header = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")

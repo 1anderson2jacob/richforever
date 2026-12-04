@@ -49,8 +49,9 @@ return function(t)
         for _ in pairs(data.houses["normal-alliance"].items) do
             n = n + 1
         end
-        t.eq(n, 13)
+        t.eq(n, 14)
         t.eq(data.recipes["17187"][1], 12360)
+        t.eq(data.recipeItems["12958"], { 17187, 275 }, "recipe items (minor 2)")
     end)
 
     t.it("resolves the faction and Blackwater houses", function()

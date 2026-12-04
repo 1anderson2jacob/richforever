@@ -55,6 +55,7 @@ print(h.id, h.faction, h.cut, h.items["2589"][1], h.items["2589"][5], h.items["1
 print(h.hourly["2589"][1], d.static["2589"].vendorSell, tostring(d.static["2589"].stackable))
 print(d.recipes["17187"][1], d.recipes["17187"][3]["12363"], d.recipes["17187"][7], #d.recipeFields, d.recipes["3931"][2])
 local n = 0 for _ in pairs(h.items) do n = n + 1 end print(n)
+print(d.recipeItems["12958"][1], d.recipeItems["12958"][2])
 `,
     );
     expect(out.trim().split('\n')).toEqual([
@@ -62,7 +63,8 @@ local n = 0 for _ in pairs(h.items) do n = n + 1 end print(n)
       '111\talliance\t0.05\t28\t0.62\t5000000',
       '19\t13\ttrue',
       '12360\t1\t169200\t8\t2.5',
-      '13',
+      '14',
+      '17187\t275',
     ]);
   });
 

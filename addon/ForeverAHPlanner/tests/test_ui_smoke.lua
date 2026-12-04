@@ -462,7 +462,7 @@ return function(t)
     t.it("prints plans to chat and reads settings", function()
         local _, chat = setup(0)
         SlashCmdList.FOREVERAHPLANNER("plans chat")
-        t.eq(#chat, 4)
+        t.eq(#chat, 5)
         t.truthy(chat[1]:find("No gold on this character"))
         SlashCmdList.FOREVERAHPLANNER("set target 250")
         t.eq(ForeverAHPlannerDB.settings.goldTargetCopper, 250 * 10000)
@@ -470,8 +470,10 @@ return function(t)
         t.truthy(chat[#chat]:find("between 1 and 14"))
         SlashCmdList.FOREVERAHPLANNER("set travel 5")
         t.eq(ForeverAHPlannerDB.settings.travelMinutes, 5)
+        SlashCmdList.FOREVERAHPLANNER("set payback 9")
+        t.eq(ForeverAHPlannerDB.settings.paybackDays, 9)
         SlashCmdList.FOREVERAHPLANNER("set")
-        t.truthy(chat[#chat]:find("/fahp set travel"))
+        t.truthy(chat[#chat]:find("/fahp set payback"))
     end)
 
     t.it("follows a plan at the auction house: live checks, bag tracking, travel", function()
@@ -958,6 +960,7 @@ return function(t)
         click("Follow") -- the step panel's buttons, and Follow as Stop
         -- Left without one at the user's request (3 Dec 2026).
         local exempt = { Quickest = true, ["Most by deadline"] = true, ["Low risk"] = true, ["Gold / hour"] = true,
+            Investments = true,
             ["<"] = true, [">"] = true, Menu = true }
         local count = 0
         for _, f in ipairs(frames) do
@@ -1516,5 +1519,48 @@ return function(t)
         t.eq(ns.Run.Current(run, now), post, "then the second bar's post")
         click("Done")
         t.eq(post.status, "done")
+    end)
+    t.it("investments: the tab, buying a recipe, learning it, then crafting with it", function()
+        local ns, chat = setup(100 * 10000)
+        world.professions = { indices = { 1 }, { "Alchemy", 280, 300, 171 } }
+        fire("SKILL_LINES_CHANGED")
+        world.trade = { skillLine = 171, name = "Alchemy", rank = 280, max = 300, recipes = { [2330] = true } }
+        fire("TRADE_SKILL_SHOW")
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        click("Investments")
+        t.truthy(find("FontString", function(f) return f.text and plain(f.text) == "Investments" end))
+        t.truthy(find("FontString", function(f) return f.text == "PAYS BACK" or (f.text and plain(f.text) == "PAYS BACK") end),
+            "its own figures")
+        local row = rowWith(planRows(), "Buy 1 x item 12958")
+        t.truthy(row, "buy the recipe")
+        t.truthy(plain(row.row.extra.text):find("%d+ d back"), "with its payback")
+        row.row.scripts.OnEnter(row.row)
+        t.truthy(plain(table.concat(GameTooltip.lines, " ")):find("Teaches Transmute: Arcanite %(skill 275%)%. Crafting"
+            .. " with it nets about .* a day after risk; pays for itself in %d+ days"), table.concat(GameTooltip.lines, " "))
+        t.truthy(rowWith(planRows(), "Learn Transmute: Arcanite"))
+        click("Follow")
+        local run = ns.CharState().run
+        t.eq(run.kind, "invest")
+        local learn = run.steps[3]
+        t.eq(learn.type, "learn")
+        click("Done") -- the trip
+        click("Done") -- the recipe, bought
+        t.eq(ns.Run.Current(run, GetServerTime()), learn)
+        t.truthy(panelText():find("Learn Transmute: Arcanite"), panelText())
+        t.truthy(panelText():find("PAYS BACK"), panelText())
+        t.truthy(panelText():find("right%-click it in your bags"), panelText())
+        -- Learning it (the recipe came out of the mailbox) finishes the step and the plan.
+        fire("NEW_RECIPE_LEARNED", 17187)
+        t.eq(learn.status, "done")
+        t.truthy(chatHas(chat, "Step 3 done: learned Transmute: Arcanite%."))
+        t.truthy(ns.Holdings.Known(ns.CharState())[17187], "Detect added it to what you know")
+        -- Now the other plans craft with it, and it isn't offered again.
+        local result = ns.BuildPlans(true)
+        t.eq(#result.plans.invest.actions, 0)
+        local crafts = false
+        for _, c in ipairs(result.plans.most.actions) do
+            crafts = crafts or (c.spellId == 17187 and not c.learn)
+        end
+        t.truthy(crafts, "the transmute is a known craft now")
     end)
 end

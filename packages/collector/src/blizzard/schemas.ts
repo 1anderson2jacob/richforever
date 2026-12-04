@@ -110,3 +110,24 @@ export const recipeApiSchema = z.looseObject({
   reagents: z.array(z.looseObject({ reagent: ref, quantity: z.number().int().positive() })).default([]),
 });
 export type RecipeApi = z.infer<typeof recipeApiSchema>;
+
+/**
+ * One recipe item (`/data/wow/item/{id}`, item class 9): the spell it teaches and the skill it
+ * needs. Both are optional: books and Season of Discovery spell notes have neither.
+ */
+export const recipeItemApiSchema = z.looseObject({
+  id: z.number().int().positive(),
+  preview_item: z
+    .looseObject({
+      spells: z.array(z.looseObject({ spell: z.looseObject({ id: z.number().int().positive() }) })).optional(),
+      requirements: z
+        .looseObject({
+          skill: z
+            .looseObject({ profession: z.looseObject({ id: z.number().int().positive() }), level: z.number().int().nonnegative() })
+            .optional(),
+        })
+        .optional(),
+    })
+    .optional(),
+});
+export type RecipeItemApi = z.infer<typeof recipeItemApiSchema>;
