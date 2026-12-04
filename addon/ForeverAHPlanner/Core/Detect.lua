@@ -176,18 +176,23 @@ function handlers.NEW_RECIPE_LEARNED(spellId)
 end
 
 --- A transmute (or other recipe with a cooldown) cast starts the cooldown of its whole category.
+--- Returns false for every other cast (most of them), so plans aren't rebuilt for nothing.
 function handlers.UNIT_SPELLCAST_SUCCEEDED(unit, _, spellId)
     if unit == "player" and spellId and ns.Holdings.OnCast(state(), FAHP_Data, spellId, Compat.Now()) then
         debug("cooldown started: " .. tostring(Compat.SpellName(spellId) or spellId))
+        return true
     end
+    return false
 end
 
--- Nothing to save into before ADDON_LOADED has set up the saved variables.
+-- Nothing to save into before ADDON_LOADED has set up the saved variables. Each reading bumps
+-- Detect.version, so plans built from older holdings are rebuilt (Core.lua's cache key).
+Detect.version = 0
 local guarded = {}
 for event, fn in pairs(handlers) do
     guarded[event] = function(...)
-        if type(ForeverAHPlannerDB) == "table" and ForeverAHPlannerDB.chars then
-            fn(...)
+        if type(ForeverAHPlannerDB) == "table" and ForeverAHPlannerDB.chars and fn(...) ~= false then
+            Detect.version = Detect.version + 1
         end
     end
 end

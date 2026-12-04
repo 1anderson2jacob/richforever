@@ -6,39 +6,54 @@ FAHP_Data.houses["normal-alliance"] = {id=111,ruleset="normal",faction="alliance
 do
 local t = FAHP_Data.houses["normal-alliance"].items
 local function fill()
+t["118"]={300,290,200,80,0.6,0,0.1,0.8,292,295,300}
+t["765"]={40,37,600,160,0.7,0,0.05,0.9,38,39,40}
+end
+fill()
+end
+do
+local t = FAHP_Data.houses["normal-alliance"].items
+local function fill()
+t["2447"]={60,56,500,150,0.7,0,0.05,0.9,57,58,60}
 t["2589"]={28,25,532,410,0.62,-4,0.11,0.9,26,27,28}
+end
+fill()
+end
+do
+local t = FAHP_Data.houses["normal-alliance"].items
+local function fill()
 t["3577"]={1285,1199,369,696,0.29,0,0,0.6,1199,1250,1285}
-end
-fill()
-end
-do
-local t = FAHP_Data.houses["normal-alliance"].items
-local function fill()
 t["3857"]={19999,19999,16,250,0.42,0,0,0.5,19999,19999,1100}
+end
+fill()
+end
+do
+local t = FAHP_Data.houses["normal-alliance"].items
+local function fill()
 t["4338"]={1500,600,400,120,0.6,0,0.1,0.8,1300,1450,1500}
-end
-fill()
-end
-do
-local t = FAHP_Data.houses["normal-alliance"].items
-local function fill()
 t["12359"]={2400,2200,380,95,0.7,1.2,0.09,0.85,2300,2350,2400}
+end
+fill()
+end
+do
+local t = FAHP_Data.houses["normal-alliance"].items
+local function fill()
 t["12360"]={61000,58500,14,3.1,0.41,7.5,0.18,0.6,59000,60000,61000}
-end
-fill()
-end
-do
-local t = FAHP_Data.houses["normal-alliance"].items
-local function fill()
 t["12363"]={9800,9500,40,12,0.55,-2,0.14,0.7,9600,9700,9800}
-t["13926"]={30000,28000,20,1,0.4,0,0.1,0.6,28500,29000,30000}
 end
 fill()
 end
 do
 local t = FAHP_Data.houses["normal-alliance"].items
 local function fill()
+t["13926"]={30000,28000,20,1,0.4,0,0.1,0.6,28500,29000,30000}
 t["15226"]={4000,1500,6,0.5,0.3,0,0.2,0.4,1500,2500,4000}
+end
+fill()
+end
+do
+local t = FAHP_Data.houses["normal-alliance"].items
+local function fill()
 t["19019:6654.1"]={5000000,4900000,1,0.05,0.2,0,0.3,0.2,4900000,4900000,5000000}
 end
 fill()
@@ -78,7 +93,23 @@ end
 do
 local t = FAHP_Data.static
 local function fill()
+t["118"]={vendorSell=5,vendorBuy=0,stackable=true}
+t["765"]={vendorSell=5,vendorBuy=0,stackable=true}
+end
+fill()
+end
+do
+local t = FAHP_Data.static
+local function fill()
+t["2447"]={vendorSell=5,vendorBuy=0,stackable=true}
 t["2589"]={vendorSell=13,vendorBuy=0,stackable=true}
+end
+fill()
+end
+do
+local t = FAHP_Data.static
+local function fill()
+t["3371"]={vendorSell=1,vendorBuy=4,stackable=true}
 t["3577"]={vendorSell=600,vendorBuy=0,stackable=true}
 end
 fill()
@@ -117,14 +148,15 @@ end
 do
 local t = FAHP_Data.recipes
 local function fill()
+t["2330"]={118,1,{["765"]=1,["2447"]=1,["3371"]=1},171,55,95,0,0}
 t["3931"]={4365,2.5,{["2589"]=1,["4364"]=3},202,90,105,0,0}
-t["7428"]={0,0,{["10938"]=1},333,80,120,0,0}
 end
 fill()
 end
 do
 local t = FAHP_Data.recipes
 local function fill()
+t["7428"]={0,0,{["10938"]=1},333,80,120,0,0}
 t["17187"]={12360,1,{["12359"]=1,["12363"]=1},171,275,290,169200,310}
 end
 fill()

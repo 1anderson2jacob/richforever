@@ -319,9 +319,13 @@ return function(t)
         local panel = find("Frame", function(f) return f.name == "ForeverAHPlannerStep" end)
         local parts = {}
         for _, f in ipairs(frames) do
-            local parent = rawget(f, "parent")
-            if f.kind == "FontString" and f.text and f.text ~= "" and parent
-                and (parent == panel or rawget(parent, "parent") == panel) then
+            -- On the panel, or inside it (bars, the message lines' scroll frame).
+            local inside, p = false, rawget(f, "parent")
+            while p and not inside do
+                inside = p == panel
+                p = rawget(p, "parent")
+            end
+            if f.kind == "FontString" and f.text and f.text ~= "" and inside then
                 parts[#parts + 1] = plain(f.text)
             end
         end
@@ -532,7 +536,20 @@ return function(t)
         world.bags[4338] = 0
         fire("BAG_UPDATE_DELAYED")
         t.truthy(panelText():find("Go to a Blackwater AH"), panelText())
-        t.truthy(panelText():find("Take with you: 1 x item 13926%."), panelText())
+        t.truthy(panelText():find("Take with you:"), panelText())
+        -- The list is rows like the plan window's: the item's tooltip on hover, Shift-click links.
+        local itemRow = find("Button", function(f) return rawget(f, "itemId") == 13926 and f.shown end)
+        t.truthy(itemRow and plain(itemRow.left.text) == "1 x item 13926", "a row per item")
+        t.eq(plain(itemRow.right.text), "0 in bags")
+        itemRow.scripts.OnEnter(itemRow)
+        t.eq(GameTooltip.item, 13926)
+        world.shift, world.typing = true, true
+        local getInfo = C_Item.GetItemInfo
+        C_Item.GetItemInfo = function(id) return "Golden Pearl", "|Hitem:" .. id .. "|h[Golden Pearl]|h" end
+        itemRow.scripts.OnClick(itemRow)
+        t.eq(world.inserted, "|Hitem:13926|h[Golden Pearl]|h")
+        C_Item.GetItemInfo = getInfo
+        world.shift, world.typing = false, false
 
         fire("AUCTION_HOUSE_CLOSED")
         world.npc = "goblin"
@@ -630,7 +647,14 @@ return function(t)
         click(">")
         click(">")
         t.truthy(panelText():find("Any vendor  |  waiting for step 2"), panelText())
-        t.eq(menu("Do step 5 now").enabled, false, "not ready: greyed out")
+        click("Menu")
+        local doNow
+        for _, e in ipairs(world.menu.entries) do
+            if e.text == "Do step 5 now" then
+                doNow = e
+            end
+        end
+        t.eq(doNow.enabled, true, "a waiting step can be done now too")
         menu("Back to step 1")
         t.truthy(panelText():find("Go to the Alliance AH"), panelText())
         click(">")
@@ -1301,10 +1325,10 @@ return function(t)
         t.truthy(chatHas(chat, "Gold on your other characters: Alt 30g %(10m ago%)%."))
         -- Opening Alchemy reads its recipes and the transmute's cooldown.
         world.trade = { skillLine = 171, name = "Alchemy", rank = 280, max = 300,
-            recipes = { [17187] = true, [2330] = true, [3931] = false } }
+            recipes = { [17187] = true, [99999] = true, [3931] = false } }
         world.recipeCooldowns[17187] = 3600
         fire("TRADE_SKILL_SHOW")
-        t.eq(state.recipes["171"].ids, { 2330, 17187 })
+        t.eq(state.recipes["171"].ids, { 17187, 99999 })
         t.eq(state.cooldowns[17187], FAHP_Data.generatedAt + 600 + 3600)
         SlashCmdList.FOREVERAHPLANNER("recipes")
         t.truthy(chatHas(chat, "Alchemy %(skill 280/300, 2 known, read 0m ago%): Transmute: Arcanite%. 1 not in the"
@@ -1317,7 +1341,7 @@ return function(t)
         -- Someone else's profession (a linked one) isn't yours: not read.
         world.trade = { skillLine = 171, name = "Alchemy", linked = true, recipes = { [17187] = true } }
         fire("TRADE_SKILL_LIST_UPDATE")
-        t.eq(state.recipes["171"].ids, { 2330, 17187 })
+        t.eq(state.recipes["171"].ids, { 17187, 99999 })
         SlashCmdList.FOREVERAHPLANNER("held")
         t.truthy(chatHas(chat, "60 x .*Mageweave Cloth.*: .*%(bags 20, bank 40%)"), "held items with where they are")
         t.truthy(chatHas(chat, "1 other kind held that plans won't sell as they are"))
@@ -1325,5 +1349,113 @@ return function(t)
         SlashCmdList.FOREVERAHPLANNER("held mage")
         t.eq(#chat, before + 1, "a name filter lists only the matches")
         t.truthy(plain(chat[#chat]):find("60 x .*Mageweave"))
+    end)
+
+    t.it("plans from what you hold and know: collect, buy reagents, vendor vials, craft, post", function()
+        local ns, chat = setup(100 * 10000)
+        local function item(id, count)
+            return { itemID = id, stackCount = count, isBound = false,
+                hyperlink = "|cffffffff|Hitem:" .. id .. "::::::::60:::::::::|h[x]|h|r" }
+        end
+        -- 30 Peacebloom in your bags, 20 Silverleaf in the bank; you know Minor Healing Potion
+        -- and Transmute: Arcanite.
+        world.containers[0] = { item(2447, 30) }
+        world.bags[2447] = 30
+        fire("BAG_UPDATE_DELAYED")
+        world.containers[6] = { item(765, 20) }
+        fire("BANKFRAME_OPENED")
+        fire("BANKFRAME_CLOSED")
+        world.trade = { skillLine = 171, name = "Alchemy", rank = 280, max = 300,
+            recipes = { [2330] = true, [17187] = true } }
+        world.recipeCooldowns[17187] = 0
+        fire("TRADE_SKILL_SHOW")
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        t.truthy(planRows()[1].text:find("^1 Get 20 items from your bank"), planRows()[1].text)
+        -- Its tooltip: a short title, then one line per item (a long first line doesn't wrap).
+        local row = planRows()[1].row
+        row.scripts.OnEnter(row)
+        t.eq(plain(GameTooltip.lines[1]), "Get 20 items from your bank")
+        t.eq(plain(GameTooltip.lines[2]), "20 x item 765")
+        t.truthy(rowWith(planRows(), "Craft 60 x item 118"), "the potion craft")
+        t.truthy(rowWith(planRows(), "Craft 1 x item 12360 .*47 h cd"), "the transmute, with its cooldown")
+        t.truthy(rowWith(planRows(), "Buy 60 x item 3371 4c each"), "vials from a vendor")
+        click("Follow")
+        local run = ForeverAHPlannerDB.chars["Tester-"].run
+        t.truthy(chatHas(chat, "Step 1 of %d+: Get from your bank: 20 x item 765"))
+        t.truthy(panelText():find("Get 20 items"), panelText())
+        t.truthy(panelText():find("Open your bank and take:"))
+        -- Taking the Silverleaf out of the bank finishes the step.
+        world.bags[765] = 20
+        fire("BAG_UPDATE_DELAYED")
+        t.eq(run.steps[1].status, "done")
+        t.truthy(chatHas(chat, "Step 1 done: collected 20%."))
+        -- Casting the transmute while its step still waits for its bars to be bought (you had
+        -- them already): the cast counts, the step is done, plan order resumes.
+        local transmute
+        for _, s in ipairs(run.steps) do
+            if s.type == "craft" and s.spellId == 17187 then
+                transmute = s
+            end
+        end
+        t.truthy(ns.Run.Blocker(run, transmute), "waiting for its bars")
+        fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 17187)
+        t.eq(transmute.status, "done")
+        t.eq(ns.Run.Current(run).type, "travel", "back to the trip to the AH")
+        world.npc = "Alliance"
+        fire("AUCTION_HOUSE_SHOW")
+        -- Through the buys and posts with Done, up to the vendor's vials.
+        local guard = 0
+        while ns.Run.Current(run).type ~= "vendorbuy" and guard < 30 do
+            click("Done")
+            guard = guard + 1
+        end
+        local vials = ns.Run.Current(run)
+        t.truthy(panelText():find("Open a vendor that sells it"), panelText())
+        fire("MERCHANT_SHOW")
+        world.bags[3371] = 60
+        fire("BAG_UPDATE_DELAYED")
+        fire("MERCHANT_CLOSED")
+        t.eq(vials.status, "done")
+        -- The crafts: each cast of the recipe counts.
+        local crafted = 0
+        while ns.Run.Current(run) and ns.Run.Current(run).type == "craft" do
+            local step = ns.Run.Current(run)
+            if step.itemId == 118 then
+                t.truthy(panelText():find("CASTS"), panelText())
+                t.truthy(panelText():find("Reagents for 60 casts, in your bags:"), panelText())
+                t.truthy(panelText():find("60/60"), panelText())
+                world.bags[2447], world.bags[765] = 60, 60
+                for _ = 1, 59 do
+                    fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 2330)
+                end
+                t.truthy(panelText():find("Crafted 59 of 60"), panelText())
+                fire("UNIT_SPELLCAST_SUCCEEDED", "party1", "cast", 2330) -- someone else's cast
+                t.eq(step.status, "todo")
+                fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 2330)
+            end
+            t.eq(step.status, "done")
+            crafted = crafted + 1
+        end
+        t.eq(crafted, 1, "the potions; the transmute was done earlier")
+        t.truthy(chatHas(chat, "done: crafted 60%."))
+        t.eq(ns.Run.Current(run).type, "post")
+        -- The transmute's cooldown started, so new plans leave it out; and the 60 potions in
+        -- your bags are already being posted by the followed plan, so new plans don't sell them.
+        world.containers[1] = { item(118, 60) }
+        fire("BAG_UPDATE_DELAYED")
+        t.eq(ns.CharState().bags.items["118"].n, 60)
+        local result = ns.BuildPlans(true)
+        for _, c in ipairs(result.plans.most.actions) do
+            t.truthy(c.spellId ~= 17187, "on cooldown")
+            t.truthy(not (c.kind == "held" and c.key == "118"), "reserved by the followed plan")
+        end
+        -- Without a followed plan nothing is reserved: new plans sell the potions you hold.
+        menu("Stop following")
+        local again = ns.BuildPlans(true)
+        local sells = false
+        for _, c in ipairs(again.plans.most.actions) do
+            sells = sells or (c.kind == "held" and c.key == "118")
+        end
+        t.truthy(sells, "without the plan, held potions are for sale")
     end)
 end

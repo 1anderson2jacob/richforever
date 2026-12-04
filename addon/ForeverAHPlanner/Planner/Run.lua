@@ -9,7 +9,7 @@ local Run = {}
 ns.Run = Run
 
 local COPY = { "type", "where", "key", "itemId", "qty", "price", "minPrice", "value", "avgBuy", "hours", "start",
-    "risk" }
+    "risk", "spellId", "perCraft", "makes", "cooldown", "reagents", "items", "reagent" }
 
 --- Start following `plan` (from Plans.BuildAll). Only plain data is kept, for SavedVariables.
 function Run.New(plan, now)
@@ -43,10 +43,11 @@ end
 --- The step to do now, or nil when the plan is finished: the first ready step in plan order.
 --- Plan order batches all buys at an AH before its posts on purpose: on Forever purchases
 --- arrive by mail, so posting each item right after buying it would cost a mailbox trip each.
---- A focused step (Run.Focus) comes first while it is still ready.
+--- A focused step (Run.Focus) comes first until it is finished, even one still waiting for
+--- others: you chose it (you may have its items another way).
 function Run.Current(run)
     local focus = run.focus and run.steps[run.focus]
-    if focus and ready(run, focus) then
+    if focus and focus.status == "todo" then
         return focus
     end
     run.focus = nil
@@ -92,8 +93,9 @@ function Run.Blocker(run, step)
     return nil
 end
 
---- Work on `step` now, out of plan order (you opened its item in the AH window). Plan order
---- resumes when it is finished.
+--- Work on `step` now, out of plan order (you opened its item in the AH window, cast its
+--- recipe, or chose it), even if steps it depends on aren't done. Plan order resumes when it is
+--- finished.
 function Run.Focus(run, step)
     run.focus = step.index
 end
@@ -121,14 +123,17 @@ function Run.Skip(run, step)
     end
 end
 
---- Finish a step. A buy that got fewer units than planned caps the steps that sell them.
---- `manual` (the Done button) trusts you: a buy with nothing tracked counts as fully bought.
+local MAKES = { buy = true, vendorbuy = true, craft = true } -- steps whose units later steps use
+
+--- Finish a step. A buy or craft that got fewer units than planned caps the steps that sell
+--- them (a craft makes perCraft units per cast); with none, those steps are skipped. `manual`
+--- (the Done button) trusts you: a step with nothing tracked counts as fully done.
 function Run.Complete(run, step, manual)
     if step.status ~= "todo" then
         return
     end
     step.status = "done"
-    if step.type == "buy" then
+    if MAKES[step.type] then
         local got = step.done
         if got <= 0 and manual then
             got = step.qty
@@ -139,8 +144,27 @@ function Run.Complete(run, step, manual)
             end
             return
         end
+        local units = step.type == "craft" and math.floor(got * (step.perCraft or 1)) or got
         for _, s in ipairs(dependents(run, step)) do
-            s.qty = math.min(s.qty, got)
+            if s.type == "post" or s.type == "vendor" then
+                s.qty = math.min(s.qty, units)
+            elseif s.type == "craft" and got < step.qty then
+                -- A reagent bought short: the crafts using it, in plan order, get what was bought
+                -- and cast only what their reagents cover; one left with none is skipped.
+                for _, r in ipairs(s.reagents or {}) do
+                    if r.itemId == step.itemId and (r.bought or 0) > 0 then
+                        local share = math.min(r.bought, units)
+                        units = units - share
+                        local per = r.need / math.max(1, s.plannedQty or s.qty)
+                        local casts = math.floor((r.need - r.bought + share) / per + 1e-9)
+                        if casts < 1 then
+                            Run.Skip(run, s)
+                        else
+                            s.qty = math.min(s.qty, casts)
+                        end
+                    end
+                end
+            end
         end
     end
 end
@@ -197,9 +221,16 @@ function Run.Replan(old, plan, now)
     local new = Run.New(plan, now)
     local steps = {}
     local first = 1
-    if new.steps[1] and new.steps[1].start then
-        steps[1] = new.steps[1] -- go to your faction's AH first, then sell what you hold there
-        first = 2
+    -- Up to and including the trip to your faction's AH (collecting from the bank or mailbox
+    -- may come first), then sell what you hold there.
+    for i, s in ipairs(new.steps) do
+        if s.start then
+            for j = 1, i do
+                steps[j] = new.steps[j]
+            end
+            first = i + 1
+            break
+        end
     end
     for _, c in ipairs(home) do
         steps[#steps + 1] = c

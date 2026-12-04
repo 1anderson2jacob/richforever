@@ -9,11 +9,31 @@ ns.Style = Style
 
 Style.ACTION_COLORS = {
     buy = "ff5bc0ff", -- sky blue
+    vendorbuy = "ff5bc0ff", -- buying from a vendor: the same blue
     post = "ffffa94d", -- orange
     vendor = "ffd98cff", -- violet
     travel = "ff7cfc9a", -- mint green
+    craft = "ff40e0d0", -- turquoise
+    collect = "ffe6cc80", -- tan
 }
-Style.ACTION_WORDS = { buy = "Buy", post = "Post", vendor = "Sell", travel = "Go" }
+Style.ACTION_WORDS = { buy = "Buy", vendorbuy = "Buy", post = "Post", vendor = "Sell", travel = "Go", craft = "Craft",
+    collect = "Get" } -- "Collect" didn't fit the plan window's action column
+
+local PLACES = { bank = "your bank", mail = "your mailbox" }
+
+--- "your bank" / "your mailbox", for a Collect step.
+function Style.CollectPlace(where)
+    return PLACES[where] or where
+end
+
+--- Hours as "47 h", or days and hours from two days on ("2d 3h").
+function Style.Hours(seconds)
+    local h = math.floor(seconds / 3600 + 0.5)
+    if h < 48 then
+        return h .. " h"
+    end
+    return string.format("%dd %dh", math.floor(h / 24), h % 24)
+end
 
 -- Coin amounts ("1g 24s 4c") in their coin's color: gold, silver, copper. Gray subtext keeps
 -- plain amounts (a color code inside it would end the gray early).
@@ -169,6 +189,27 @@ function Style.StepText(step, opts)
     elseif step.type == "vendor" then
         return string.format("%s %d x %s to a vendor for %s each", Style.Action("vendor"), step.qty, item,
             money(step.price))
+    elseif step.type == "vendorbuy" then
+        return string.format("%s %d x %s from a vendor for %s each  %s", Style.Action("vendorbuy"), step.qty, item,
+            money(step.price), Style.Gray("(trade goods vendors, or your profession's supplier)"))
+    elseif step.type == "craft" then
+        local notes = {}
+        if step.makes and step.makes ~= step.qty then
+            notes[#notes + 1] = "makes " .. step.makes
+        end
+        notes[#notes + 1] = "in your profession window"
+        if step.cooldown then
+            notes[#notes + 1] = Style.Hours(step.cooldown) .. " cooldown"
+        end
+        return string.format("%s %d x %s  %s", Style.Action("craft"), step.qty, item,
+            Style.Gray("(" .. table.concat(notes, ", ") .. ")"))
+    elseif step.type == "collect" then
+        local list = {}
+        for _, it in ipairs(step.items or {}) do
+            list[#list + 1] = it.qty .. " x " .. Style.ItemText(it.itemId, opts.links)
+        end
+        return string.format("%s from %s: %s", Style.Action("collect"), Style.CollectPlace(step.where),
+            table.concat(list, ", "))
     elseif step.type == "travel" and step.where == "neutral" then
         local trip = opts.travelMinutes
             and string.format("; round trip planned at %d min, /fahp set travel", opts.travelMinutes) or ""

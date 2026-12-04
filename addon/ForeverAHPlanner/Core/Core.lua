@@ -417,9 +417,32 @@ function ns.BuildPlans(force)
         end
     end
     table.sort(skipKeys)
+    -- What you hold and can craft (2c). Units the followed plan already sells (its post and
+    -- vendor steps whose items are bought) are reserved, so new plans don't sell them twice.
+    local state = charState()
+    local reserve, reserveKeys = {}, {}
+    local run = state.run
+    for _, s in ipairs(run and run.steps or {}) do
+        if (s.type == "post" or s.type == "vendor") and s.status == "todo" and s.key and not ns.Run.Blocker(run, s) then
+            reserve[s.key] = (reserve[s.key] or 0) + math.max(0, s.qty - s.done)
+        end
+    end
+    for k, n in pairs(reserve) do
+        reserveKeys[#reserveKeys + 1] = k .. "=" .. n
+    end
+    table.sort(reserveKeys)
+    local now = Compat.Now()
+    local ready, readyKeys = {}, {}
+    for _, c in ipairs(ns.Holdings.Cooldowns(state, data, now)) do
+        if c.left and c.left > 0 then
+            ready[c.spellId] = false
+            readyKeys[#readyKeys + 1] = c.spellId
+        end
+    end
     local key = table.concat({ tostring(data.generatedAt), tostring(own.id), tostring(neutral and neutral.id),
         tostring(ownAt), tostring(neutralAt),
-        table.concat(skipKeys, ","),
+        table.concat(skipKeys, ","), tostring(ns.Detect.version), table.concat(reserveKeys, ","),
+        table.concat(readyKeys, ","),
         Compat.PlayerMoney(), settings.goldTargetCopper, settings.windowDays, settings.maxCapitalCopper,
         settings.timeBudgetMinutes, settings.travelMinutes }, "|")
     if not force and key == lastKey and lastResult then
@@ -440,10 +463,13 @@ function ns.BuildPlans(force)
         learning = check.learning,
         stale = check.stale,
         skip = skip,
+        held = ns.Holdings.Merge(state, ForeverAHPlannerDB.warband),
+        reserve = reserve,
+        known = ns.Holdings.Known(state),
+        ready = ready,
     }
     local parts = { string.format("Data %s old, %d day%s of history", DataFile.FormatAge(check.age),
         env.historyDays, env.historyDays == 1 and "" or "s") }
-    local now = Compat.Now()
     if ownAt then
         parts[#parts + 1] = "AH scanned " .. DataFile.FormatAge(now - ownAt) .. " ago"
     end

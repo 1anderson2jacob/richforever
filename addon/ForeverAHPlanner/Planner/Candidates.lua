@@ -25,18 +25,40 @@ Candidates.BUY_MINUTES = 1
 Candidates.POST_MINUTES = 0.5
 Candidates.VENDOR_MINUTES = 0.5
 
+Candidates.CRAFT_SETUP_MINUTES = 1 -- open the profession window, pick the recipe
+Candidates.CRAFT_MINUTES = 0.1 -- per cast (Alchemy casts take about 3 s)
+Candidates.CRAFT_MAX = 200 -- most casts one action plans
+Candidates.MAX_BUY_STRETCH = 2 -- a reagent's max buy price is at most twice its planned marginal price
+
 --- Planning context: the houses a character trades on and the market data behind them.
---- own / neutral are house tables from DataFile.HousesFor; neutral may be nil.
-function Candidates.Context(data, own, neutral, days)
+--- own / neutral are house tables from DataFile.HousesFor; neutral may be nil. `opts` (2c):
+--- held (Holdings.Merge), reserve ({ [key] = units the followed plan already sells }), known
+--- (recipe spell ids), ready ({ [spellId] = false } for recipes on cooldown), skip (buys left out).
+function Candidates.Context(data, own, neutral, days, opts)
+    opts = opts or {}
     local houses = { own = own }
     if neutral and neutral ~= own then
         houses.neutral = neutral
+    end
+    -- What you hold, free to plan: all units (crafting reagents) and those sellable as they are.
+    local pool = {}
+    for key, e in pairs(opts.held or {}) do
+        local reserved = opts.reserve and opts.reserve[key] or 0
+        local all = math.max(0, e.n - reserved)
+        if all > 0 then
+            pool[key] = { all = all, sell = math.max(0, math.min(all, ns.Holdings.Sellable(e) - reserved)) }
+        end
     end
     return {
         data = data,
         fields = ns.DataFile.FieldIndex(data),
         houses = houses,
         days = days,
+        held = opts.held or {},
+        pool = pool,
+        known = opts.known or {},
+        ready = opts.ready or {},
+        skip = opts.skip or {},
     }
 end
 
@@ -248,6 +270,287 @@ function Candidates.Generate(ctx, shortlist)
             return a.key < b.key
         elseif a.src ~= b.src then
             return a.src < b.src
+        end
+        return a.sink < b.sink
+    end)
+    return list
+end
+
+-- Selling what you hold and what you craft (2c). Both price the sale like a flip's: undercut
+-- the lowest listing within [0.9 x value, value], relist up to three times, deposits lost on
+-- failed posts, unsold units worth their vendor price, risk from volatility and confidence.
+
+local function vendorBuyOf(ctx, itemId)
+    local s = ctx.data.static[tostring(itemId)]
+    return s and s.vendorBuy or 0
+end
+
+--- The sale side of selling `key` at `sink` in ctx's window, before a quantity is chosen, or
+--- nil when it doesn't sell there.
+local function sellSide(ctx, key, sink)
+    local Market = ns.Market
+    local vendorSell = vendorSellOf(ctx, Market.ItemId(key))
+    if sink == "vendor" then
+        if vendorSell <= 0 then
+            return nil
+        end
+        return { sink = sink, vendorSell = vendorSell, cap = math.huge, cut = 0, price = vendorSell }
+    end
+    local house = ctx.houses[sink]
+    local dst = house and Market.View(ctx.fields, house, key)
+    if not dst or dst.value <= 0 or dst.soldPerDay <= 0 or dst.sellThru <= 0 or dst.conf < Candidates.MIN_CONF then
+        return nil
+    end
+    local pSold, failedPosts, posts = Market.SellChance(dst, ctx.days)
+    return { sink = sink, dst = dst, vendorSell = vendorSell, cap = Market.SellCap(dst, ctx.days),
+        cut = house.cut or 0, price = Market.SellPrice(dst), pSold = pSold, failedPosts = failedPosts, posts = posts }
+end
+
+--- Per unit, selling `units` through `s`: net (after the cut, lost deposits, unsold units at
+--- vendor value), risk and its price part, days held, post hours, deposit.
+local function perUnit(ctx, s, units)
+    if s.sink == "vendor" then
+        return { net = s.vendorSell, risk = 0, priceRisk = 0, days = 0, deposit = 0 }
+    end
+    local Market = ns.Market
+    local daysHeld = Market.DaysToSell(s.dst, units, ctx.days)
+    local hours = Market.PostHours(daysHeld)
+    local deposit = Market.Deposit(s.vendorSell, hours)
+    local net = s.pSold * s.price * (1 - s.cut) + (1 - s.pSold) * s.vendorSell - deposit * s.failedPosts
+    local risk, priceRisk = Market.RiskPerUnit(s.dst, s.price, s.pSold, daysHeld)
+    return { net = net, risk = risk, priceRisk = priceRisk, days = daysHeld, hours = hours, deposit = deposit }
+end
+
+--- Fill candidate `c`'s sale fields for `units` sold through `s`.
+local function settleSale(c, ctx, s, units)
+    local u = perUnit(ctx, s, units)
+    c.sink, c.qty, c.sellPrice, c.vendorSell = s.sink, units, s.price, s.vendorSell
+    c.neutral = s.sink == "neutral"
+    if s.sink == "vendor" then
+        c.pSold, c.revenue, c.deposit, c.depositLoss = 1, units * s.vendorSell, 0, 0
+        c.risk, c.priceRisk, c.days = 0, 0, 0
+        c.conf, c.vol, c.sellThru = 1, 0, 1
+        c.sellMinutes = Candidates.VENDOR_MINUTES
+        return
+    end
+    c.pSold = s.pSold
+    c.revenue = math.floor(units * (u.net + u.deposit * s.failedPosts))
+    c.deposit, c.postHours = u.deposit, u.hours
+    c.depositLoss = math.floor(units * u.deposit * s.failedPosts)
+    c.risk = math.floor(units * u.risk)
+    c.priceRisk = math.floor(units * u.priceRisk)
+    c.days = u.days
+    c.conf, c.vol, c.sellThru, c.soldPerDay = s.dst.conf, s.dst.vol, s.dst.sellThru, s.dst.soldPerDay
+    c.value = s.dst.value
+    c.sellMinutes = Candidates.POST_MINUTES * s.posts
+end
+
+--- Sell units of `key` you hold at `sink` ("own", "neutral", "vendor"): trade goods and
+--- consumables only (Holdings.Sellable), up to `maxQty`. `pool` is what is still free to plan
+--- (default ctx.pool). Costs nothing to buy, so the profit is the gold it brings in. Returns a
+--- candidate (kind "held", src "held") or nil.
+function Candidates.EvaluateHeld(ctx, key, sink, maxQty, pool)
+    pool = pool or ctx.pool
+    local free = pool[key] and pool[key].sell or 0
+    local s = free >= 1 and sellSide(ctx, key, sink)
+    if not s then
+        return nil
+    end
+    local units = math.floor(math.min(free, s.cap, maxQty or math.huge))
+    if units < 1 then
+        return nil
+    end
+    local c = { kind = "held", key = key, itemId = ns.Market.ItemId(key), src = "held", cost = 0, avgBuy = 0,
+        uses = { [key] = units } }
+    settleSale(c, ctx, s, units)
+    c.capital = units * c.deposit
+    c.minutes = c.sellMinutes
+    c.profit = c.revenue - c.depositLoss
+    if sink ~= "vendor" then
+        -- Below this a vendor pays more than the sale brings in.
+        c.minSell = math.ceil(c.vendorSell / (1 - s.cut))
+    end
+    if c.profit - c.risk < Candidates.MIN_PROFIT then
+        return nil
+    end
+    return c
+end
+
+--- Craft recipe `spellId` (a known one; the data file's recipes are keyed by spell id) and sell
+--- what it makes at `sink`, at most `maxCrafts` casts. Reagents come from what you hold first,
+--- then a vendor (static vendorBuy, e.g. vials), then the cheap end of your faction AH. `state`
+--- = { pool, taken } is what's still free while a plan is being packed: held units, and units of
+--- each item already bought on your AH (a craft buys above them). Casts are added while one more
+--- pays for its reagents, counting held reagents at what they'd sell for (the opportunity
+--- cost) so a craft never wastes what you hold. A recipe with a cooldown casts once, and only
+--- when ready. Returns a candidate (kind "craft", src "craft") or nil.
+function Candidates.EvaluateCraft(ctx, spellId, sink, maxCrafts, state)
+    local Market = ns.Market
+    local r = ns.Holdings.Recipe(ctx.data, spellId)
+    if not r or (r.item or 0) <= 0 or (r.qty or 0) <= 0 or ctx.ready[spellId] == false then
+        return nil
+    end
+    local key = tostring(r.item)
+    local s = sellSide(ctx, key, sink)
+    if not s then
+        return nil
+    end
+    local pool = state and state.pool or ctx.pool
+    local taken = state and state.taken or {}
+    local maxN = math.floor(math.min(s.cap, Candidates.CRAFT_MAX * r.qty) / r.qty)
+    if (r.cooldown or 0) > 0 then
+        maxN = math.min(maxN, 1)
+    end
+    maxN = math.min(maxN, maxCrafts or math.huge)
+    if maxN < 1 then
+        return nil
+    end
+
+    local own = ctx.houses.own
+    local reagents = {}
+    for rk, per in pairs(r.reagents or {}) do
+        local id = Market.ItemId(rk)
+        local it = Market.View(ctx.fields, own, rk)
+        local depth = (it and not ctx.skip[rk .. "@own"]) and Market.Depth(it) or {}
+        reagents[#reagents + 1] = { key = rk, itemId = id, per = per, held = 0, vendor = 0, ah = 0, ahCost = 0,
+            free = pool[rk] and pool[rk].all or 0, vendorBuy = vendorBuyOf(ctx, id), depth = depth,
+            offset = taken[rk] or 0, depthUnits = #depth > 0 and depth[#depth][1] or 0,
+            -- What a held unit would bring if sold instead: its value after the cut, else vendor.
+            opp = it and math.floor(it.value * (1 - (own.cut or 0))) or vendorSellOf(ctx, id) }
+    end
+    if #reagents == 0 then
+        return nil
+    end
+    table.sort(reagents, function(a, b) return a.key < b.key end)
+
+    -- Add casts while one more pays for itself (its output's risk-adjusted net beats the gold
+    -- and held value its reagents take).
+    local n = 0
+    while n < maxN do
+        local take, spend, opp = {}, 0, 0
+        for i, g in ipairs(reagents) do
+            local need = g.per
+            local h = math.max(0, math.min(need, g.free - g.held))
+            local rest = need - h
+            local v, a, aCost = 0, 0, 0
+            if rest > 0 and g.vendorBuy > 0 then
+                v, rest = rest, 0
+            end
+            if rest > 0 then
+                local from = g.offset + g.ah
+                if from + rest > g.depthUnits then
+                    take = nil
+                    break
+                end
+                a = rest
+                aCost = Market.Cost(g.depth, from + rest) - Market.Cost(g.depth, from)
+            end
+            take[i] = { h, v, a, aCost }
+            spend = spend + v * g.vendorBuy + aCost
+            opp = opp + h * g.opp
+        end
+        if not take then
+            break
+        end
+        local u = perUnit(ctx, s, math.max(1, math.floor((n + 1) * r.qty)))
+        if r.qty * (u.net - u.risk) <= spend + opp then
+            break
+        end
+        n = n + 1
+        for i, g in ipairs(reagents) do
+            g.held, g.vendor, g.ah = g.held + take[i][1], g.vendor + take[i][2], g.ah + take[i][3]
+            g.ahCost = g.ahCost + take[i][4]
+        end
+    end
+    local units = math.floor(n * r.qty)
+    if n < 1 or units < 1 then
+        return nil
+    end
+
+    local c = { kind = "craft", key = key, itemId = r.item, src = "craft", spellId = spellId, crafts = n,
+        perCraft = r.qty, cooldown = (r.cooldown or 0) > 0 and r.cooldown or nil,
+        cdCategory = (r.cooldown or 0) > 0 and r.cdCategory or nil, reagents = {}, uses = {}, takes = {} }
+    settleSale(c, ctx, s, units)
+    local cost, opp, ahCost, ahBuys, vendorBuys = 0, 0, 0, 0, 0
+    for _, g in ipairs(reagents) do
+        cost = cost + g.vendor * g.vendorBuy + g.ahCost
+        opp = opp + g.held * g.opp
+        ahCost = ahCost + g.ahCost
+        if g.held > 0 then
+            c.uses[g.key] = g.held
+        end
+        if g.ah > 0 then
+            c.takes[g.key] = g.ah
+            ahBuys = ahBuys + 1
+        end
+        if g.vendor > 0 then
+            vendorBuys = 1
+        end
+    end
+    c.cost, c.opp = cost, opp
+    c.capital = cost + units * c.deposit
+    c.profit = c.revenue - c.depositLoss - cost
+    c.avgBuy = cost / units
+    if c.profit - c.risk - opp < Candidates.MIN_PROFIT then
+        return nil
+    end
+    -- Each AH reagent may cost more than planned, sharing the margin over MIN_PROFIT out by cost
+    -- (10% kept back, as for flips), but never more than twice its planned marginal price.
+    local allowance = (c.profit - c.risk - opp - Candidates.MIN_PROFIT) / (1 + Candidates.AH_MARGIN)
+    for _, g in ipairs(reagents) do
+        local entry = { key = g.key, itemId = g.itemId, need = g.per * n, held = g.held, vendor = g.vendor,
+            ah = g.ah, ahCost = g.ahCost, vendorBuy = g.vendorBuy }
+        if g.ah > 0 then
+            local last = Market.PriceAt(g.depth, g.offset + g.ah)
+            entry.maxBuy = math.floor(math.min(Candidates.MAX_BUY_STRETCH * last,
+                last * (1 + allowance / math.max(ahCost, 1))))
+        end
+        c.reagents[#c.reagents + 1] = entry
+    end
+    c.minutes = Candidates.CRAFT_SETUP_MINUTES + Candidates.CRAFT_MINUTES * n
+        + Candidates.BUY_MINUTES * (ahBuys + vendorBuys) + c.sellMinutes
+    if sink ~= "vendor" then
+        -- Break-even per unit: reagents bought plus held reagents at their value, after the cut;
+        -- and never below the vendor price.
+        c.minSell = math.max(math.ceil((cost + opp) / units / (1 - s.cut)), math.ceil(c.vendorSell / (1 - s.cut)))
+    end
+    return c
+end
+
+--- Every worthwhile held sale and craft for ctx's window, before plans share out what you
+--- hold (Plans re-evaluates them as it packs).
+function Candidates.FromHoldings(ctx)
+    local list = {}
+    for key in pairs(ctx.pool) do
+        -- A vendor sale only when no auction house nets more per unit (after risk).
+        local best = 0
+        for _, sink in ipairs({ "own", "neutral" }) do
+            local c = ctx.houses[sink] and Candidates.EvaluateHeld(ctx, key, sink)
+            if c then
+                list[#list + 1] = c
+                best = math.max(best, (c.profit - c.risk) / c.qty)
+            end
+        end
+        local c = Candidates.EvaluateHeld(ctx, key, "vendor")
+        if c and c.vendorSell > best then
+            list[#list + 1] = c
+        end
+    end
+    for spellId in pairs(ctx.known) do
+        for _, sink in ipairs(SINKS) do
+            local c = (sink == "vendor" or ctx.houses[sink]) and Candidates.EvaluateCraft(ctx, spellId, sink)
+            if c then
+                list[#list + 1] = c
+            end
+        end
+    end
+    table.sort(list, function(a, b)
+        if a.kind ~= b.kind then
+            return a.kind < b.kind
+        elseif a.key ~= b.key then
+            return a.key < b.key
+        elseif (a.spellId or 0) ~= (b.spellId or 0) then
+            return (a.spellId or 0) < (b.spellId or 0)
         end
         return a.sink < b.sink
     end)

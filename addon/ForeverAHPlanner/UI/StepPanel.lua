@@ -13,8 +13,14 @@ local StepPanel = {}
 ns.StepPanel = StepPanel
 
 local WIDTH, HEIGHT = 350, 310
+local BODY_WIDTH = WIDTH - 44 -- the message lines, left of the scroll bar
+local LIST_TITLE_HEIGHT, LIST_ROW_HEIGHT = 16, 16
+local BODY_TOP = 150 -- where the message area starts, below the progress bar
 local ICON_TRAVEL = "Interface\\Icons\\INV_Misc_Map_01"
 local ICON_ADDON = "Interface\\Icons\\INV_Misc_Coin_02"
+local ICON_COLLECT = "Interface\\Icons\\INV_Misc_Bag_08"
+-- Where a step happens, under its headline, when it isn't an auction house.
+local SUBS = { vendor = "Any vendor", vendorbuy = "A vendor that sells it", craft = "Your profession window" }
 StepPanel.WATCHDOG_SECONDS = 20
 
 local Style = ns.Style
@@ -105,8 +111,16 @@ end
 --- Start tracking the current step. Buys count purchase events (on Forever purchases arrive
 --- by mail, so bags only see them later) or units gained in bags, whichever is more; posts
 --- count units lost from bags while the AH is open, vendor sales while a merchant is open.
+--- Crafts count casts of the recipe (or units made, if more); buys from a vendor count units
+--- gained while a merchant is open; a Collect step counts each item's units gained in bags.
 local function rebase(step)
-    if step and step.itemId then
+    if step and step.type == "collect" then
+        local bases = {}
+        for _, it in ipairs(step.items or {}) do
+            bases[it.itemId] = Compat.ItemCount(it.itemId)
+        end
+        track = { index = step.index, bases = bases, doneBase = step.done, sources = {} }
+    elseif step and step.itemId then
         track = { index = step.index, base = Compat.ItemCount(step.itemId), doneBase = step.done, sources = {} }
     else
         track = nil
@@ -114,15 +128,42 @@ local function rebase(step)
 end
 
 local function tracking(step)
-    if step.type == "buy" then
+    if step.type == "buy" or step.type == "craft" or step.type == "collect" then
         return true
     elseif step.type == "post" then
         return ahOpen
-    elseif step.type == "vendor" then
+    elseif step.type == "vendor" or step.type == "vendorbuy" then
         return merchantOpen
     end
     return false
 end
+
+--- Units (casts for a craft) done since tracking began.
+local function trackedDelta(step)
+    if step.type == "collect" then
+        local done = 0
+        for _, it in ipairs(step.items or {}) do
+            done = done + math.min(it.qty, math.max(0, Compat.ItemCount(it.itemId) - (track.bases[it.itemId] or 0)))
+        end
+        return done
+    end
+    local count = Compat.ItemCount(step.itemId)
+    local delta
+    if step.type == "buy" or step.type == "vendorbuy" then
+        delta = count - track.base
+    elseif step.type == "craft" then
+        delta = math.floor((count - track.base) / (step.perCraft or 1))
+    else
+        return track.base - count -- posts and vendor sales: units gone from bags
+    end
+    for _, n in pairs(track.sources) do
+        delta = math.max(delta, n)
+    end
+    return delta
+end
+
+local DONE_VERB = { buy = "bought", post = "posted", vendor = "sold", vendorbuy = "bought", craft = "crafted",
+    collect = "collected" }
 
 local render
 
@@ -144,7 +185,7 @@ end
 --- Re-read the bag count for the current step and record progress.
 local function recount()
     local step, run = currentStep()
-    if not step or not step.itemId then
+    if not step or not (step.itemId or step.type == "collect") then
         return
     end
     if not track or track.index ~= step.index then
@@ -154,17 +195,8 @@ local function recount()
     if not tracking(step) then
         return
     end
-    local count = Compat.ItemCount(step.itemId)
-    local delta = track.base - count
-    if step.type == "buy" then
-        delta = count - track.base
-        for _, n in pairs(track.sources) do
-            delta = math.max(delta, n)
-        end
-    end
-    if ns.Run.Progress(run, step, track.doneBase + math.max(0, delta)) then
-        local verb = ({ buy = "bought", post = "posted", vendor = "sold" })[step.type]
-        Compat.Print(string.format("Step %d done: %s %d.", step.index, verb or "done", step.done))
+    if ns.Run.Progress(run, step, track.doneBase + math.max(0, trackedDelta(step))) then
+        Compat.Print(string.format("Step %d done: %s %d.", step.index, DONE_VERB[step.type] or "done", step.done))
         advanced()
     end
     render()
@@ -282,7 +314,8 @@ local function liveLines(step)
     return lines
 end
 
-local VERB = { buy = "Bought", post = "Posted", vendor = "Sold" }
+local VERB = { buy = "Bought", post = "Posted", vendor = "Sold", vendorbuy = "Bought", craft = "Crafted",
+    collect = "Collected" }
 
 --- Why an item you opened isn't the step shown: it belongs to step N at the other house, to a
 --- vendor, or to a step still waiting for another.
@@ -325,17 +358,18 @@ local function statusText(run, step)
     return "ready"
 end
 
---- The message lines under the figures: where to go, the live check, notes, the replan
---- suggestion.
+--- The message lines under the figures (where to go, the live check, notes, the replan
+--- suggestion), and the step's item list, if it has one: { title, rows = { { itemId, text,
+--- right } } }, drawn as rows like the plan window's (stripes, the item's tooltip on hover).
 local function messageLines(run, step, current)
-    local lines = {}
+    local lines, list = {}, nil
     if step ~= current then
         if live and live.index == step.index then
             lines = liveLines(step) -- you opened this step's item while browsing it
         end
         lines[#lines + 1] = Style.Gray(current and ("You're on step " .. current.index .. ". Menu > Back to step "
             .. current.index .. ".") or "The plan is finished.")
-        return lines
+        return lines, nil
     end
     if step.type == "buy" or step.type == "post" then
         if not ahOpen then
@@ -355,16 +389,48 @@ local function messageLines(run, step, current)
         end
     elseif step.type == "vendor" and not merchantOpen then
         lines[#lines + 1] = "Open any vendor."
-    elseif step.type == "travel" then
-        -- What to bring: posts waiting at the destination whose items you've already bought.
-        local take = {}
-        for _, s in ipairs(run.steps) do
-            if s.type == "post" and s.status == "todo" and s.where == step.where and not ns.Run.Blocker(run, s) then
-                take[#take + 1] = string.format("%d x %s", s.qty, Style.ItemText(s.itemId))
+    elseif step.type == "vendorbuy" and not merchantOpen then
+        lines[#lines + 1] = "Open a vendor that sells it: trade goods vendors, or your profession's supplier."
+    elseif step.type == "craft" then
+        -- Reagents in your bags for the casts left.
+        local left, short = step.qty - step.done, false
+        list = { title = string.format("Reagents for %d cast%s, in your bags:", left, left == 1 and "" or "s"),
+            rows = {} }
+        for _, r in ipairs(step.reagents or {}) do
+            local needed = math.ceil(r.need / math.max(1, step.plannedQty or step.qty) * left)
+            local n = Compat.ItemCount(r.itemId)
+            short = short or n < needed
+            list.rows[#list.rows + 1] = { itemId = r.itemId, text = Style.ItemText(r.itemId),
+                right = string.format("%s%d/%d|r", n < needed and "|cffffcc00" or "|cff20ff20", math.min(n, needed), needed) }
+        end
+        if short then
+            lines[#lines + 1] = Style.Yellow("Short of reagents: collect your purchases from the mailbox.")
+        end
+        lines[#lines + 1] = "Craft them in your profession window; each cast counts."
+    elseif step.type == "collect" then
+        -- What's still to take (units gained in bags since the step began count as taken); the
+        -- lines scroll when the list is long.
+        list = { title = string.format("Open %s and take:", Style.CollectPlace(step.where)), rows = {} }
+        for _, it in ipairs(step.items or {}) do
+            local base = track and track.index == step.index and track.bases and track.bases[it.itemId]
+            local taken = base and math.max(0, Compat.ItemCount(it.itemId) - base) or 0
+            if taken < it.qty then
+                list.rows[#list.rows + 1] = { itemId = it.itemId,
+                    text = string.format("%d x %s", it.qty - taken, Style.ItemText(it.itemId)),
+                    right = Style.Gray(Compat.ItemCount(it.itemId) .. " in bags") }
             end
         end
-        if #take > 0 then
-            lines[#lines + 1] = "Take with you: " .. table.concat(take, ", ") .. "."
+    elseif step.type == "travel" then
+        -- What to bring: posts waiting at the destination whose items you've already bought.
+        local take = { title = "Take with you:", rows = {} }
+        for _, s in ipairs(run.steps) do
+            if s.type == "post" and s.status == "todo" and s.where == step.where and not ns.Run.Blocker(run, s) then
+                take.rows[#take.rows + 1] = { itemId = s.itemId, text = string.format("%d x %s", s.qty,
+                    Style.ItemText(s.itemId)), right = Style.Gray(Compat.ItemCount(s.itemId) .. " in bags") }
+            end
+        end
+        if #take.rows > 0 then
+            list = take
         end
         lines[#lines + 1] = Style.Gray("Done when you open an auctioneer there (or press Done).")
     end
@@ -375,7 +441,10 @@ local function messageLines(run, step, current)
     if reason then
         lines[#lines + 1] = Style.Yellow("Replan suggested: " .. reason .. ". Menu > Replan.")
     end
-    return lines
+    if list and #list.rows == 0 then
+        list = nil
+    end
+    return lines, list
 end
 
 --- The step's key figures, as { label, value } (three at most).
@@ -398,6 +467,19 @@ local function figuresFor(step)
             { "PRICE EACH", money(step.price) },
             { "TOTAL", money(step.price * step.qty) },
         }
+    elseif step.type == "vendorbuy" then
+        return {
+            { "PRICE EACH", money(step.price) },
+            { "TOTAL", money(step.price * step.qty) },
+        }
+    elseif step.type == "craft" then
+        return {
+            { "CASTS", tostring(step.qty) },
+            { "MAKES", tostring(math.floor(step.qty * (step.perCraft or 1))) },
+            { "COOLDOWN", step.cooldown and Style.Hours(step.cooldown) or "none" },
+        }
+    elseif step.type == "collect" then
+        return { { "ITEMS", tostring(step.qty) } }
     elseif step.type == "travel" and step.where == "neutral" then
         local minutes = ForeverAHPlannerDB.settings and ForeverAHPlannerDB.settings.travelMinutes
         return { { "ROUND TRIP", minutes and (minutes .. " min") or "-" } }
@@ -419,7 +501,8 @@ local function planView()
         return { icon = ICON_ADDON, head = "Plan finished", sub = done, figures = {}, plan = plan,
             body = { Style.Yellow("Menu > Replan") .. " for a new one." } }
     end
-    local view = { plan = plan, figures = figuresFor(step), body = messageLines(run, step, current) }
+    local body, list = messageLines(run, step, current)
+    local view = { plan = plan, figures = figuresFor(step), body = body, list = list }
     if step.risk then
         view.body[#view.body + 1] = Style.RiskLine(step.risk)
     end
@@ -427,10 +510,14 @@ local function planView()
         view.icon = ICON_TRAVEL
         view.head = Style.TravelText(step)
         view.sub = step.where == "neutral" and "Booty Bay, Gadgetzan or Everlook" or ""
+    elseif step.type == "collect" then
+        view.icon = ICON_COLLECT
+        view.head = string.format("%s %d item%s", Style.Action("collect"), step.qty, step.qty == 1 and "" or "s")
+        view.sub = step.where == "bank" and "Your bank" or "Your mailbox"
     else
         view.icon = step.itemId
         view.head = string.format("%s %d x %s", Style.Action(step.type), step.qty, Style.ItemText(step.itemId, true))
-        view.sub = step.type == "vendor" and "Any vendor" or placeName(step.where)
+        view.sub = SUBS[step.type] or placeName(step.where)
     end
     view.sub = view.sub .. (view.sub ~= "" and "  |  " or "") .. (step ~= current and statusText(run, step) or done)
     if VERB[step.type] then
@@ -442,7 +529,8 @@ end
 
 --- Everything the panel shows, as data (the frame only draws it; the tests read it too):
 --- { icon (item id or texture path), head, sub, figures = { { label, value } },
----   progress = { text, done, total, color } or nil, plan = { finished, total } or nil, body = { lines } }.
+---   progress = { text, done, total, color } or nil, plan = { finished, total } or nil, body = { lines },
+---   list = { title, rows = { { itemId, text, right } } } or nil (an item list, drawn as rows) }.
 --- A scan in progress adds its line last.
 function StepPanel.View()
     local v = planView()
@@ -457,6 +545,12 @@ end
 function StepPanel.Lines()
     local v = StepPanel.View()
     local lines = { v.head }
+    if v.list then
+        lines[#lines + 1] = v.list.title
+        for _, r in ipairs(v.list.rows) do
+            lines[#lines + 1] = r.text
+        end
+    end
     for _, l in ipairs(v.body) do
         lines[#lines + 1] = l
     end
@@ -466,6 +560,45 @@ end
 --- "ffrrggbb" -> r, g, b in 0..1.
 local function rgb(hex)
     return tonumber(hex:sub(3, 4), 16) / 255, tonumber(hex:sub(5, 6), 16) / 255, tonumber(hex:sub(7, 8), 16) / 255
+end
+
+--- Row `i` of the panel's item list, made on first use: the plan window's look (a faint stripe
+--- on every other row, a highlight on hover), the item's tooltip on hover, Shift-click links it.
+local function listRow(i)
+    local row = frame.listRows[i]
+    if row then
+        return row
+    end
+    row = CreateFrame("Button", nil, frame.content)
+    row:SetSize(BODY_WIDTH, LIST_ROW_HEIGHT)
+    row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+    local stripe = row:CreateTexture(nil, "BACKGROUND")
+    stripe:SetAllPoints()
+    stripe:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.04 or 0)
+    row.left = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.left:SetPoint("LEFT", row, "LEFT", 4, 0)
+    row.left:SetWidth(BODY_WIDTH - 90)
+    row.left:SetJustifyH("LEFT")
+    row.left:SetWordWrap(false)
+    row.right = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.right:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+    row.right:SetWidth(84)
+    row.right:SetJustifyH("RIGHT")
+    row.right:SetWordWrap(false)
+    row:SetScript("OnEnter", function(self)
+        if self.itemId then
+            Compat.ShowTooltip(self, self.itemId, { Style.Gray("Shift-click: link the item (chat, or the box"
+                .. " you're typing in).") })
+        end
+    end)
+    row:SetScript("OnLeave", Compat.HideTooltip)
+    row:SetScript("OnClick", function(self)
+        if self.itemId and Compat.ShiftDown() then
+            Compat.InsertLink(Compat.ItemLink(self.itemId))
+        end
+    end)
+    frame.listRows[i] = row
+    return row
 end
 
 render = function()
@@ -494,8 +627,34 @@ render = function()
         frame.bar:Hide()
         frame.bar.text:SetText("")
     end
+    -- The item list first (title, then striped rows), then the message lines under it.
+    local list, y = v.list, 0
+    frame.listTitle:SetText(list and list.title or "")
+    frame.scroll:ClearAllPoints()
+    frame.scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 14, -(BODY_TOP + (list and LIST_TITLE_HEIGHT or 0)))
+    frame.scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -30, 40)
+    local rows = list and list.rows or {}
+    for i, entry in ipairs(rows) do
+        local row = listRow(i)
+        row.itemId = entry.itemId
+        row.left:SetText(entry.text)
+        row.right:SetText(entry.right or "")
+        row:SetPoint("TOPLEFT", frame.content, "TOPLEFT", 0, -(y + (i - 1) * LIST_ROW_HEIGHT))
+        row:Show()
+    end
+    for i = #rows + 1, #frame.listRows do
+        frame.listRows[i]:Hide()
+    end
+    y = y + #rows * LIST_ROW_HEIGHT + (list and 6 or 0)
+    frame.body:SetPoint("TOPLEFT", frame.content, "TOPLEFT", 0, -y)
     frame.body:SetText(table.concat(v.body, "\n"))
+    frame.content:SetHeight(math.max(1, y + frame.body:GetStringHeight() + 4))
     local step, run = shownStep()
+    local shownIndex = step and step.index or 0
+    if frame.scrolledFor ~= shownIndex then
+        frame.scrolledFor = shownIndex
+        frame.scroll:SetVerticalScroll(0) -- a new step starts at the top
+    end
     local open = step ~= nil and step.status == "todo"
     frame.done:SetEnabled(open)
     frame.skip:SetEnabled(open)
@@ -559,7 +718,12 @@ function StepPanel.MenuItems()
                 view(nil)
             end },
         { text = step and ("Do step " .. step.index .. " now") or "Do this step now",
-            enabled = browsing and step.status == "todo" and ns.Run.Blocker(run, step) == nil, onClick = function()
+            enabled = browsing and step.status == "todo", onClick = function()
+                local blocker = ns.Run.Blocker(run, step)
+                if blocker then
+                    Compat.Print(string.format("Step %d was waiting for step %d; doing it now anyway.", step.index,
+                        blocker.index))
+                end
                 ns.Run.Focus(run, step)
                 viewing = nil
                 advanced()
@@ -726,13 +890,35 @@ local function create()
     f.bar.text = f.bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     f.bar.text:SetPoint("CENTER", f.bar, "CENTER", 0, 0)
 
-    local body = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    body:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -150)
-    body:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -14, 40)
+    -- The message lines scroll when they don't fit (a long Get list, 3 Dec 2026). The scroll bar
+    -- sits in the right margin and hides while everything fits.
+    local scroll = CreateFrame("ScrollFrame", nil, f, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -BODY_TOP)
+    scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -30, 40)
+    -- Blizzard's ScrollFrame_OnScrollRangeChanged hides the bar while nothing scrolls when this is
+    -- set (Blizzard_SharedXML/SecureScrollTemplates.lua); the template's OnLoad already ran and
+    -- showed it, so start it hidden, as Blizzard's own input scroll frames do.
+    scroll.scrollBarHideable = true
+    if type(scroll.ScrollBar) == "table" then
+        scroll.ScrollBar:Hide()
+    end
+    local content = CreateFrame("Frame", nil, scroll)
+    content:SetSize(BODY_WIDTH, 1)
+    scroll:SetScrollChild(content)
+    -- An item list's title stays put above the scrolling part (render moves the scroll frame
+    -- down under it); its rows (listRow) scroll, above the message lines.
+    f.listTitle = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    f.listTitle:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -BODY_TOP)
+    f.listTitle:SetWidth(BODY_WIDTH)
+    f.listTitle:SetJustifyH("LEFT")
+    f.listRows = {}
+    local body = content:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    body:SetPoint("TOPLEFT", content, "TOPLEFT", 0, 0)
+    body:SetWidth(BODY_WIDTH)
     body:SetJustifyH("LEFT")
     body:SetJustifyV("TOP")
     body:SetSpacing(3)
-    f.body = body
+    f.scroll, f.content, f.body = scroll, content, body
 
     -- One row: browse, the two per-step actions, and a menu for the rest.
     f.prev = button(f, "<", 30, "BOTTOMLEFT", 12, 10, function()
@@ -1063,6 +1249,43 @@ local function purchased(source, itemId, qty, name)
         return
     end
     track.sources[source] = (track.sources[source] or 0) + (qty or 1)
+    recount()
+end
+
+--- A cast of a craft step's recipe counts one craft (units made in bags count too, if more).
+--- Casting the recipe of another craft step makes that step current, even one still waiting
+--- for its reagent buys.
+function handlers.UNIT_SPELLCAST_SUCCEEDED(unit, _, spellId)
+    if unit ~= "player" or not spellId then
+        return
+    end
+    local step, run = currentStep()
+    if not run then
+        return
+    end
+    if not (step and step.type == "craft" and step.spellId == spellId) then
+        -- Its craft step, ready or still waiting for reagent buys: you have the reagents, since
+        -- the cast went through (3 Dec 2026: crafts cast while the step waited weren't counted).
+        local other
+        for _, s in ipairs(run.steps) do
+            if s.type == "craft" and s.spellId == spellId and s.status == "todo" then
+                other = s
+                break
+            end
+        end
+        if not other then
+            return
+        end
+        ns.Run.Focus(run, other)
+        viewing = nil
+        advanced()
+        step = other
+    end
+    if not (track and track.index == step.index) then
+        rebase(step)
+    end
+    track.sources.cast = (track.sources.cast or 0) + 1
+    debug(string.format("craft cast %d for step %d", track.sources.cast, step.index))
     recount()
 end
 

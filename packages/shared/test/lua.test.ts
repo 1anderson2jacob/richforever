@@ -62,7 +62,7 @@ local n = 0 for _ in pairs(h.items) do n = n + 1 end print(n)
       '111\talliance\t0.05\t28\t0.62\t5000000',
       '19\t13\ttrue',
       '12360\t1\t169200\t8\t2.5',
-      '10',
+      '13',
     ]);
   });
 

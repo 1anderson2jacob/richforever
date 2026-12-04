@@ -102,6 +102,20 @@ end
 
 --- A step's details for its tooltip: what the row leaves out.
 local function detailLines(step, travelMinutes)
+    if step.type == "collect" then
+        -- A title, then one item per line: the whole list as the title ran off the screen (a
+        -- tooltip's first line doesn't wrap; 3 Dec 2026, 194 items from the bank).
+        local lines = { string.format("%s %d item%s from %s", Style.Action("collect"), step.qty,
+            step.qty == 1 and "" or "s", Style.CollectPlace(step.where)) }
+        local items = step.items or {}
+        for i = 1, math.min(#items, 25) do
+            lines[#lines + 1] = items[i].qty .. " x " .. Style.ItemText(items[i].itemId)
+        end
+        if #items > 25 then
+            lines[#lines + 1] = gray(string.format("... and %d more", #items - 25))
+        end
+        return lines
+    end
     local lines = { Style.StepText(step) }
     if step.type == "buy" then
         if step.avgBuy then
@@ -113,6 +127,15 @@ local function detailLines(step, travelMinutes)
             plainMoney(step.minPrice or 0)))
     elseif step.type == "vendor" then
         lines[#lines + 1] = gray("Any vendor buys it.")
+    elseif step.type == "vendorbuy" then
+        lines[#lines + 1] = gray(string.format("%s in all. A reagent for a craft below.", plainMoney(step.price * step.qty)))
+    elseif step.type == "craft" then
+        local list = {}
+        for _, r in ipairs(step.reagents or {}) do
+            list[#list + 1] = r.need .. " x " .. Style.ItemText(r.itemId)
+        end
+        lines[#lines + 1] = gray("Reagents: " .. table.concat(list, ", ") .. ".")
+        lines[#lines + 1] = gray("Collect what you bought from the mailbox first. Each cast is counted.")
     elseif step.type == "travel" and step.where == "neutral" then
         lines[#lines + 1] = gray(string.format("Booty Bay, Gadgetzan or Everlook. Round trip planned at %d min"
             .. " (/fahp set travel).", travelMinutes or 0))
@@ -181,8 +204,15 @@ local function fillRow(row, entry, run, current)
         return
     end
     row.action:SetText(Style.Action(s.type))
-    row.item:SetText(string.format("%d x %s", s.qty, Style.ItemText(s.itemId)))
-    row.price:SetText(Style.Money(s.price))
+    if s.type == "collect" then
+        row.item:SetText(string.format("%d item%s from %s", s.qty, s.qty == 1 and "" or "s",
+            Style.CollectPlace(s.where)))
+    else
+        row.item:SetText(string.format("%d x %s", s.qty, Style.ItemText(s.itemId)))
+    end
+    if s.price then
+        row.price:SetText(Style.Money(s.price))
+    end
     if s.risk then
         row.risk:SetText(Style.RiskTag(s.risk.level))
     end
@@ -192,8 +222,10 @@ local function fillRow(row, entry, run, current)
         row.extra:SetText(gray("max"))
     elseif s.type == "post" then
         row.extra:SetText(gray((s.hours or 24) .. " h"))
-    elseif s.type == "vendor" then
+    elseif s.type == "vendor" or s.type == "vendorbuy" then
         row.extra:SetText(gray("each"))
+    elseif s.type == "craft" and s.cooldown then
+        row.extra:SetText(gray(Style.Hours(s.cooldown) .. " cd"))
     end
 end
 

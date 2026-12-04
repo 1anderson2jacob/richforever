@@ -1,6 +1,6 @@
 # Handoff: phase 2 in progress
 
-Updated 3 Dec 2026: 2b and 2s done and verified in game, per-item risk added; **2c part 1 (detection) built, awaiting the in-game check; then 2c part 2 (crafting)**. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the **[impl]** notes for 2a, 2b and 2s). It is a snapshot; the spec is the source of truth.
+Updated 3 Dec 2026: 2b and 2s done and verified in game, per-item risk added; **2c part 1 (detection) verified in game; 2c part 2 (crafting, planning from holdings) built, awaiting the in-game check**. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the **[impl]** notes for 2a, 2b and 2s). It is a snapshot; the spec is the source of truth.
 
 ## Where things stand
 
@@ -74,7 +74,7 @@ Possibly next: an automatic scan on AH open when the last is over 15 minutes old
 
 The user asked for each item's risk in both windows, gray "learning" until 3 days of history (spec: "Per-item risk [impl]"). On the real file (1.6 days) every step reads "learning"; forced to 9 days, today's data gives medium/high with "few sales seen". Check: plan window rows show a gray "learning" column; a row's tooltip and the step panel say "Risk: learning, 2g: 1 of 3 days of history, ...". After 5 Dec the levels should turn colored. A plan followed before this change has no risk on its steps (the user hit this): Replan fixes it; followed runs keep the risk from when they were made.
 
-## 2c (detection + crafting): part 1 built 3 Dec 2026
+## 2c (detection + crafting): part 1 verified, part 2 built 3 Dec 2026
 
 The user chose (3 Dec 2026) to split 2c: **part 1 detection**, checked in game, then **part 2 crafting and replanning from holdings**. Also decided: plans may sell held items as they are only if they are unbound **trade goods and consumables** (item classes 0, 3, 5, 7), never gear, recipes, quest items or soulbound; any held item can still feed crafts.
 
@@ -82,7 +82,7 @@ The user chose (3 Dec 2026) to split 2c: **part 1 detection**, checked in game, 
 
 **Part 1, built** (spec: "Phase 2c part 1 [impl]"): `Planner/Holdings.lua` (pure: tally, merge, sellable filter, recipes, cooldowns), `Core/Detect.lua` (events → readings saved per character), Compat readers (`ContainerSlots`, `BagIds`, `BankIds`, `InboxContents`, `Professions`, `ProfessionWindow`, `RecipeCooldown`, `SpellName`, `ItemClass`, `Listen`), `/fahp status` lines, `/fahp held [name]`, `/fahp recipes`. 94 Lua tests (new: `tests/test_holdings.lua`, and a smoke test walking bags, bank, mail, professions, the Alchemy window, a transmute cast, a linked window). API shapes came from the client's own source (`Gethe/wow-ui-source`, branch `forever`: Forever's UI has `Camelot/` variants; bank tabs, retail Professions frame, `GetProfessions` returning first aid in the archaeology slot).
 
-**In-game checklist for part 1** (`/fahp debug` on first; copy the addon over and `/reload`):
+**Part 1 verified in game 3 Dec 2026** (the user: "all works as far as I can tell"; the individual readings, e.g. Alchemy's skill line id 171, weren't reported back). Its checklist, for reference:
 
 1. `/fahp status`: a "Held:" line with your bags (count and kinds), "bank not seen yet", "mailbox not seen yet"; "Trade goods and consumables: N kinds, worth about X at your AH"; "Professions: Alchemy a/b, Herbalism c/d"; "Alchemy recipes: open its window once"; no Herbalism recipes line. `/fahp debug` lists any events the client rejected: report them.
 2. `/fahp held`: your herbs and potions with counts and "(bags n)"; gear isn't listed, only counted in the gray last line. Check a random-suffix green isn't listed and a soulbound item isn't either.
@@ -94,13 +94,23 @@ The user chose (3 Dec 2026) to split 2c: **part 1 detection**, checked in game, 
 8. Learn a new recipe (optional): debug "learned recipe ...".
 9. Log in another character: `/fahp status` on it lists the first one's gold under "Gold on your other characters".
 
-**Part 2 plan** (not started; design notes, to confirm against the spec's step types):
+**Part 2, built 3 Dec 2026** (spec: "Phase 2c part 2 [impl]"): held sales and crafts in `Candidates.lua` (`EvaluateHeld`, `EvaluateCraft`, `FromHoldings`), packing with a shared held pool and reagent offsets in `Plans.lua`, Collect / Buy from vendor / Craft steps, their tracking in `UI/StepPanel.lua` (casts via `UNIT_SPELLCAST_SUCCEEDED`), plan window rows, `Core.lua` feeding `held`, `known`, `ready`, `reserve`. The fixture gained Minor Healing Potion (2330: Peacebloom, Silverleaf, Empty Vial from a vendor). 103 Lua tests, including `tests/test_crafting.lua` and a smoke test walking collect → AH → vials → 60 casts → posts. Decisions made along the way (from first tries on the fixture): herbs held go into potions before being sold raw; no vendor sale of a held item the AH pays more for; no buying more of an item you hold to sell.
 
-- Env gets `held` (Holdings.Merge minus units reserved by carried-over steps), `known` (Holdings.Known), `cooldowns`. Held sellable units become sell candidates with cost 0 (gold gained = profit; selling them competes with crafting from them through a shared per-item pool in `pick`).
-- Craft candidates per known recipe with an output item: reagents from held units first, then vendor (`static.vendorBuy`, e.g. vials), then the AH depth curve; output sold at own AH / Blackwater / vendor through the same sale model. Crafts may share a reagent buy (cost from the depth curve offset by units already planned); per-reagent max buy price scaled from the craft's margin. Cooldown recipes: one cast if ready now, one per cooldown category.
-- Steps: buy reagents (merged per item), "Buy from vendor" for vendor reagents, collect mail, **Craft** (tracked by `UNIT_SPELLCAST_SUCCEEDED` of the recipe spell, or output units gained), then post. Convert is skipped (no Enchanting / Lockpicking here; smelting is a recipe).
-- Replan from holdings: held items are planned directly; record buy cost per item (`chars.basis`) for break-even floors; keep carry-over only for bought units not yet seen in bags or mail.
-- Multi-character plans stay out (per-character data is saved for later).
+**In-game checklist for part 2** (`/fahp debug` on; copy the addon over, `/reload`; open the bank, the mailbox and Alchemy once first, so holdings and recipes are current):
+
+1. `/fahp plans`: plans now include your held herbs and potions and Alchemy crafts where they pay. Look for "Collect N items from your bank" first when the plan uses banked items, "Craft N x <potion>" rows (turquoise), "Buy N x Crystal Vial ... each" (from a vendor), "47 h cd" on a transmute. Strengths may say "Uses N items you already hold" / "N crafts from your recipes". Report anything that looks wrong: selling herbs you'd rather craft, crafts that look unprofitable, steps out of order.
+2. Hover a Craft row: its reagents. Hover a post of a crafted item: the break-even ("not below") should cover the reagents.
+3. Follow a plan with a craft. Collect step (if any): take the items out of the bank; the step finishes when they're in your bags.
+4. Buy the reagents at the AH as before (they arrive by mail), collect them from the mailbox.
+5. Buy from vendor step: open a vendor that sells the vial, buy them; it finishes at the planned count.
+6. Craft step: the panel shows CASTS / MAKES / COOLDOWN and "In bags: a/b <reagent>" (yellow when short). Craft in the Alchemy window: debug "craft cast n for step k"; "Crafted n of m" rises; it finishes at m. Crafting all at once with the window's "Create All" should count each cast.
+7. Post the crafted items: their post step comes next.
+8. Transmute (if you know one and it's ready): one cast; afterwards `/fahp recipes` shows its cooldown and Replan leaves it out.
+9. Replan mid-plan: posts of items you bought or crafted carry over (after the trip step), and the new plan doesn't sell those units twice.
+
+Watch for: a "Craft" step whose spell id doesn't match the window's (casts not counted: then recipe ids aren't spell ids on Forever), vendor reagents not sold by any vendor near you (the vendor-items list in `packages/shared/src/vendor-items.ts` is a guess per item), plans too eager to craft on thin sale data ("learning" risk applies).
+
+Next after part 2: **2d** investments (leveling, learning recipes) + scheduling (cooldown reminders, waits), and Farm steps for herbs (needs seed farming rates).
 
 ## Verified platform facts worth knowing up front
 
