@@ -424,7 +424,7 @@ function ns.BuildPlans(force)
     local run = state.run
     for _, s in ipairs(run and run.steps or {}) do
         if (s.type == "post" or s.type == "vendor") and s.status == "todo" and s.key and not ns.Run.Blocker(run, s) then
-            reserve[s.key] = (reserve[s.key] or 0) + math.max(0, s.qty - s.done)
+            reserve[s.key] = (reserve[s.key] or 0) + math.max(0, ns.Run.Sellable(run, s) - s.done)
         end
     end
     for k, n in pairs(reserve) do
@@ -432,11 +432,12 @@ function ns.BuildPlans(force)
     end
     table.sort(reserveKeys)
     local now = Compat.Now()
-    local ready, readyKeys = {}, {}
+    -- Recipes on cooldown: plans may cast them once ready, within their window (2d).
+    local readyAt, readyKeys = {}, {}
     for _, c in ipairs(ns.Holdings.Cooldowns(state, data, now)) do
         if c.left and c.left > 0 then
-            ready[c.spellId] = false
-            readyKeys[#readyKeys + 1] = c.spellId
+            readyAt[c.spellId] = c.readyAt
+            readyKeys[#readyKeys + 1] = c.spellId .. "@" .. c.readyAt
         end
     end
     local key = table.concat({ tostring(data.generatedAt), tostring(own.id), tostring(neutral and neutral.id),
@@ -466,7 +467,8 @@ function ns.BuildPlans(force)
         held = ns.Holdings.Merge(state, ForeverAHPlannerDB.warband),
         reserve = reserve,
         known = ns.Holdings.Known(state),
-        ready = ready,
+        readyAt = readyAt,
+        now = now,
     }
     local parts = { string.format("Data %s old, %d day%s of history", DataFile.FormatAge(check.age),
         env.historyDays, env.historyDays == 1 and "" or "s") }

@@ -1,6 +1,6 @@
 # Handoff: phase 2 in progress
 
-Updated 3 Dec 2026: 2a, 2b, 2s, per-item risk and **2c (detection + crafting) done and in use in game; 2d is next**. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the **[impl]** notes for 2a, 2b, 2s and 2c). It is a snapshot; the spec is the source of truth.
+Updated 3 Dec 2026: 2a, 2b, 2s, per-item risk and **2c (detection + crafting) done and verified in game; 2d part 1 (scheduling, recurring cooldowns, learning cap) built, awaiting the in-game check**. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the **[impl]** notes for 2a, 2b, 2s and 2c). It is a snapshot; the spec is the source of truth.
 
 ## Where things stand
 
@@ -81,12 +81,27 @@ Split by the user into two parts, both committed (`a410bca`, `b81f4d2`). Spec: "
 - **Part 1, detection** (verified in game): `Planner/Holdings.lua` (pure), `Core/Detect.lua` (events), Compat readers. Gold, bags, bank tabs, warband bank, mailbox, professions, known recipes (from the profession window; recipe ids are spell ids, confirmed: all 41 of the user's Alchemy recipes match the data file), cooldowns (window + own casts). `/fahp status`, `/fahp held [name]`, `/fahp recipes`. API shapes came from the client's own source (`Gethe/wow-ui-source`, branch `forever`; Forever's UI has `Camelot/` variants). To fetch more of it, a Node script with `fetch` against `raw.githubusercontent.com/Gethe/wow-ui-source/forever/<path>` works (no `gh` CLI installed).
 - **Part 2, crafting and planning from holdings** (in use in game, fixed from the user's reports): held sales (trade goods and consumables only, the user's rule) and crafts from known recipes in `Candidates.lua`, a shared held pool and reagent offsets in `Plans.lua`, Get (collect) / Buy from vendor / Craft steps, Replan from holdings with the followed plan's units reserved.
 - **Fixes after first use (3 Dec 2026):** reagent and vendor buys show their craft's risk; "Collect" became "Get" (cut off in the action column); casting a recipe counts toward its Craft step even while that step waits for buys, and Menu > Do step now works on waiting steps; a reagent buy finished short shrinks the crafts using it in plan order; the Get tooltip lists one item per line (a tooltip's first line doesn't wrap); the step panel's message area scrolls, and its item lists (Get, Craft reagents, Take with you) are rows like the plan window's, with the list title fixed above the scroll area.
-- **Not yet confirmed in game:** casts counted by the out-of-order fix, short reagent buys shrinking crafts (plans followed before that fix need a Replan), the panel's scrolling and rows. Ask the user how these went.
+- **Confirmed in game by the user (3 Dec 2026):** casts counted by the out-of-order fix, short reagent buys shrinking crafts, the panel's scrolling and rows.
 - **The user's main character, Furry** (Roleplay Alliance), from their saved variables 3 Dec 2026: Alchemy 280/300 (41 recipes), Herbalism 225/300, First Aid 225/225 (14), Cooking 140/225 (14), Fishing 131/225. Saved variables are readable at `/Applications/World of Warcraft/_forever_/WTF/Account/<account>/SavedVariables/ForeverAHPlanner.lua` (written at `/reload` or logout); loading it plus the data file into the pure planner with LuaJIT reproduces the user's plans offline (that's how the transmute question below was answered).
 
-## Next: 2d (investments + scheduling)
+## 2d part 1 (scheduling + recurring cooldowns + learning cap): built 3 Dec 2026
 
-Spec: "Investments", "Plan structure: a scheduled dependency graph", step types Level profession / Learn recipe / Recurring cooldown / Farm / Wait. Suggest splitting it like 2c and asking the user which part first:
+The user split 2d and chose this part first, and chose "cap while learning" for the bulk-buy question. Spec: "Phase 2d part 1 [impl]" under Addon. 108 Lua tests pass, including a smoke test of cast, wait, reminder and second cast. On the real file and Furry's saved variables (1 day of history), the quickest plan's profit drops from 36g to 24g under the learning cap; Iron to Gold appears as 14 casts over the quickest plan's 7-day window, sold to a vendor; Arcanite (31 h left on its cooldown then) wasn't picked.
+
+**In-game checklist** (copy the addon over, `/reload`):
+
+1. `/fahp plans`: a plan with a transmute shows "Craft 2 x Arcanite Bar" (or more Gold Bars) with "47 h cd", or "in 31 h" in yellow when its cooldown is running; the row tooltip says "Cast once each time its 47 h cooldown ends".
+2. Follow it. A ready cooldown cast is the first step (before the trip to the AH, if its reagents are in your bags). The panel says "Cast it now, then again each time it's ready (every 47 h)".
+3. Cast it: "Crafted 1 of 2", the plan moves on, and the bar's post opens (only the bar made). Done on that post before the second cast keeps it open.
+4. With everything else done: chat "Nothing to do until Transmute: Arcanite is ready in ...", and the panel shows the craft with that line. Browsing it with < > shows "cooldown ready in ...".
+5. For a 1 h cooldown (Iron to Gold): after the hour, chat "Ready: Transmute: Iron to Gold is off cooldown. Step N: ..." and the panel switches to it. After a logout past the cooldown, the same line appears at login.
+6. Plans are smaller while data is learning (a third of the usual share today, two thirds once the file says 2 days of history).
+
+Open questions for the user: the play model behind short cooldowns (one session a day of the session setting; `/fahp set session` raises it); whether reminders should also cover known cooldowns outside the followed plan.
+
+## Next: 2d part 2 (investments) and farming
+
+Spec: "Investments", step types Level profession / Learn recipe / Farm. The original split (scheduling + cooldowns is done):
 
 - **Scheduling + recurring cooldowns** (uses data already in hand): order ready steps by the spec's rules (start clocks first, critical path, unlock gold early, batch by place); Wait / checkpoint steps; repeat casts of a cooldown recipe within the plan window (today a plan casts each recipe once: Iron to Gold has a 1 h cooldown and could repeat hourly) and reminders when a cooldown is ready (Arcanite 47 h).
 - **Investments**: leveling a profession (the data file has each recipe's yellow and gray skill levels; the orange level and skill-up odds are not in any data: verify the classic rule in game), learning recipes (trainer costs and recipe sources aren't in any data: the spec plans to record trainer and merchant windows the addon sees), payback periods, the "open to changing professions" setting.

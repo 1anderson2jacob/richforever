@@ -198,8 +198,15 @@ function Style.StepText(step, opts)
             notes[#notes + 1] = "makes " .. step.makes
         end
         notes[#notes + 1] = "in your profession window"
-        if step.cooldown then
+        if step.recurring then
+            notes[#notes + 1] = "one cast each time it's ready, every " .. Style.Hours(step.cooldown)
+        elseif step.cooldown then
             notes[#notes + 1] = Style.Hours(step.cooldown) .. " cooldown"
+        end
+        local wait = step.status ~= "done" and step.readyAt and step.readyAt - Compat.Now()
+        if wait and wait > 0 then
+            notes[#notes + 1] = (step.done and step.done > 0 and "next" or "first") .. " cast in "
+                .. DataFile.FormatAge(wait)
         end
         return string.format("%s %d x %s  %s", Style.Action("craft"), step.qty, item,
             Style.Gray("(" .. table.concat(notes, ", ") .. ")"))

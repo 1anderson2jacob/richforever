@@ -52,9 +52,25 @@ local function currentRun()
     return state and state.run
 end
 
+--- The step to do now (nil when the plan is finished or only waits for a cooldown), and the
+--- run. The run's cooldown crafts take the character's cooldowns first (Detect reads them).
 local function currentStep()
     local run = currentRun()
-    return run and ns.Run.Current(run), run
+    if not run then
+        return nil, nil
+    end
+    ns.Run.SyncCooldowns(run, ns.CharState().cooldowns)
+    return ns.Run.Current(run, Compat.Now()), run
+end
+
+--- "Transmute: Arcanite" (the recipe's spell), else the item it makes.
+local function recipeText(step)
+    return Compat.SpellName(step.spellId) or Style.ItemText(step.itemId)
+end
+
+--- "in 14 h", "in 25m": time until a cooldown ends.
+local function inTime(seconds)
+    return "in " .. ns.DataFile.FormatAge(seconds)
 end
 
 local placeName = Style.PlaceName
@@ -166,17 +182,81 @@ local DONE_VERB = { buy = "bought", post = "posted", vendor = "sold", vendorbuy 
     collect = "collected" }
 
 local render
+local advanced
+local reminder = { at = nil, token = 0 } -- the cooldown the reminder timer waits for
+
+local scheduleReminder
+
+--- The timer for a cooldown ending at `at` ran: if a followed plan's cooldown craft is ready,
+--- say so in chat (it becomes the step, Run.Current puts it first); if the cooldown moved (a
+--- cast of another recipe in its category), wait for the new time.
+local function remind(at)
+    reminder.at = nil
+    local _, run = currentStep()
+    if not run then
+        return
+    end
+    local now = Compat.Now()
+    for _, s in ipairs(run.steps) do
+        if s.type == "craft" and s.cooldown and s.status == "todo" and s.readyAt == at
+            and not ns.Run.WaitLeft(s, now) then
+            Compat.Print(string.format("|cff40e0d0Ready:|r %s is off cooldown. Step %d: %s", recipeText(s), s.index,
+                StepPanel.Instruction(s)))
+            advanced()
+            render()
+            return
+        end
+    end
+    local waiting = ns.Run.NextWait(run, now)
+    if waiting and waiting.readyAt ~= at then
+        scheduleReminder()
+    end
+end
+
+--- Set a timer for the followed plan's next cooldown (one at a time; a newer one replaces it).
+--- Timers don't survive a logout: at login the step is simply ready, and Run.Current puts it
+--- first.
+scheduleReminder = function()
+    local run = currentRun()
+    local step, left = nil, nil
+    if run then
+        step, left = ns.Run.NextWait(run, Compat.Now())
+    end
+    if not step then
+        reminder.at = nil
+        return
+    end
+    if reminder.at == step.readyAt then
+        return
+    end
+    local at = step.readyAt
+    reminder.at = at
+    reminder.token = reminder.token + 1
+    local mine = reminder.token
+    Compat.After(left + 1, function()
+        if mine == reminder.token then
+            remind(at)
+        end
+    end)
+end
 
 --- The current step changed: new baseline, announce it, forget old live results.
-local function advanced()
-    local step = currentStep()
+advanced = function()
+    local step, run = currentStep()
     live, note = nil, nil
     rebase(step)
     if step then
         announce(step)
-    elseif currentRun() then
-        Compat.Print("Plan finished. Menu > Replan (step panel) for a new one.")
+    elseif run then
+        local waiting, left = ns.Run.NextWait(run, Compat.Now())
+        if waiting then
+            Compat.Print(string.format("Nothing to do until %s is ready %s (step %d). Chat will remind you.",
+                recipeText(waiting), inTime(left), waiting.index))
+        else
+            Compat.Print("Plan finished. Menu > Replan (step panel) for a new one.")
+        end
     end
+    scheduleReminder()
     if ns.PlanWindow then
         ns.PlanWindow.Render() -- its "following" count
     end
@@ -220,7 +300,7 @@ local function checkListings(run, step, itemId, rows, full, current)
     elseif step.type == "post" then
         local check = ns.Live.CheckPost(step, rows)
         live = { index = step.index, check = check, mixed = mixed, full = full,
-            deposit = Compat.CommodityDeposit(itemId, math.max(1, step.qty - step.done), step.hours or 24) }
+            deposit = Compat.CommodityDeposit(itemId, math.max(1, ns.Run.Sellable(run, step) - step.done), step.hours or 24) }
     end
 end
 
@@ -286,7 +366,8 @@ local function liveLines(step)
             lines[1] = "|cffff5555Live:|r none listed. Skip, or wait for new listings."
         end
     elseif step.type == "post" then
-        local left = math.max(0, step.qty - step.done)
+        local run = currentRun()
+        local left = math.max(0, (run and ns.Run.Sellable(run, step) or step.qty) - step.done)
         if not c.ok then
             lines[#lines + 1] = string.format("|cffff5555Live:|r lowest is %s, under your break-even %s.",
                 money(c.lowest), money(step.minPrice or 0))
@@ -334,17 +415,23 @@ function StepPanel.Elsewhere(run, step)
     return string.format("%s is for step %d.", name, step.index)
 end
 
---- The step the panel shows: the one browsed to with ‹ ›, else the current one.
+--- The step the panel shows: the one browsed to with ‹ ›, else the current one. When nothing
+--- is to be done now but a cooldown craft waits, that craft stands in for the current step
+--- (Done and Skip act on it; its lines say when it's ready).
 local function shownStep()
     local current, run = currentStep()
     if run and viewing and run.steps[viewing] then
         return run.steps[viewing], run, current
     end
     viewing = nil
+    if run and not current then
+        current = ns.Run.NextWait(run, Compat.Now())
+    end
     return current, run, current
 end
 
---- A step's state, for browsing: done, skipped, ready, or waiting for an earlier step.
+--- A step's state, for browsing: done, skipped, ready, waiting for an earlier step or for its
+--- cooldown.
 local function statusText(run, step)
     if step.status == "done" then
         return "|cff20ff20done|r"
@@ -354,6 +441,10 @@ local function statusText(run, step)
     local blocker = ns.Run.Blocker(run, step)
     if blocker then
         return Style.Yellow("waiting for step " .. blocker.index)
+    end
+    local left = ns.Run.WaitLeft(step, Compat.Now())
+    if left then
+        return Style.Yellow("cooldown ready " .. inTime(left))
     end
     return "ready"
 end
@@ -379,7 +470,7 @@ local function messageLines(run, step, current)
                 placeName(step.where), placeName(side))
         else
             local inBags = step.type == "post" and Compat.ItemCount(step.itemId) or 0
-            if step.type == "post" and inBags < step.qty - step.done then
+            if step.type == "post" and inBags < ns.Run.Sellable(run, step) - step.done then
                 lines[#lines + 1] = string.format("|cffffcc00Only %d in your bags:|r collect your purchases from the"
                     .. " mailbox.", inBags)
             end
@@ -392,6 +483,14 @@ local function messageLines(run, step, current)
     elseif step.type == "vendorbuy" and not merchantOpen then
         lines[#lines + 1] = "Open a vendor that sells it: trade goods vendors, or your profession's supplier."
     elseif step.type == "craft" then
+        local wait = ns.Run.WaitLeft(step, Compat.Now())
+        if wait then
+            lines[#lines + 1] = Style.Yellow(string.format("%s is ready %s.", recipeText(step), inTime(wait)))
+                .. " Nothing else to do until then; chat reminds you."
+        elseif step.recurring then
+            lines[#lines + 1] = string.format("Cast it now, then again each time it's ready (every %s).",
+                Style.Hours(step.cooldown))
+        end
         -- Reagents in your bags for the casts left.
         local left, short = step.qty - step.done, false
         list = { title = string.format("Reagents for %d cast%s, in your bags:", left, left == 1 and "" or "s"),
@@ -406,7 +505,9 @@ local function messageLines(run, step, current)
         if short then
             lines[#lines + 1] = Style.Yellow("Short of reagents: collect your purchases from the mailbox.")
         end
-        lines[#lines + 1] = "Craft them in your profession window; each cast counts."
+        if not wait then
+            lines[#lines + 1] = "Craft them in your profession window; each cast counts."
+        end
     elseif step.type == "collect" then
         -- What's still to take (units gained in bags since the step began count as taken); the
         -- lines scroll when the list is long.
@@ -1014,7 +1115,7 @@ function StepPanel.Following()
         return nil
     end
     local finished, total = ns.Run.Counts(run)
-    local current = ns.Run.Current(run)
+    local current = currentStep()
     return { kind = run.kind, title = run.title, finished = finished, total = total, steps = run.steps,
         current = current and current.index, run = run }
 end
@@ -1135,11 +1236,18 @@ function StepPanel.ToggleShown()
     end
 end
 
---- At login: open unless you closed it last time.
+--- At login: open unless you closed it last time. A cooldown the plan waited for that ended
+--- while you were away is said in chat; one still running gets its reminder timer.
 function StepPanel.OnLogin()
     if not ui().stepHidden then
         showPanel()
     end
+    local step = currentStep()
+    if step and step.type == "craft" and step.cooldown and step.readyAt then
+        Compat.Print(string.format("|cff40e0d0Ready:|r %s is off cooldown. Step %d: %s", recipeText(step), step.index,
+            StepPanel.Instruction(step)))
+    end
+    scheduleReminder()
 end
 
 function StepPanel.IsShown()
@@ -1287,6 +1395,11 @@ function handlers.UNIT_SPELLCAST_SUCCEEDED(unit, _, spellId)
     track.sources.cast = (track.sources.cast or 0) + 1
     debug(string.format("craft cast %d for step %d", track.sources.cast, step.index))
     recount()
+    ns.Run.Cast(step, Compat.Now()) -- a recurring craft's next cast waits for the cooldown
+    if step.status == "todo" and ns.Run.WaitLeft(step, Compat.Now()) then
+        advanced() -- on to what's next while the cooldown runs
+        render()
+    end
 end
 
 --- Commodity bought: the window's buy dialog holds the item and quantity it just confirmed.

@@ -1377,7 +1377,7 @@ return function(t)
         t.eq(plain(GameTooltip.lines[1]), "Get 20 items from your bank")
         t.eq(plain(GameTooltip.lines[2]), "20 x item 765")
         t.truthy(rowWith(planRows(), "Craft 60 x item 118"), "the potion craft")
-        t.truthy(rowWith(planRows(), "Craft 1 x item 12360 .*47 h cd"), "the transmute, with its cooldown")
+        t.truthy(rowWith(planRows(), "Craft 2 x item 12360 .*47 h cd"), "the transmute, cast twice, with its cooldown")
         t.truthy(rowWith(planRows(), "Buy 60 x item 3371 4c each"), "vials from a vendor")
         click("Follow")
         local run = ForeverAHPlannerDB.chars["Tester-"].run
@@ -1390,7 +1390,7 @@ return function(t)
         t.eq(run.steps[1].status, "done")
         t.truthy(chatHas(chat, "Step 1 done: collected 20%."))
         -- Casting the transmute while its step still waits for its bars to be bought (you had
-        -- them already): the cast counts, the step is done, plan order resumes.
+        -- them already): the cast counts; the second waits 47 h, so plan order resumes.
         local transmute
         for _, s in ipairs(run.steps) do
             if s.type == "craft" and s.spellId == 17187 then
@@ -1399,17 +1399,18 @@ return function(t)
         end
         t.truthy(ns.Run.Blocker(run, transmute), "waiting for its bars")
         fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 17187)
-        t.eq(transmute.status, "done")
-        t.eq(ns.Run.Current(run).type, "travel", "back to the trip to the AH")
+        t.eq({ transmute.status, transmute.done }, { "todo", 1 })
+        t.eq(transmute.readyAt, GetServerTime() + 169200)
+        t.eq(ns.Run.Current(run, GetServerTime()).type, "travel", "back to the trip to the AH")
         world.npc = "Alliance"
         fire("AUCTION_HOUSE_SHOW")
         -- Through the buys and posts with Done, up to the vendor's vials.
         local guard = 0
-        while ns.Run.Current(run).type ~= "vendorbuy" and guard < 30 do
+        while ns.Run.Current(run, GetServerTime()).type ~= "vendorbuy" and guard < 30 do
             click("Done")
             guard = guard + 1
         end
-        local vials = ns.Run.Current(run)
+        local vials = ns.Run.Current(run, GetServerTime())
         t.truthy(panelText():find("Open a vendor that sells it"), panelText())
         fire("MERCHANT_SHOW")
         world.bags[3371] = 60
@@ -1418,8 +1419,8 @@ return function(t)
         t.eq(vials.status, "done")
         -- The crafts: each cast of the recipe counts.
         local crafted = 0
-        while ns.Run.Current(run) and ns.Run.Current(run).type == "craft" do
-            local step = ns.Run.Current(run)
+        while ns.Run.Current(run, GetServerTime()) and ns.Run.Current(run, GetServerTime()).type == "craft" do
+            local step = ns.Run.Current(run, GetServerTime())
             if step.itemId == 118 then
                 t.truthy(panelText():find("CASTS"), panelText())
                 t.truthy(panelText():find("Reagents for 60 casts, in your bags:"), panelText())
@@ -1438,15 +1439,16 @@ return function(t)
         end
         t.eq(crafted, 1, "the potions; the transmute was done earlier")
         t.truthy(chatHas(chat, "done: crafted 60%."))
-        t.eq(ns.Run.Current(run).type, "post")
-        -- The transmute's cooldown started, so new plans leave it out; and the 60 potions in
-        -- your bags are already being posted by the followed plan, so new plans don't sell them.
+        t.eq(ns.Run.Current(run, GetServerTime()).type, "post")
+        -- The transmute's cooldown started, so new plans cast it only once it's ready; and the 60
+        -- potions in your bags are already being posted by the followed plan, so new plans don't
+        -- sell them.
         world.containers[1] = { item(118, 60) }
         fire("BAG_UPDATE_DELAYED")
         t.eq(ns.CharState().bags.items["118"].n, 60)
         local result = ns.BuildPlans(true)
         for _, c in ipairs(result.plans.most.actions) do
-            t.truthy(c.spellId ~= 17187, "on cooldown")
+            t.truthy(c.spellId ~= 17187 or c.readyIn == 169200, "waits for its cooldown")
             t.truthy(not (c.kind == "held" and c.key == "118"), "reserved by the followed plan")
         end
         -- Without a followed plan nothing is reserved: new plans sell the potions you hold.
@@ -1457,5 +1459,62 @@ return function(t)
             sells = sells or (c.kind == "held" and c.key == "118")
         end
         t.truthy(sells, "without the plan, held potions are for sale")
+    end)
+    t.it("a recurring transmute: cast, wait with the panel saying when, a reminder, cast again", function()
+        local ns, chat = setup(100 * 10000)
+        local now = GetServerTime()
+        GetServerTime = function() return now end
+        queuedTimers()
+        local function item(id, count)
+            return { itemID = id, stackCount = count, isBound = false,
+                hyperlink = "|cffffffff|Hitem:" .. id .. "::::::::60:::::::::|h[x]|h|r" }
+        end
+        -- Bars and crystals for two casts in your bags; you know Transmute: Arcanite, ready now.
+        world.containers[0] = { item(12359, 2), item(12363, 2) }
+        world.bags[12359], world.bags[12363] = 2, 2
+        fire("BAG_UPDATE_DELAYED")
+        world.trade = { skillLine = 171, name = "Alchemy", rank = 280, max = 300, recipes = { [17187] = true } }
+        world.recipeCooldowns[17187] = 0
+        fire("TRADE_SKILL_SHOW")
+        flush(10) -- the recipes are read a moment after the window opens
+        local plan = ns.BuildPlans(true).plans.most
+        ns.StepPanel.Start(plan)
+        local run = ns.CharState().run
+        local transmute, post
+        for _, s in ipairs(run.steps) do
+            if s.spellId == 17187 then
+                transmute = s
+            elseif s.type == "post" and s.key == "12360" then
+                post = s
+            end
+        end
+        t.eq({ transmute.qty, transmute.recurring }, { 2, true })
+        t.eq(ns.Run.Current(run, now), transmute, "the cast starts its clock first")
+        t.truthy(panelText():find("then again each time it's ready %(every 47 h%)"), panelText())
+        fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 17187)
+        t.eq(transmute.done, 1)
+        t.truthy(ns.Run.Current(run, now) ~= transmute, "on with the plan")
+        t.eq(timers[#timers][1], 169201, "a reminder when the cooldown ends")
+        t.eq(ns.Run.Blocker(run, post), nil, "the first bar can be posted")
+        -- Do everything else; then the panel shows the transmute and when it's ready.
+        local guard = 0
+        while ns.Run.Current(run, now) and guard < 40 do
+            click("Done")
+            guard = guard + 1
+        end
+        t.eq({ post.status, post.done }, { "todo", 1 }, "Done on the post counts the bar made so far; it stays open")
+        t.truthy(chatHas(chat, "Nothing to do until Transmute: Arcanite is ready in"), chat[#chat])
+        t.truthy(panelText():find("Craft 2 x"), panelText())
+        t.truthy(panelText():find("Transmute: Arcanite is ready in 1d"), panelText())
+        -- 47 h later the reminder fires and the cast is the step again.
+        now = now + 169200
+        flush()
+        t.truthy(chatHas(chat, "Ready:.* Transmute: Arcanite is off cooldown%. Step " .. transmute.index), chat[#chat])
+        t.eq(ns.Run.Current(run, now), transmute)
+        fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 17187)
+        t.eq(transmute.status, "done")
+        t.eq(ns.Run.Current(run, now), post, "then the second bar's post")
+        click("Done")
+        t.eq(post.status, "done")
     end)
 end

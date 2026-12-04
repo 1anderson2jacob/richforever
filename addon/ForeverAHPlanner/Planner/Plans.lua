@@ -22,6 +22,13 @@ Plans.MAX_ACTIONS = 20
 -- (/fahp set travel).
 Plans.TRAVEL_MINUTES = 8
 Plans.QUICKEST_WINDOWS = { 1, 2, 3, 5, 7 } -- days tried, shortest first
+-- The quickest plan scores profit per day until the gold is in hand (c.goldDays: the last cast,
+-- the sale, an hour in the mail for AH gold), counting every action as at least this long: an
+-- 8 h auction, the shortest post the planner makes (Market.SHORT_POST_HOURS; the user, 3 Dec
+-- 2026). Counted as 0 days, a vendor sale's score dwarfed far bigger AH sales of the same item
+-- (3 Dec 2026: Gold Bars from Iron to Gold went to a vendor for 33s instead of the AH for 71s
+-- after risk).
+Plans.QUICKEST_MIN_DAYS = 8 / 24
 Plans.SHORT_DAYS = 2 -- selling window for the low-risk and per-hour plans
 Plans.LOWRISK = { minSellThru = 0.5, maxVol = 0.15, minConf = 0.3, capitalShare = 0.25 }
 
@@ -78,7 +85,9 @@ local function pick(ctx, cands, score, limits)
         state.pool[key] = { all = p.all, sell = p.sell }
     end
     local cooldowns = {}
-    local plan = { actions = {}, profit = 0, risk = 0, capital = 0, minutes = 0, days = 0, neutral = false }
+    -- days: the slowest sale (risk, "slow sellers"); goldDays: when all the gold is in hand.
+    local plan = { actions = {}, profit = 0, risk = 0, capital = 0, minutes = 0, days = 0, goldDays = 0,
+        neutral = false }
     local buys, sells = {}, {}
     for _, entry in ipairs(order) do
         if #plan.actions >= (limits.maxActions or Plans.MAX_ACTIONS) then
@@ -112,6 +121,7 @@ local function pick(ctx, cands, score, limits)
                 plan.capital = plan.capital + c.capital
                 plan.minutes = plan.minutes + c.minutes + travel
                 plan.days = math.max(plan.days, c.days)
+                plan.goldDays = math.max(plan.goldDays, c.goldDays)
                 plan.neutral = plan.neutral or c.neutral
                 buys[buyKey] = true
                 if c.sink ~= "vendor" then
@@ -139,12 +149,14 @@ local function pick(ctx, cands, score, limits)
 end
 
 --- Steps in the order you'd walk them: collect what the plan uses from your bank and mailbox;
---- at your faction AH buy everything (flips and reagents), post what sells there and vendor
---- what goes to a vendor; buy vendor reagents; craft; post and vendor what you crafted; then at
---- Blackwater post what you brought, buy, post and vendor; back home, post what you bought
---- there. `held` (Holdings.Merge) says where held units are: bags first, then the mailbox,
---- then the bank.
-local function layoutSteps(plan, held)
+--- at your faction AH post what you hold first (its sell clock starts), then buy everything
+--- (flips and reagents), post what sells there and vendor what goes to a vendor; buy vendor
+--- reagents; craft; post and vendor what you crafted; then at Blackwater post what you brought,
+--- buy, post and vendor; back home, post what you bought there. `held` (Holdings.Merge) says
+--- where held units are: bags first, then the mailbox, then the bank. A craft with a cooldown
+--- that isn't ready yet waits for it (`readyAt`, from `now`); one cast more than once is
+--- `recurring` (Run waits out the cooldown between casts).
+local function layoutSteps(plan, held, now)
     local steps = {}
     local function add(step)
         steps[#steps + 1] = step
@@ -265,7 +277,9 @@ local function layoutSteps(plan, held)
             break
         end
     end
-    -- Buys come first (posts depend on them); posts right after, so sell clocks start early.
+    -- Start clocks first: what you hold is posted before anything is bought. Bought items
+    -- arrive by mail on Forever, so their posts come after all the buys (one mailbox trip).
+    each(function(c) return isHeld(c) and c.sink == "own" end, sell)
     each(function(c) return c.src == "own" end, buy)
     -- Reagents for every craft, one buy step per item at the strictest max price.
     local merged, order = {}, {}
@@ -293,7 +307,7 @@ local function layoutSteps(plan, held)
             price = m.maxBuy, avgBuy = m.cost / m.qty, gold = -m.cost, reagent = true, risk = m.risk })
     end
     each(function(c) return c.src == "own" and c.sink ~= "neutral" end, sell)
-    each(function(c) return isHeld(c) and c.sink ~= "neutral" end, sell)
+    each(function(c) return isHeld(c) and c.sink == "vendor" end, sell)
     -- Vendor reagents (vials and the like), one step per item.
     local vendorItems, vendorOrder = {}, {}
     each(isCraft, function(c)
@@ -331,6 +345,7 @@ local function layoutSteps(plan, held)
         end
         craftStep[c] = add({ type = "craft", where = "any", action = c, key = c.key, itemId = c.itemId,
             spellId = c.spellId, qty = c.crafts, perCraft = c.perCraft, makes = c.qty, cooldown = c.cooldown,
+            recurring = (c.cooldown and c.crafts > 1) or nil, readyAt = c.readyIn and (now or 0) + c.readyIn or nil,
             reagents = reagents, gold = 0, depends = deps, risk = c.riskInfo })
     end)
     each(function(c) return isCraft(c) and c.sink ~= "neutral" end, sell)
@@ -423,8 +438,8 @@ local function describe(kind, plan, env)
     if crafts > 0 then
         facts[#facts + 1] = { "craft", string.format("%d craft%s from your recipes", crafts, crafts == 1 and "" or "s") }
     end
-    if plan.days <= 1 then
-        facts[#facts + 1] = { "fast", "Sells within about " .. hoursText(math.max(plan.days, 0.25)) }
+    if plan.goldDays <= 1 then
+        facts[#facts + 1] = { "fast", "All gold in within about " .. hoursText(plan.goldDays) }
     end
     if plan.minutes <= 15 then
         facts[#facts + 1] = { "quick", string.format("About %d min of play", math.ceil(plan.minutes)) }
@@ -549,7 +564,7 @@ local function finish(kind, plan, env, extra)
     for _, c in ipairs(plan.actions) do
         c.riskInfo = Plans.ActionRisk(c, env)
     end
-    plan.steps = layoutSteps(plan, env.held)
+    plan.steps = layoutSteps(plan, env.held, env.now)
     plan.riskLevel = riskLevel(plan)
     plan.strengths, plan.mainRisk = describe(kind, plan, env)
     for k, v in pairs(extra or {}) do
@@ -563,7 +578,8 @@ end
 ---         sessionMinutes, travelMinutes, historyDays, learningDays, learning, stale,
 ---         skip = { ["key@own|neutral"] = true } (buys not to plan),
 ---         held (Holdings.Merge), reserve ({ [key] = units the followed plan sells already}),
----         known ({ [spellId] = true }), ready ({ [spellId] = false } while on cooldown) }
+---         known ({ [spellId] = true }), ready ({ [spellId] = false }: on cooldown, wait unknown),
+---         readyAt ({ [spellId] = time } while on cooldown), now }
 --- goldTarget is profit to make, not a balance to reach.
 --- Copper throughout; maxCapital 0 means "no cap" (the low-risk plan then uses a quarter of
 --- your gold).
@@ -604,7 +620,7 @@ function Plans.BuildAll(env)
     for _, days in ipairs(Plans.QUICKEST_WINDOWS) do
         local ctx, list = candidatesFor(days)
         local plan = pick(ctx, list, function(c)
-            return adjusted(c) / (c.days + c.minutes / 1440 + 0.05)
+            return adjusted(c) / (math.max(c.goldDays, Plans.QUICKEST_MIN_DAYS) + c.minutes / 1440 + 0.05)
         end, limits({ capital = gold, target = env.goldTarget }))
         quickest = plan
         if plan.profit - plan.risk >= env.goldTarget then

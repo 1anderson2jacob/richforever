@@ -185,14 +185,27 @@ function Market.PostHours(daysToSell)
 end
 
 --- Most units one plan should sell within `days` without moving the market: 25% of expected
---- sales, or a single unit when at least one sale is expected in the window.
-function Market.SellCap(it, days)
+--- sales, or a single unit when at least one sale is expected in the window. `scale` (default
+--- 1) shrinks the share while sale data is learning (Market.LearningScale).
+function Market.SellCap(it, days, scale)
     local expected = it.soldPerDay * days
-    local cap = math.floor(Market.MARKET_SHARE * expected)
+    local cap = math.floor(Market.MARKET_SHARE * (scale or 1) * expected)
     if cap < 1 and expected >= 1 then
         cap = 1
     end
     return cap
+end
+
+Market.LEARNING_MIN_SCALE = 1 / 3
+
+--- How much of the usual sell cap plans take while sale history is short (decided with the
+--- user, 3 Dec 2026: plans bought 180-200 reagents on one day of data): a third of it under
+--- two days of history, two thirds with two, all of it from `learningDays` (3) on.
+function Market.LearningScale(historyDays, learningDays)
+    if not (historyDays and learningDays and learningDays > 0) then
+        return 1
+    end
+    return clamp(historyDays / learningDays, Market.LEARNING_MIN_SCALE, 1)
 end
 
 --- Expected days until `units` sell, between 6 hours and the window.

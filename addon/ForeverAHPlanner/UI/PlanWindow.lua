@@ -82,7 +82,7 @@ local function stats(plan)
             coins(plan.risk) },
         { "CAPITAL", coins(plan.capital) },
         { "YOUR TIME", string.format("%d min", math.ceil(plan.minutes)) },
-        { "SELLS IN", hoursText(plan.days) },
+        { "GOLD IN", hoursText(plan.goldDays or plan.days) }, -- sold, and AH gold through the mail
     }
 end
 
@@ -136,6 +136,10 @@ local function detailLines(step, travelMinutes)
         end
         lines[#lines + 1] = gray("Reagents: " .. table.concat(list, ", ") .. ".")
         lines[#lines + 1] = gray("Collect what you bought from the mailbox first. Each cast is counted.")
+        if step.recurring then
+            lines[#lines + 1] = gray(string.format("Cast once each time its %s cooldown ends; chat reminds you."
+                .. " Its post opens as each cast makes something.", Style.Hours(step.cooldown)))
+        end
     elseif step.type == "travel" and step.where == "neutral" then
         lines[#lines + 1] = gray(string.format("Booty Bay, Gadgetzan or Everlook. Round trip planned at %d min"
             .. " (/fahp set travel).", travelMinutes or 0))
@@ -225,7 +229,13 @@ local function fillRow(row, entry, run, current)
     elseif s.type == "vendor" or s.type == "vendorbuy" then
         row.extra:SetText(gray("each"))
     elseif s.type == "craft" and s.cooldown then
-        row.extra:SetText(gray(Style.Hours(s.cooldown) .. " cd"))
+        -- Waiting for its cooldown: when it's ready; else how often it comes back.
+        local wait = s.status ~= "done" and s.readyAt and s.readyAt - Compat.Now()
+        if wait and wait > 0 then
+            row.extra:SetText(Style.Yellow("in " .. (wait < 3600 and (math.ceil(wait / 60) .. " m") or Style.Hours(wait))))
+        else
+            row.extra:SetText(gray(Style.Hours(s.cooldown) .. " cd"))
+        end
     end
 end
 

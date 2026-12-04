@@ -29,11 +29,56 @@ Candidates.CRAFT_SETUP_MINUTES = 1 -- open the profession window, pick the recip
 Candidates.CRAFT_MINUTES = 0.1 -- per cast (Alchemy casts take about 3 s)
 Candidates.CRAFT_MAX = 200 -- most casts one action plans
 Candidates.MAX_BUY_STRETCH = 2 -- a reagent's max buy price is at most twice its planned marginal price
+Candidates.DAY = 86400
+-- A cooldown cast needs this long left in the window to sell what it makes (DaysToSell's floor).
+Candidates.LAST_CAST_MARGIN = 0.25 * 86400
+Candidates.SESSION_MINUTES = 60 -- one play session a day, when opts.sessionMinutes isn't given
+-- Gold from an AH sale reaches your mailbox an hour after the sale (the user, 3 Dec 2026).
+Candidates.MAIL_DAYS = 1 / 24
+
+--- When the `k`th cast (0 = the first) of a recipe with cooldown `cooldown` happens, in seconds
+--- from now: the same model as Candidates.CooldownCasts (each time it's ready for a day or
+--- more; within one session a day for a shorter one).
+function Candidates.CastAt(cooldown, wait, k, sessionMinutes)
+    wait = wait or 0
+    if cooldown >= Candidates.DAY then
+        return wait + k * cooldown
+    end
+    local perSession = 1 + math.floor((sessionMinutes or Candidates.SESSION_MINUTES) * 60 / cooldown)
+    return wait + math.floor(k / perSession) * Candidates.DAY + (k % perSession) * cooldown
+end
+
+--- Days from now until an action's gold is in hand: the last unit made (`madeDays`, crafts),
+--- then sold (`c.days`), then for an AH sale an hour in the mail. A vendor pays at once.
+local function goldDays(c, madeDays)
+    return (madeDays or 0) + (c.days or 0) + (c.sink == "vendor" and 0 or Candidates.MAIL_DAYS)
+end
+
+--- How many times a recipe with cooldown `cooldown` (seconds) can be cast within `days`, first
+--- `wait` seconds from now (0: ready). A cooldown of a day or more is cast each time it comes
+--- ready (the addon reminds you), as long as the cast leaves 6 h to sell what it makes. A
+--- shorter one (Iron to Gold, 1 h) is cast while you play: one session a day of
+--- `sessionMinutes`, a cast at its start and one each time the cooldown ends within it.
+function Candidates.CooldownCasts(cooldown, wait, days, sessionMinutes)
+    local window = days * Candidates.DAY
+    wait = wait or 0
+    if wait > window - Candidates.LAST_CAST_MARGIN then
+        return 0
+    end
+    if cooldown >= Candidates.DAY then
+        return 1 + math.floor((window - Candidates.LAST_CAST_MARGIN - wait) / cooldown)
+    end
+    local perSession = 1 + math.floor((sessionMinutes or Candidates.SESSION_MINUTES) * 60 / cooldown)
+    return math.max(1, math.floor(days)) * perSession
+end
 
 --- Planning context: the houses a character trades on and the market data behind them.
 --- own / neutral are house tables from DataFile.HousesFor; neutral may be nil. `opts` (2c):
 --- held (Holdings.Merge), reserve ({ [key] = units the followed plan already sells }), known
---- (recipe spell ids), ready ({ [spellId] = false } for recipes on cooldown), skip (buys left out).
+--- (recipe spell ids), ready ({ [spellId] = false } for recipes on cooldown, wait unknown),
+--- readyAt ({ [spellId] = time } for recipes on cooldown) with now, sessionMinutes (cooldown
+--- casts), historyDays and learningDays (the sell cap shrinks while learning), skip (buys left
+--- out).
 function Candidates.Context(data, own, neutral, days, opts)
     opts = opts or {}
     local houses = { own = own }
@@ -58,8 +103,22 @@ function Candidates.Context(data, own, neutral, days, opts)
         pool = pool,
         known = opts.known or {},
         ready = opts.ready or {},
+        readyAt = opts.readyAt or {},
+        now = opts.now or 0,
+        sessionMinutes = opts.sessionMinutes,
+        capScale = ns.Market.LearningScale(opts.historyDays, opts.learningDays),
         skip = opts.skip or {},
     }
+end
+
+--- Seconds until recipe `spellId` is off cooldown (0: ready), or nil when it is on cooldown
+--- for an unknown time.
+local function waitFor(ctx, spellId)
+    if ctx.ready[spellId] == false then
+        return nil
+    end
+    local at = ctx.readyAt[spellId]
+    return at and math.max(0, at - ctx.now) or 0
 end
 
 local function vendorSellOf(ctx, itemId)
@@ -130,7 +189,7 @@ function Candidates.Evaluate(ctx, key, src, sink, maxQty)
                 return nil
             end
         end
-        local cap = Market.SellCap(dst, days)
+        local cap = Market.SellCap(dst, days, ctx.capScale)
         if maxQty then
             cap = math.min(cap, maxQty)
         end
@@ -194,6 +253,7 @@ function Candidates.Evaluate(ctx, key, src, sink, maxQty)
     c.depositLoss = c.depositLoss or 0
     c.profit = c.revenue - c.depositLoss - c.cost
     c.avgBuy = c.cost / c.qty
+    c.goldDays = goldDays(c)
     if c.profit - c.risk < Candidates.MIN_PROFIT then
         return nil
     end
@@ -285,25 +345,27 @@ local function vendorBuyOf(ctx, itemId)
     return s and s.vendorBuy or 0
 end
 
---- The sale side of selling `key` at `sink` in ctx's window, before a quantity is chosen, or
---- nil when it doesn't sell there.
-local function sellSide(ctx, key, sink)
+--- The sale side of selling `key` at `sink` within `days` (default ctx's window), before a
+--- quantity is chosen, or nil when it doesn't sell there.
+local function sellSide(ctx, key, sink, days)
     local Market = ns.Market
+    days = days or ctx.days
     local vendorSell = vendorSellOf(ctx, Market.ItemId(key))
     if sink == "vendor" then
         if vendorSell <= 0 then
             return nil
         end
-        return { sink = sink, vendorSell = vendorSell, cap = math.huge, cut = 0, price = vendorSell }
+        return { sink = sink, vendorSell = vendorSell, cap = math.huge, cut = 0, price = vendorSell, days = days }
     end
     local house = ctx.houses[sink]
     local dst = house and Market.View(ctx.fields, house, key)
     if not dst or dst.value <= 0 or dst.soldPerDay <= 0 or dst.sellThru <= 0 or dst.conf < Candidates.MIN_CONF then
         return nil
     end
-    local pSold, failedPosts, posts = Market.SellChance(dst, ctx.days)
-    return { sink = sink, dst = dst, vendorSell = vendorSell, cap = Market.SellCap(dst, ctx.days),
-        cut = house.cut or 0, price = Market.SellPrice(dst), pSold = pSold, failedPosts = failedPosts, posts = posts }
+    local pSold, failedPosts, posts = Market.SellChance(dst, days)
+    return { sink = sink, dst = dst, vendorSell = vendorSell, cap = Market.SellCap(dst, ctx.days, ctx.capScale),
+        cut = house.cut or 0, price = Market.SellPrice(dst), pSold = pSold, failedPosts = failedPosts, posts = posts,
+        days = days }
 end
 
 --- Per unit, selling `units` through `s`: net (after the cut, lost deposits, unsold units at
@@ -313,7 +375,7 @@ local function perUnit(ctx, s, units)
         return { net = s.vendorSell, risk = 0, priceRisk = 0, days = 0, deposit = 0 }
     end
     local Market = ns.Market
-    local daysHeld = Market.DaysToSell(s.dst, units, ctx.days)
+    local daysHeld = Market.DaysToSell(s.dst, units, s.days or ctx.days)
     local hours = Market.PostHours(daysHeld)
     local deposit = Market.Deposit(s.vendorSell, hours)
     local net = s.pSold * s.price * (1 - s.cut) + (1 - s.pSold) * s.vendorSell - deposit * s.failedPosts
@@ -366,6 +428,7 @@ function Candidates.EvaluateHeld(ctx, key, sink, maxQty, pool)
     c.capital = units * c.deposit
     c.minutes = c.sellMinutes
     c.profit = c.revenue - c.depositLoss
+    c.goldDays = goldDays(c)
     if sink ~= "vendor" then
         -- Below this a vendor pays more than the sale brings in.
         c.minSell = math.ceil(c.vendorSell / (1 - s.cut))
@@ -382,24 +445,40 @@ end
 --- = { pool, taken } is what's still free while a plan is being packed: held units, and units of
 --- each item already bought on your AH (a craft buys above them). Casts are added while one more
 --- pays for its reagents, counting held reagents at what they'd sell for (the opportunity
---- cost) so a craft never wastes what you hold. A recipe with a cooldown casts once, and only
---- when ready. Returns a candidate (kind "craft", src "craft") or nil.
+--- cost) so a craft never wastes what you hold. A recipe with a cooldown is cast as often as
+--- it comes ready within the window (Candidates.CooldownCasts), its first cast waiting for a
+--- running cooldown; what later casts make has less of the window left to sell, so the sale is
+--- priced over the window left at the middle cast. Returns a candidate (kind "craft", src
+--- "craft") or nil.
 function Candidates.EvaluateCraft(ctx, spellId, sink, maxCrafts, state)
     local Market = ns.Market
     local r = ns.Holdings.Recipe(ctx.data, spellId)
-    if not r or (r.item or 0) <= 0 or (r.qty or 0) <= 0 or ctx.ready[spellId] == false then
+    if not r or (r.item or 0) <= 0 or (r.qty or 0) <= 0 then
         return nil
     end
     local key = tostring(r.item)
-    local s = sellSide(ctx, key, sink)
+    local cooldown = (r.cooldown or 0) > 0 and r.cooldown or nil
+    local casts, wait, sellDays
+    if cooldown then
+        wait = waitFor(ctx, spellId)
+        casts = wait and Candidates.CooldownCasts(cooldown, wait, ctx.days, ctx.sessionMinutes) or 0
+        if casts < 1 then
+            return nil
+        end
+        -- What later casts make has less time to sell: price the sale from the middle cast.
+        local middle = (Candidates.CastAt(cooldown, wait, 0, ctx.sessionMinutes)
+            + Candidates.CastAt(cooldown, wait, casts - 1, ctx.sessionMinutes)) / 2
+        sellDays = math.max(Candidates.LAST_CAST_MARGIN, ctx.days * Candidates.DAY - middle) / Candidates.DAY
+    end
+    local s = sellSide(ctx, key, sink, sellDays)
     if not s then
         return nil
     end
     local pool = state and state.pool or ctx.pool
     local taken = state and state.taken or {}
     local maxN = math.floor(math.min(s.cap, Candidates.CRAFT_MAX * r.qty) / r.qty)
-    if (r.cooldown or 0) > 0 then
-        maxN = math.min(maxN, 1)
+    if casts then
+        maxN = math.min(maxN, casts)
     end
     maxN = math.min(maxN, maxCrafts or math.huge)
     if maxN < 1 then
@@ -468,8 +547,8 @@ function Candidates.EvaluateCraft(ctx, spellId, sink, maxCrafts, state)
     end
 
     local c = { kind = "craft", key = key, itemId = r.item, src = "craft", spellId = spellId, crafts = n,
-        perCraft = r.qty, cooldown = (r.cooldown or 0) > 0 and r.cooldown or nil,
-        cdCategory = (r.cooldown or 0) > 0 and r.cdCategory or nil, reagents = {}, uses = {}, takes = {} }
+        perCraft = r.qty, cooldown = cooldown, cdCategory = cooldown and r.cdCategory or nil,
+        readyIn = (wait or 0) > 0 and wait or nil, reagents = {}, uses = {}, takes = {} }
     settleSale(c, ctx, s, units)
     local cost, opp, ahCost, ahBuys, vendorBuys = 0, 0, 0, 0, 0
     for _, g in ipairs(reagents) do
@@ -488,6 +567,10 @@ function Candidates.EvaluateCraft(ctx, spellId, sink, maxCrafts, state)
         end
     end
     c.cost, c.opp = cost, opp
+    -- The last cast's time: what it makes is sold after it (3 Dec 2026: 14 Gold Bars cast over
+    -- 7 days counted as sold within 6 h).
+    c.madeDays = cooldown and Candidates.CastAt(cooldown, wait, n - 1, ctx.sessionMinutes) / Candidates.DAY or 0
+    c.goldDays = goldDays(c, c.madeDays)
     c.capital = cost + units * c.deposit
     c.profit = c.revenue - c.depositLoss - cost
     c.avgBuy = cost / units
@@ -507,7 +590,8 @@ function Candidates.EvaluateCraft(ctx, spellId, sink, maxCrafts, state)
         end
         c.reagents[#c.reagents + 1] = entry
     end
-    c.minutes = Candidates.CRAFT_SETUP_MINUTES + Candidates.CRAFT_MINUTES * n
+    -- A cooldown recipe is cast at separate times: the window is opened for each cast.
+    c.minutes = Candidates.CRAFT_SETUP_MINUTES * (cooldown and n or 1) + Candidates.CRAFT_MINUTES * n
         + Candidates.BUY_MINUTES * (ahBuys + vendorBuys) + c.sellMinutes
     if sink ~= "vendor" then
         -- Break-even per unit: reagents bought plus held reagents at their value, after the cut;

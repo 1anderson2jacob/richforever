@@ -9,7 +9,7 @@ local Run = {}
 ns.Run = Run
 
 local COPY = { "type", "where", "key", "itemId", "qty", "price", "minPrice", "value", "avgBuy", "hours", "start",
-    "risk", "spellId", "perCraft", "makes", "cooldown", "reagents", "items", "reagent" }
+    "risk", "spellId", "perCraft", "makes", "cooldown", "reagents", "items", "reagent", "recurring", "readyAt" }
 
 --- Start following `plan` (from Plans.BuildAll). Only plain data is kept, for SavedVariables.
 function Run.New(plan, now)
@@ -28,35 +28,115 @@ function Run.New(plan, now)
     return { kind = plan.kind, title = plan.title, startedAt = now, steps = steps }
 end
 
-local function ready(run, step)
-    if step.status ~= "todo" then
+--- Units a recurring craft step has made so far.
+local function made(step)
+    return math.floor((step.done or 0) * (step.perCraft or 1))
+end
+
+--- Seconds until `step` may start (a craft waiting for its recipe's cooldown), or nil when it
+--- isn't waiting on the clock. Without `now`, time is ignored.
+function Run.WaitLeft(step, now)
+    if step.status == "todo" and step.readyAt and now and step.readyAt > now then
+        return step.readyAt - now
+    end
+    return nil
+end
+
+--- Whether dependency `d` still holds `step` back. A sale fed by a recurring craft opens as
+--- each cast makes units: it waits only while everything made so far is sold.
+local function holds(d, step)
+    if d.status == "done" then
+        return false
+    end
+    if d.recurring and d.status == "todo" and (step.type == "post" or step.type == "vendor") then
+        return made(d) <= (step.done or 0)
+    end
+    return true
+end
+
+local function ready(run, step, now)
+    if step.status ~= "todo" or Run.WaitLeft(step, now) then
         return false
     end
     for _, d in ipairs(step.depends) do
-        if run.steps[d].status ~= "done" then
+        if holds(run.steps[d], step) then
             return false
         end
     end
     return true
 end
 
---- The step to do now, or nil when the plan is finished: the first ready step in plan order.
---- Plan order batches all buys at an AH before its posts on purpose: on Forever purchases
---- arrive by mail, so posting each item right after buying it would cost a mailbox trip each.
---- A focused step (Run.Focus) comes first until it is finished, even one still waiting for
---- others: you chose it (you may have its items another way).
-function Run.Current(run)
+--- The step to do now, or nil when nothing is (the plan is finished, or what's left waits for
+--- a cooldown: Run.NextWait). The plan's order already batches by place, and at each AH puts
+--- all buys before the posts of what they buy on purpose: on Forever purchases arrive by mail,
+--- so posting each item right after buying it would cost a mailbox trip each. On top of it,
+--- clocks start first: a ready cooldown cast goes before anything else (a cooldown left
+--- unused is time lost). A focused step (Run.Focus) comes first until it is finished, even
+--- one still waiting for others: you chose it (you may have its items another way). `now`
+--- (unix seconds) holds back crafts waiting for their cooldown; without it time is ignored.
+function Run.Current(run, now)
     local focus = run.focus and run.steps[run.focus]
-    if focus and focus.status == "todo" then
+    if focus and focus.status == "todo" and not Run.WaitLeft(focus, now) then
         return focus
     end
-    run.focus = nil
+    run.focus = nil -- finished, or a recurring craft now waiting for its cooldown
+    local first
     for _, step in ipairs(run.steps) do
-        if ready(run, step) then
-            return step
+        if ready(run, step, now) then
+            if step.type == "craft" and step.cooldown then
+                return step
+            end
+            first = first or step
         end
     end
-    return nil
+    return first
+end
+
+--- Of the unfinished steps waiting on the clock, the one whose cooldown ends first, and the
+--- seconds left; nil when none waits.
+function Run.NextWait(run, now)
+    local best, left
+    for _, step in ipairs(run.steps) do
+        local w = Run.WaitLeft(step, now)
+        if w and (not left or w < left) then
+            best, left = step, w
+        end
+    end
+    return best, left
+end
+
+--- Copy what the character's cooldowns say (`cooldowns`: { [spellId] = readyAt }, 0 = ready;
+--- Holdings) onto the run's unfinished cooldown crafts: casting another recipe of the category
+--- pushes them back. Only ever later: a cast counted by the step panel (Run.Cast) may come
+--- before Detect has recorded it.
+function Run.SyncCooldowns(run, cooldowns)
+    for _, step in ipairs(run.steps) do
+        local at = step.type == "craft" and step.cooldown and step.status == "todo" and cooldowns
+            and cooldowns[step.spellId]
+        if at and at > (step.readyAt or 0) then
+            step.readyAt = at
+        end
+    end
+end
+
+--- A cast of `step` (a craft with a cooldown) was counted at `now`: the next one waits for it.
+function Run.Cast(step, now)
+    if step.cooldown and step.status == "todo" then
+        step.readyAt = now + step.cooldown
+    end
+end
+
+--- Units sell step `step` can sell in all: its quantity, or what its recurring craft has made
+--- so far when that craft isn't finished.
+function Run.Sellable(run, step)
+    local qty = step.qty
+    for _, d in ipairs(step.depends or {}) do
+        local dep = run.steps[d]
+        if dep and dep.recurring and dep.status == "todo" then
+            qty = math.min(qty, made(dep))
+        end
+    end
+    return qty
 end
 
 local AH_STEP = { buy = true, post = true }
@@ -83,10 +163,11 @@ function Run.NextFor(run, itemId)
     return nil
 end
 
---- The first step `step` still waits for, or nil when it is ready.
+--- The first step `step` still waits for, or nil when none holds it back (it may still wait
+--- for a cooldown: Run.WaitLeft).
 function Run.Blocker(run, step)
     for _, d in ipairs(step.depends) do
-        if run.steps[d].status ~= "done" then
+        if holds(run.steps[d], step) then
             return run.steps[d]
         end
     end
@@ -117,6 +198,11 @@ function Run.Skip(run, step)
     if step.status ~= "todo" then
         return
     end
+    if step.recurring and (step.done or 0) > 0 then
+        -- The casts left are skipped; what was made is still sold.
+        Run.Complete(run, step)
+        return
+    end
     step.status = "skipped"
     for _, s in ipairs(dependents(run, step)) do
         Run.Skip(run, s)
@@ -130,6 +216,13 @@ local MAKES = { buy = true, vendorbuy = true, craft = true } -- steps whose unit
 --- (the Done button) trusts you: a step with nothing tracked counts as fully done.
 function Run.Complete(run, step, manual)
     if step.status ~= "todo" then
+        return
+    end
+    -- Done on the sale of a recurring craft's output between casts: what's made so far is
+    -- sold; the step stays open for the next casts.
+    local sellable = (step.type == "post" or step.type == "vendor") and Run.Sellable(run, step)
+    if manual and sellable and sellable < step.qty then
+        step.done = math.max(step.done or 0, sellable)
         return
     end
     step.status = "done"
@@ -199,17 +292,21 @@ end
 --- many steps carried over.
 function Run.Replan(old, plan, now)
     for _, s in ipairs(old.steps) do
-        if s.type == "buy" and s.status == "todo" and s.done > 0 then
+        -- A recurring craft between casts counts as what it made so far; the new plan casts
+        -- again (from what you hold) when the cooldown allows.
+        if (s.type == "buy" or (s.type == "craft" and s.recurring)) and s.status == "todo" and s.done > 0 then
             Run.Complete(old, s)
         end
     end
     local home, away = {}, {}
     for _, s in ipairs(old.steps) do
-        if (s.type == "post" or s.type == "vendor") and s.status == "todo" and not Run.Blocker(old, s) then
+        if (s.type == "post" or s.type == "vendor") and s.status == "todo" and not Run.Blocker(old, s)
+            and Run.Sellable(old, s) > s.done then
             local c = {}
             for k, v in pairs(s) do
                 c[k] = v
             end
+            c.qty = Run.Sellable(old, s)
             c.depends, c.carried = {}, true -- its buy belongs to the old plan
             if s.type == "post" and s.where == "neutral" then
                 away[#away + 1] = c

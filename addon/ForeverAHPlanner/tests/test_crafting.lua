@@ -79,14 +79,76 @@ return function(t)
         t.eq(c.opp, 30 * 57 + 20 * 38)
     end)
 
-    t.it("a transmute casts once, and not while on cooldown", function()
+    t.it("a transmute casts each time it comes ready in the window, waiting for a running cooldown", function()
         local ns, data = t.fresh()
+        local C = ns.Candidates
+        local H = 3600
+        -- 47 h: now and at 47 h in 3 days (the second leaves 25 h to sell); once in 1 day.
+        t.eq(C.CooldownCasts(47 * H, 0, 3), 2)
+        t.eq(C.CooldownCasts(47 * H, 0, 1), 1)
+        t.eq(C.CooldownCasts(47 * H, 30 * H, 3), 1, "ready in 30 h: one cast, at 30 h")
+        t.eq(C.CooldownCasts(47 * H, 66 * H + 1, 3), 0, "ready too late to sell what it makes")
+        -- 1 h (Iron to Gold): one session a day, a cast at its start and each hour within it.
+        t.eq(C.CooldownCasts(H, 0, 3, 60), 6)
+        t.eq(C.CooldownCasts(H, 0, 1, 150), 3)
+        t.eq(C.CooldownCasts(H, 0, 3), 6, "an hour's session by default")
+
         local ctx = context(ns, data, { known = { [17187] = true } })
-        local c = ns.Candidates.EvaluateCraft(ctx, 17187, "own")
-        t.eq({ c.crafts, c.qty, c.cooldown, c.cdCategory }, { 1, 1, 169200, 310 })
+        local c = C.EvaluateCraft(ctx, 17187, "own")
+        -- Arcanite sells 3.1 a day: a cap of 2 in 3 days, and both casts pay.
+        t.eq({ c.crafts, c.qty, c.cooldown, c.cdCategory, c.readyIn }, { 2, 2, 169200, 310, nil })
+        t.truthy(c.days <= 3 - 47 / 48, "the bars sell over the window left at the middle cast")
+        ctx = context(ns, data, { known = { [17187] = true }, now = 1000, readyAt = { [17187] = 1000 + 30 * H } })
+        c = C.EvaluateCraft(ctx, 17187, "own")
+        t.eq({ c.crafts, c.readyIn }, { 1, 30 * H })
+        ctx = context(ns, data, { known = { [17187] = true }, now = 1000, readyAt = { [17187] = 1000 + 70 * H } })
+        t.eq(C.EvaluateCraft(ctx, 17187, "own"), nil, "not ready within the window")
         ctx = context(ns, data, { known = { [17187] = true }, ready = { [17187] = false } })
-        t.eq(ns.Candidates.EvaluateCraft(ctx, 17187, "own"), nil)
-        t.eq(ns.Candidates.EvaluateCraft(ctx, 7428, "own"), nil, "an enchant makes no item")
+        t.eq(C.EvaluateCraft(ctx, 17187, "own"), nil, "on cooldown for an unknown time")
+        t.eq(C.EvaluateCraft(ctx, 7428, "own"), nil, "an enchant makes no item")
+    end)
+
+    t.it("gold is in hand after the last cast, the sale and, for AH gold, an hour in the mail", function()
+        local ns, data = t.fresh()
+        local C = ns.Candidates
+        local H, D = 3600, 86400
+        t.eq({ C.CastAt(47 * H, 0, 0), C.CastAt(47 * H, 0, 1), C.CastAt(47 * H, 30 * H, 0) }, { 0, 47 * H, 30 * H })
+        -- 1 h cooldown, 60 min sessions: two casts a session, one session a day.
+        t.eq({ C.CastAt(H, 0, 1, 60), C.CastAt(H, 0, 2, 60), C.CastAt(H, 0, 5, 60) }, { H, D, 2 * D + H })
+        local ctx = context(ns, data, { known = { [17187] = true, [2330] = true } })
+        local arcanite = C.EvaluateCraft(ctx, 17187, "own")
+        t.eq(arcanite.madeDays, 47 / 24, "the second bar is made at 47 h")
+        t.eq(arcanite.goldDays, 47 / 24 + arcanite.days + 1 / 24)
+        local potions = C.EvaluateCraft(ctx, 2330, "own")
+        t.eq({ potions.madeDays, potions.goldDays }, { 0, potions.days + 1 / 24 }, "no cooldown: made now")
+        local flip = C.Evaluate(ctx, "4338", "own", "own")
+        t.eq(flip.goldDays, flip.days + 1 / 24)
+        local vendor = C.Evaluate(ctx, "15226", "own", "vendor")
+        t.eq(vendor.goldDays, 0, "a vendor pays at once")
+        local plans = ns.Plans.BuildAll(env(data, { known = { [17187] = true } }))
+        t.truthy(plans.most.goldDays >= arcanite.goldDays, "the plan's gold comes in with its last bar")
+    end)
+
+    t.it("while sale data is learning, plans sell a third of the usual share, two thirds on day 2", function()
+        local ns, data = t.fresh()
+        t.eq(ns.Market.LearningScale(0, 3), 1 / 3)
+        t.eq(ns.Market.LearningScale(1, 3), 1 / 3)
+        t.eq(ns.Market.LearningScale(2, 3), 2 / 3)
+        t.eq(ns.Market.LearningScale(9, 3), 1)
+        t.eq(ns.Market.LearningScale(nil, nil), 1)
+        local function potions(days)
+            local ctx = context(ns, data, { known = { [2330] = true }, historyDays = days, learningDays = 3 })
+            return ns.Candidates.EvaluateCraft(ctx, 2330, "own").crafts
+        end
+        -- 80 sold a day over 3 days: 25% is 60; a third of that is 20.
+        t.eq({ potions(1), potions(2), potions(3) }, { 20, 40, 60 })
+        -- In a plan too: the potions (a reagent buy each) stay at a third.
+        local learning = ns.Plans.BuildAll(env(data, { historyDays = 1, learning = true, known = { [2330] = true } }))
+        for _, a in ipairs(learning.most.actions) do
+            if a.spellId == 2330 then
+                t.truthy(a.crafts <= 20, "potions while learning: " .. a.crafts)
+            end
+        end
     end)
 
     t.it("sells held trade goods; never gear, soulbound or reserved units", function()
@@ -117,6 +179,23 @@ return function(t)
             t.truthy(not (c.key == "4338" and c.kind == "flip"), "no Mageweave bought while you hold some to sell")
         end
         t.truthy(kinds["118:craft"] and kinds["12360:craft"] and kinds["4338:held"], "potions, a transmute, held cloth")
+        -- Clocks start first: the held cloth is posted before anything is bought.
+        local firstBuy, clothPost
+        for _, s in ipairs(most.steps) do
+            if s.type == "buy" and not firstBuy then
+                firstBuy = s.index
+            elseif s.type == "post" and s.key == "4338" then
+                clothPost = s.index
+            end
+        end
+        t.truthy(clothPost < firstBuy, "held cloth posted at step " .. clothPost .. ", first buy at " .. firstBuy)
+        local transmute
+        for _, s in ipairs(stepsOf(most, "craft")) do
+            if s.spellId == 17187 then
+                transmute = s
+            end
+        end
+        t.eq({ transmute.qty, transmute.recurring, transmute.readyAt }, { 2, true, nil }, "cast twice, ready now")
         -- Steps: get the Silverleaf from the bank, go to the AH, buy the rest of the herbs, buy
         -- vials, craft, post the potions.
         local collect = stepsOf(most, "collect")
@@ -155,6 +234,26 @@ return function(t)
         t.eq(vials.risk, potion.risk, "the vials' risk is the potion craft's")
         t.eq(post.qty, 60)
         t.truthy(#most.strengths > 0)
+    end)
+
+    t.it("the quickest plan sells a craft at the AH when that nets more, not to a vendor for being instant", function()
+        local ns, data = t.fresh()
+        -- A vendor pays half the potion's market value, and the AH sells them within 6 h (like
+        -- Gold Bars on Alliance, 1,000 a day): the AH is no slower, so it wins on profit.
+        data.static["118"].vendorSell = 150
+        data.houses["normal-alliance"].items["118"][4] = 2000
+        local ctx = context(ns, data, { known = { [2330] = true } })
+        local ah, vendor = ns.Candidates.EvaluateCraft(ctx, 2330, "own"), ns.Candidates.EvaluateCraft(ctx, 2330, "vendor")
+        t.truthy(vendor and ah.profit - ah.risk > vendor.profit, "the AH nets more after risk")
+        t.eq(ah.days, 0.25, "and sells within 6 h")
+        local quickest = ns.Plans.BuildAll(env(data, { known = { [2330] = true }, goldTarget = 1000 * GOLD })).quickest
+        local sink
+        for _, c in ipairs(quickest.actions) do
+            if c.spellId == 2330 then
+                sink = c.sink
+            end
+        end
+        t.eq(sink, "own")
     end)
 
     t.it("two transmutes in one cooldown category never share a plan", function()
@@ -201,6 +300,84 @@ return function(t)
                 t.eq(kinds, { "buy", "buy", "collect", "vendorbuy" }, "depends renumbered")
             end
         end
+    end)
+
+    --- A followed plan with a recurring transmute: buy its bars, an unrelated buy, the transmute
+    --- (2 casts, 47 h apart), the bars' post, the other item's post.
+    local function recurringRun(ns)
+        return ns.Run.New({ kind = "most", title = "Most", steps = {
+            { type = "buy", where = "own", key = "12359", itemId = 12359, qty = 2 },
+            { type = "buy", where = "own", key = "4338", itemId = 4338, qty = 5 },
+            { type = "craft", where = "any", key = "12360", itemId = 12360, spellId = 17187, qty = 2, perCraft = 1,
+                cooldown = 169200, recurring = true, depends = { 1 },
+                reagents = { { itemId = 12359, need = 2, bought = 2 } } },
+            { type = "post", where = "own", key = "12360", itemId = 12360, qty = 2, depends = { 3 } },
+            { type = "post", where = "own", key = "4338", itemId = 4338, qty = 5, depends = { 2 } },
+        } }, 0)
+    end
+
+    t.it("a recurring cast goes first when ready, waits out its cooldown, and its post opens per bar", function()
+        local ns = t.fresh()
+        local Run = ns.Run
+        local run = recurringRun(ns)
+        local now = 1000
+        t.eq(Run.Current(run, now).index, 1)
+        Run.Complete(run, run.steps[1], true)
+        t.eq(Run.Current(run, now).index, 3, "a ready cooldown cast starts its clock before the other buy")
+        Run.Progress(run, run.steps[3], 1)
+        Run.Cast(run.steps[3], now)
+        t.eq({ run.steps[3].status, run.steps[3].readyAt }, { "todo", now + 169200 })
+        t.eq(Run.WaitLeft(run.steps[3], now), 169200)
+        t.eq(Run.Current(run, now).index, 2, "on with the plan while the cooldown runs")
+        t.eq(Run.Blocker(run, run.steps[4]), nil, "one bar made: its post is open")
+        t.eq(Run.Sellable(run, run.steps[4]), 1)
+        Run.Complete(run, run.steps[2], true)
+        Run.Progress(run, run.steps[4], 1)
+        t.eq(run.steps[4].status, "todo")
+        t.eq(Run.Blocker(run, run.steps[4]).index, 3, "posted what was made: waits for the next cast")
+        Run.Complete(run, run.steps[5], true)
+        t.eq(Run.Current(run, now), nil, "nothing to do now")
+        local waiting, left = Run.NextWait(run, now)
+        t.eq({ waiting.index, left }, { 3, 169200 })
+        -- Another transmute of the category cast elsewhere pushes it back; an older reading doesn't.
+        Run.SyncCooldowns(run, { [17187] = now + 169300 })
+        t.eq(run.steps[3].readyAt, now + 169300)
+        Run.SyncCooldowns(run, { [17187] = 0 })
+        t.eq(run.steps[3].readyAt, now + 169300)
+        now = now + 169300
+        t.eq(Run.Current(run, now).index, 3, "ready again")
+        Run.Progress(run, run.steps[3], 2)
+        t.eq(run.steps[3].status, "done")
+        t.eq(Run.Current(run, now).index, 4)
+        t.eq(Run.Sellable(run, run.steps[4]), 2)
+        t.eq(Run.Current(run), run.steps[4], "without a clock, time is ignored")
+    end)
+
+    t.it("a focused cooldown craft lets go while it waits; Replan keeps the bar made so far", function()
+        local ns = t.fresh()
+        local Run = ns.Run
+        local run = recurringRun(ns)
+        Run.Focus(run, run.steps[3]) -- cast before its bars were bought (you had some)
+        t.eq(Run.Current(run, 1000).index, 3)
+        Run.Progress(run, run.steps[3], 1)
+        Run.Cast(run.steps[3], 1000)
+        t.eq(Run.Current(run, 1000).index, 1, "focus dropped while it waits")
+        -- Replan between casts: the bar made is posted by the new plan; the transmute is replanned.
+        local new, carried = Run.Replan(run, { kind = "most", title = "Most", steps = {} }, 2000)
+        t.eq(carried, 1)
+        t.eq(run.steps[3].status, "done")
+        local post
+        for _, s in ipairs(new.steps) do
+            if s.type == "post" then
+                post = s
+            end
+        end
+        t.eq({ post.key, post.qty, post.done }, { "12360", 1, 0 })
+        -- Skipping the casts left still sells the bar made.
+        local again = recurringRun(ns)
+        Run.Progress(again, again.steps[3], 1)
+        Run.Skip(again, again.steps[3])
+        t.eq({ again.steps[3].status, again.steps[4].status, again.steps[4].qty }, { "done", "todo", 1 })
     end)
 
     t.it("a short vial buy shrinks the crafts using it in plan order; a waiting craft can be done now", function()
