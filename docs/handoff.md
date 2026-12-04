@@ -1,6 +1,6 @@
 # Handoff: phase 2 in progress
 
-Updated 3 Dec 2026: 2a, 2b, 2s, per-item risk and **2c (detection + crafting) done and verified in game; 2d part 1 (scheduling, recurring cooldowns, learning cap) committed, awaiting the in-game check; 2d part 2's first piece (recipes from the AH, data minor 2) built, needs a collector deploy**. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the **[impl]** notes for 2a, 2b, 2s and 2c). It is a snapshot; the spec is the source of truth.
+Updated 3 Dec 2026: 2a, 2b, 2s, per-item risk and **2c (detection + crafting) done and verified in game; 2d part 1 (scheduling, recurring cooldowns, learning cap) committed, awaiting the in-game check; 2d part 2's first piece (recipes from the AH, data minor 2) deployed and checked in game 4 Dec 2026**. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the **[impl]** notes for 2a, 2b, 2s and 2c). It is a snapshot; the spec is the source of truth.
 
 ## Where things stand
 
@@ -99,12 +99,14 @@ The user split 2d and chose this part first, and chose "cap while learning" for 
 
 Open questions for the user: the play model behind short cooldowns (one session a day of the session setting; `/fahp set session` raises it); whether reminders should also cover known cooldowns outside the followed plan.
 
-## 2d part 2, first piece (recipes from the AH): built 3 Dec 2026
+## 2d part 2, first piece (recipes from the AH): built 3 Dec 2026, deployed and checked in game 4 Dec 2026
+
+Deployed 4 Dec 2026: the VM's first recipe-item refresh ran, and the synced file (minor 2) carries 1,809 recipe items. The user checked the Investments tab in game ("Looks good!"); the Learn step finishing on learning a recipe hasn't been reported yet.
 
 The user split investments into four pieces and chose AH recipes first (then trainer recording, leveling, new professions), with "a tab plus in plans". Spec: "[impl] 2d part 2, recipes from the AH" under Investments, and data file "Minor 2". 114 Lua tests, 38 collector tests.
 
 - **Data:** data file minor 2 adds `recipeItems` (recipe item → { spell, skill level }). The API names the taught spell for only 211 of 1,972 recipe items, so the wago snapshot (`snapshot:wago`, now also writing `recipeItems` from `ItemXItemEffect` + `ItemEffect` TriggerType 6) supplies it; the API supplies the skill level. The collector looks up each new recipe item once (`recipe_item` table, migration 3).
-- **Deploy needed:** the VM must `git pull` and rebuild the collector. Its first recipe-item refresh runs on the next poll after the deploy (about 1,840 item lookups, 35 s); the data file then carries `recipeItems`. Until then the Investments tab is empty ("No recipe for your professions is on your AH ...").
+- **Deploy (done 4 Dec 2026):** on the VM, `cd ~/richforever && git pull && cd deploy && docker compose build collector && docker compose up -d` (the repo is at `~/richforever`; running from elsewhere fails with "not a git repository"). Its first recipe-item refresh runs on the next poll after the deploy (about 1,840 item lookups, 35 s); the data file then carries `recipeItems`. Until then the Investments tab is empty ("No recipe for your professions is on your AH ...").
 - **Addon:** an Investments tab (fifth tab; input "Pays back in", `/fahp set payback`, default 14 days), Learn steps, and the Most gold plan may buy and learn a recipe that pays back within its window.
 
 **In-game checklist** (after the VM is updated and a sync has brought a minor-2 file; `/fahp status` doesn't show the minor, so check the tab):
