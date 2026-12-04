@@ -111,4 +111,47 @@ return function(t)
         list = H.Cooldowns(state, data, 3000)
         t.eq({ list[1].spellId, list[1].left }, { 17559, 0 }, "ready first")
     end)
+
+    t.it("records a trainer: services matched to recipes by name, the profession by majority", function()
+        local ns, data = t.fresh()
+        local H = ns.Holdings
+        local names = { [2330] = "Minor Healing Potion", [17187] = "Transmute: Arcanite", [7428] = "Enchant Bracer - Minor Deflect",
+            [3931] = "Coarse Dynamite" }
+        local index = H.RecipeNameIndex(data, function(id) return names[id] end)
+        t.eq(index["Minor Healing Potion"], { 2330 })
+        local trainers = {}
+        local reading = { tradeskill = true, filters = { available = true, unavailable = true, used = false }, services = {
+            { name = "Minor Healing Potion", type = "available", cost = 100, skill = "Alchemy", level = 1 },
+            { name = "Transmute: Arcanite", type = "unavailable", cost = 50000, skill = "Alchemy", level = 275 },
+            { name = "Artisan Alchemy", type = "available", cost = 500000, skill = "Alchemy", level = 225, step = true },
+            { name = "Elixir of Something New", type = "available", cost = 300, skill = "Alchemy", level = 40 },
+        } }
+        local saved = H.SaveTrainer(trainers, data, reading, index, 1000)
+        t.eq({ saved.skillLine, saved.name, saved.matched, saved.unmatched }, { 171, "Alchemy", 2, { "Elixir of Something New" } })
+        t.eq(trainers[171].recipes, { [2330] = { cost = 100, level = 1 }, [17187] = { cost = 50000, level = 275 } })
+        t.eq(trainers[171].rank, { name = "Artisan Alchemy", cost = 500000, level = 225 })
+        -- Another visit adds to it; a class trainer (nothing matches) records nothing.
+        H.SaveTrainer(trainers, data, { services = { { name = "Coarse Dynamite", cost = 60, level = 90 } } }, index, 2000)
+        t.eq(trainers[202].recipes[3931], { cost = 60, level = 90 })
+        t.eq(H.SaveTrainer(trainers, data, { services = { { name = "Fireball", cost = 10, level = 0 } } }, index, 3000), nil)
+        t.eq(H.TrainerRecipes(trainers)[17187], { cost = 50000, level = 275 })
+        -- Two Alchemy recipes named alike (as 65 names are on Forever): the yellow skill picks one;
+        -- a known one wins for a service marked known; a full tie is left out.
+        data.recipes["900001"] = { 118, 1, { ["2447"] = 1 }, 171, 140, 160, 0, 0 }
+        data.recipes["900002"] = { 118, 1, { ["2447"] = 1 }, 171, 30, 70, 0, 0 }
+        local twins = H.RecipeNameIndex(data, function(id) return (id == 900001 or id == 900002) and "Twin Potion" or names[id] end)
+        local function save(sv, known)
+            local tr = {}
+            local out = H.SaveTrainer(tr, data, { services = { sv, { name = "Minor Healing Potion", cost = 1, level = 1 } } },
+                twins, 1, known)
+            return tr[171].recipes, out
+        end
+        t.truthy(save({ name = "Twin Potion", cost = 5, level = 25 })[900002], "yellow 30 is just above 25")
+        t.truthy(save({ name = "Twin Potion", cost = 5, level = 100 })[900001], "only yellow 140 is at or above 100")
+        t.truthy(save({ name = "Twin Potion", type = "used", cost = 5, level = 25 }, { [900001] = true })[900001],
+            "the one you know")
+        data.recipes["900002"][5] = 140
+        local recipes, out = save({ name = "Twin Potion", cost = 5, level = 100 })
+        t.eq({ recipes[900001], recipes[900002], out.unclear }, { nil, nil, { "Twin Potion" } })
+    end)
 end

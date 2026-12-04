@@ -7,6 +7,8 @@
 -- luacheck: globals GameTooltip C_UI Minimap GetCursorPosition AuctionHouseFrameDisplayMode ChatFrameUtil
 -- luacheck: globals IsShiftKeyDown C_Container C_TradeSkillUI C_Spell GetInboxNumItems GetInboxHeaderInfo GetInboxItem
 -- luacheck: globals GetInboxItemLink GetProfessions GetProfessionInfo
+-- luacheck: globals GetNumTrainerServices GetTrainerServiceInfo GetTrainerServiceCost GetTrainerServiceSkillReq
+-- luacheck: globals GetTrainerServiceTypeFilter GetTrainerServiceStepIndex IsTradeskillTrainer
 
 return function(t)
     local function readToc()
@@ -238,6 +240,28 @@ return function(t)
         }
         C_Timer = { After = function(_, fn) fn() end }
         C_UI = { Reload = function() world.reloaded = true end }
+        -- The open trainer (2d part 2): world.trainer = { tradeskill, filters = { [type] = shown },
+        -- services = { { name, type, cost, skill, level } }, step = index }.
+        local function service(i)
+            return world.trainer and world.trainer.services[i]
+        end
+        GetNumTrainerServices = function() return world.trainer and #world.trainer.services or 0 end
+        GetTrainerServiceInfo = function(i)
+            local sv = service(i)
+            if sv then
+                return sv.name, sv.type, 134400, 0, "", ""
+            end
+        end
+        GetTrainerServiceCost = function(i) return service(i) and service(i).cost or 0, false end
+        GetTrainerServiceSkillReq = function(i)
+            local sv = service(i)
+            if sv and sv.skill then
+                return sv.skill, sv.level, true
+            end
+        end
+        GetTrainerServiceTypeFilter = function(f) return world.trainer and world.trainer.filters[f] or false end
+        GetTrainerServiceStepIndex = function() return world.trainer and world.trainer.step or nil end
+        IsTradeskillTrainer = function() return world.trainer ~= nil and world.trainer.tradeskill end
         -- The client's link handler: world.typing = a box has focus (it takes the link), else
         -- chat opens with it.
         ChatFrameUtil = {
@@ -1562,5 +1586,51 @@ return function(t)
             crafts = crafts or (c.spellId == 17187 and not c.learn)
         end
         t.truthy(crafts, "the transmute is a known craft now")
+    end)
+
+    t.it("records a profession trainer, then plans to train its recipes", function()
+        local ns, chat = setup(100 * 10000)
+        world.professions = { indices = { 1 }, { "Alchemy", 280, 300, 171 } }
+        fire("SKILL_LINES_CHANGED")
+        world.trade = { skillLine = 171, name = "Alchemy", rank = 280, max = 300, recipes = { [17187] = true } }
+        fire("TRADE_SKILL_SHOW")
+        C_Spell = { GetSpellName = function(id)
+            return ({ [17187] = "Transmute: Arcanite", [2330] = "Minor Healing Potion" })[id]
+        end }
+        world.trainer = { tradeskill = true, filters = { available = true, unavailable = false, used = true }, step = 3,
+            services = {
+                { name = "Minor Healing Potion", type = "available", cost = 100, skill = "Alchemy", level = 1 },
+                { name = "Transmute: Arcanite", type = "used", cost = 50000, skill = "Alchemy", level = 275 },
+                { name = "Artisan Alchemy", type = "available", cost = 500000, skill = "Alchemy", level = 225 },
+            } }
+        fire("TRAINER_SHOW")
+        t.truthy(chatHas(chat, "Recorded the Alchemy trainer: 2 recipes with their cost and skill%. Tick 'Unavailable'"),
+            chat[#chat])
+        local saved = ForeverAHPlannerDB.trainers[171]
+        t.eq(saved.recipes[2330], { cost = 100, level = 1 })
+        t.eq(saved.rank.name, "Artisan Alchemy")
+        fire("TRAINER_SERVICE_INFO_NAME_UPDATE") -- names settling: said once per visit
+        local said = 0
+        for _, line in ipairs(chat) do
+            said = said + (line:find("Recorded the Alchemy trainer") and 1 or 0)
+        end
+        t.eq(said, 1, "not said again")
+        fire("TRAINER_CLOSED")
+        SlashCmdList.FOREVERAHPLANNER("status")
+        t.truthy(chatHas(chat, "Trainers recorded: Alchemy 2 recipes %(0m ago%)%."))
+        -- The Investments tab trains the potion recipe; training it finishes the step.
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        click("Investments")
+        t.truthy(rowWith(planRows(), "Train Minor Healing Potion"), "a Train row")
+        click("Follow")
+        local run = ns.CharState().run
+        local train = run.steps[1]
+        t.eq(train.type, "train")
+        t.truthy(panelText():find("Train Minor Healing Potion"), panelText())
+        t.truthy(panelText():find("Your Alchemy trainer"), panelText())
+        t.truthy(panelText():find("Talk to your Alchemy trainer and train it%."), panelText())
+        fire("NEW_RECIPE_LEARNED", 2330)
+        t.eq(train.status, "done")
+        t.truthy(chatHas(chat, "Step 1 done: trained Minor Healing Potion%."))
     end)
 end

@@ -77,6 +77,7 @@ end
 --- held (Holdings.Merge), reserve ({ [key] = units the followed plan already sells }), known
 --- (recipe spell ids), ready ({ [spellId] = false } for recipes on cooldown, wait unknown),
 --- professions ({ [skillLine] = rank } for professions whose known recipes were read: 2d part 2),
+--- trainers ({ [spellId] = { cost, level } } recorded at trainers: 2d part 2),
 --- readyAt ({ [spellId] = time } for recipes on cooldown) with now, sessionMinutes (cooldown
 --- casts), historyDays and learningDays (the sell cap shrinks while learning), skip (buys left
 --- out).
@@ -108,6 +109,7 @@ function Candidates.Context(data, own, neutral, days, opts)
         now = opts.now or 0,
         sessionMinutes = opts.sessionMinutes,
         professions = opts.professions or {},
+        trainers = opts.trainers or {},
         capScale = ns.Market.LearningScale(opts.historyDays, opts.learningDays),
         skip = opts.skip or {},
     }
@@ -607,10 +609,11 @@ end
 Candidates.LEARN_MINUTES = 0.5 -- take the recipe from the mailbox and use it
 Candidates.RECIPE_STRETCH = 2 -- the most to pay for a recipe: twice its lowest listing
 
---- Recipes this character could buy on its faction AH and learn now: a recipe item in the data
---- file (`recipeItems`) that teaches a recipe of a profession whose known recipes were read
---- (so "not known" is certain), at a skill it has, listed on the AH. One entry per recipe: the
---- cheapest item teaching it. Returns { { key, itemId, spellId, level, price } }, by spell id.
+--- Recipes this character could learn now, for a profession whose known recipes were read (so
+--- "not known" is certain), at a skill it has: from a recipe item in the data file
+--- (`recipeItems`) listed on its faction AH, or from a trainer it has seen (`ctx.trainers`).
+--- One entry per recipe, the cheapest source. Returns { { key, itemId, spellId, level, price,
+--- trainer (true for a trainer's), skillLine } }, by spell id.
 function Candidates.Learnable(ctx)
     local Market, H = ns.Market, ns.Holdings
     local best = {}
@@ -622,8 +625,15 @@ function Candidates.Learnable(ctx)
             local it = Market.View(ctx.fields, ctx.houses.own, itemKey)
             if it and it.min > 0 and it.qty > 0 and (not best[spellId] or it.min < best[spellId].price) then
                 best[spellId] = { key = itemKey, itemId = Market.ItemId(itemKey), spellId = spellId, level = level,
-                    price = it.min }
+                    price = it.min, skillLine = r.skillLine }
             end
+        end
+    end
+    for spellId, t in pairs(ctx.trainers) do
+        local r = H.Recipe(ctx.data, spellId)
+        local rank = r and ctx.professions[r.skillLine]
+        if rank and rank >= t.level and not ctx.known[spellId] and (not best[spellId] or t.cost < best[spellId].price) then
+            best[spellId] = { spellId = spellId, level = t.level, price = t.cost, trainer = true, skillLine = r.skillLine }
         end
     end
     local list = {}
@@ -652,10 +662,12 @@ function Candidates.EvaluateLearn(ctx, recipe, sink, maxCrafts, state, mustPay)
         return nil
     end
     c.learn = { key = recipe.key, itemId = recipe.itemId, spellId = recipe.spellId, level = recipe.level,
-        price = recipe.price, perDay = perDay, payback = recipe.price / perDay }
+        price = recipe.price, perDay = perDay, payback = recipe.price / perDay, trainer = recipe.trainer,
+        skillLine = recipe.skillLine }
     c.profit = c.profit - recipe.price
     c.capital = c.capital + recipe.price
-    c.minutes = c.minutes + Candidates.BUY_MINUTES + Candidates.LEARN_MINUTES
+    -- A trainer recipe is one stop (the trip there isn't counted); an AH one a buy and a use.
+    c.minutes = c.minutes + (recipe.trainer and Candidates.LEARN_MINUTES or (Candidates.BUY_MINUTES + Candidates.LEARN_MINUTES))
     local slack = net - recipe.price - Candidates.MIN_PROFIT
     if mustPay and slack < 0 then
         return nil

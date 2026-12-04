@@ -334,6 +334,46 @@ return function(t)
         t.truthy(buy.index < learn.index and learn.index < craft.index)
     end)
 
+    t.it("trainer recipes: learnable at your skill, trained in one step, first in the Investments plan", function()
+        local ns, data = t.fresh()
+        local trainers = { [2330] = { cost = 100, level = 1 }, [17187] = { cost = 50000, level = 285 } }
+        local list = ns.Candidates.Learnable(context(ns, data, { professions = { [171] = 280 }, trainers = trainers,
+            known = { [17187] = true } }))
+        t.eq(#list, 1, "Arcanite is known (and at 285 needs more skill)")
+        t.eq({ list[1].spellId, list[1].price, list[1].trainer, list[1].skillLine }, { 2330, 100, true, 171 })
+        local e = env(data, { professions = { [171] = 280 }, trainers = trainers, paybackDays = 14 })
+        local invest = ns.Plans.BuildAll(e).invest
+        local kinds = {}
+        for _, s in ipairs(invest.steps) do
+            kinds[#kinds + 1] = s.type
+        end
+        -- The potion from the trainer (one stop), then the Arcanite recipe from the AH.
+        t.eq(kinds, { "train", "travel", "buy", "learn" })
+        local train = invest.steps[1]
+        t.eq({ train.spellId, train.price, train.skillLine, train.where, train.level }, { 2330, 100, 171, "trainer", 1 })
+        t.truthy(train.payback < 1, "a 1s recipe pays back at once")
+        -- Only trainer recipes: no trip to the AH.
+        data.recipeItems = {}
+        local only = ns.Plans.BuildAll(e).invest
+        t.eq(#only.steps, 1)
+        -- The Most plan trains it before crafting with it.
+        local most = ns.Plans.BuildAll(env(data, { professions = { [171] = 280 }, trainers = trainers })).most
+        local trainStep, potion
+        for _, s in ipairs(most.steps) do
+            if s.type == "train" then
+                trainStep = s
+            elseif s.type == "craft" and s.spellId == 2330 then
+                potion = s
+            end
+        end
+        t.truthy(trainStep and potion, "train, then craft")
+        local waits = false
+        for _, d in ipairs(potion.depends) do
+            waits = waits or d == trainStep.index
+        end
+        t.truthy(waits, "the craft waits for the training")
+    end)
+
     t.it("two transmutes in one cooldown category never share a plan", function()
         local ns, data = t.fresh()
         data.recipes["17559"] = { 12360, 1, { ["12359"] = 2 }, 171, 275, 290, 82800, 310 } -- a made-up second one

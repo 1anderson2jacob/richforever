@@ -140,6 +140,10 @@ local function detailLines(step, travelMinutes)
         end
     elseif step.type == "learn" then
         lines[#lines + 1] = gray("Take the recipe from your mailbox, then right-click it in your bags.")
+    elseif step.type == "train" then
+        lines[#lines + 1] = gray(Style.PaybackText(step))
+        lines[#lines + 1] = gray("Your " .. Style.ProfessionName(step.skillLine) .. " trainer teaches it (cost as recorded"
+            .. " there).")
     elseif step.type == "post" then
         lines[#lines + 1] = gray(string.format("Post for %d h. Below %s the sale loses money.", step.hours or 24,
             plainMoney(step.minPrice or 0)))
@@ -226,8 +230,8 @@ local function fillRow(row, entry, run, current)
         return
     end
     row.action:SetText(Style.Action(s.type))
-    if s.type == "learn" then
-        row.item:SetText(Style.RecipeName(s.spellId, s.itemId))
+    if s.type == "learn" or s.type == "train" then
+        row.item:SetText(Style.RecipeName(s.spellId, s.type == "learn" and s.itemId or nil))
     elseif s.type == "collect" then
         row.item:SetText(string.format("%d item%s from %s", s.qty, s.qty == 1 and "" or "s",
             Style.CollectPlace(s.where)))
@@ -242,7 +246,7 @@ local function fillRow(row, entry, run, current)
     end
     if s.status == "skipped" then
         row.extra:SetText(gray("skipped"))
-    elseif s.type == "buy" and s.payback then
+    elseif (s.type == "buy" or s.type == "train") and s.payback then
         row.extra:SetText(gray(string.format("%d d back", math.ceil(s.payback)))) -- a recipe: its payback
     elseif s.type == "buy" then
         row.extra:SetText(gray("max"))

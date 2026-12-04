@@ -279,7 +279,7 @@ local function layoutSteps(plan, held, now)
         end
     end)
     for _, c in ipairs(plan.actions) do
-        if atOwn(c) or #reagentBuys > 0 or c.learn then
+        if atOwn(c) or #reagentBuys > 0 or (c.learn and not c.learn.trainer) then
             add({ type = "travel", where = "own", start = true, gold = 0 })
             break
         end
@@ -290,7 +290,7 @@ local function layoutSteps(plan, held, now)
     each(function(c) return c.src == "own" end, buy)
     -- Recipes to learn (2d part 2): bought with the rest, learned once out of the mailbox.
     local recipeBuy = {}
-    each(function(c) return c.learn ~= nil end, function(c)
+    each(function(c) return c.learn ~= nil and not c.learn.trainer end, function(c)
         local l = c.learn
         recipeBuy[c] = add({ type = "buy", where = "own", key = l.key, itemId = l.itemId, qty = 1, price = l.maxBuy,
             avgBuy = l.price, gold = -l.price, teaches = l.spellId, level = l.level, perDay = l.perDay,
@@ -343,8 +343,12 @@ local function layoutSteps(plan, held, now)
     end)
     local learnStep = {}
     each(function(c) return c.learn ~= nil end, function(c)
-        learnStep[c] = add({ type = "learn", where = "bags", key = c.learn.key, itemId = c.learn.itemId, qty = 1,
-            spellId = c.learn.spellId, level = c.learn.level, gold = 0, depends = { recipeBuy[c] } })
+        if c.learn.trainer then
+            learnStep[c] = add(Plans.TrainStep(c))
+        else
+            learnStep[c] = add({ type = "learn", where = "bags", key = c.learn.key, itemId = c.learn.itemId, qty = 1,
+                spellId = c.learn.spellId, level = c.learn.level, gold = 0, depends = { recipeBuy[c] } })
+        end
     end)
     local vendorStep = {}
     for _, v in ipairs(vendorOrder) do
@@ -581,8 +585,18 @@ function Plans.ActionRisk(c, env)
     return { level = level, amount = amount, why = why }
 end
 
---- The Investments plan's steps: go to your AH, buy each recipe, learn each once it's out of the
---- mailbox. Crafting with them is left to the other plans, which use what you know.
+--- A Train step: learn a recipe at its profession's trainer, paying there (bought and learned in
+--- one step, per the spec).
+function Plans.TrainStep(c)
+    local l = c.learn
+    return { type = "train", where = "trainer", key = c.key, itemId = c.itemId, qty = 1, spellId = l.spellId,
+        skillLine = l.skillLine, level = l.level, price = l.price, perDay = l.perDay, payback = l.payback,
+        gold = -l.price, risk = c.riskInfo }
+end
+
+--- The Investments plan's steps: train what trainers teach (one stop each), then go to your AH,
+--- buy each recipe there, and learn each once it's out of the mailbox. Crafting with them is
+--- left to the other plans, which use what you know.
 local function investSteps(plan)
     local steps = {}
     local function add(step)
@@ -590,18 +604,26 @@ local function investSteps(plan)
         step.index = #steps
         return step.index
     end
-    if #plan.actions == 0 then
+    local fromAH = {}
+    for _, c in ipairs(plan.actions) do
+        if c.learn.trainer then
+            add(Plans.TrainStep(c))
+        else
+            fromAH[#fromAH + 1] = c
+        end
+    end
+    if #fromAH == 0 then
         return steps
     end
     add({ type = "travel", where = "own", start = true, gold = 0 })
     local buys = {}
-    for i, c in ipairs(plan.actions) do
+    for i, c in ipairs(fromAH) do
         local l = c.learn
         buys[i] = add({ type = "buy", where = "own", key = l.key, itemId = l.itemId, qty = 1, price = l.maxBuy,
             avgBuy = l.price, gold = -l.price, teaches = l.spellId, level = l.level, perDay = l.perDay,
             payback = l.payback, risk = c.riskInfo })
     end
-    for i, c in ipairs(plan.actions) do
+    for i, c in ipairs(fromAH) do
         add({ type = "learn", where = "bags", key = c.learn.key, itemId = c.learn.itemId, qty = 1,
             spellId = c.learn.spellId, level = c.learn.level, perDay = c.learn.perDay, payback = c.learn.payback,
             gold = 0, depends = { buys[i] } })

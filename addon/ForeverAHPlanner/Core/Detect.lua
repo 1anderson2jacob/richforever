@@ -13,6 +13,7 @@ ns.Detect = Detect
 
 local bankOpen, mailOpen = false, false
 local recipesPending = false
+local trainerOpen, trainerPending, trainerSaid, nameIndex = false, false, nil, nil
 
 local function debug(msg)
     if ns.debug then
@@ -117,6 +118,69 @@ local function readRecipesSoon()
     end)
 end
 
+--- The open trainer (2d part 2): each recipe it teaches, its cost and the skill it needs, saved
+--- account-wide. Chat says what was recorded once per visit (again if names load later and
+--- more match). Returns true when something was recorded.
+function Detect.ReadTrainer()
+    local reading, why = Compat.TrainerServices()
+    if not reading then
+        debug("trainer not read: " .. tostring(why))
+        return false
+    end
+    if not reading.tradeskill then
+        debug("trainer: not a profession trainer")
+        return false
+    end
+    nameIndex = nameIndex or ns.Holdings.RecipeNameIndex(FAHP_Data, Compat.SpellName)
+    ForeverAHPlannerDB.trainers = ForeverAHPlannerDB.trainers or {}
+    local saved = ns.Holdings.SaveTrainer(ForeverAHPlannerDB.trainers, FAHP_Data, reading, nameIndex, Compat.Now(),
+        ns.Holdings.Known(state()))
+    local shown = {}
+    for _, f in ipairs({ "available", "unavailable", "used" }) do
+        if reading.filters[f] then
+            shown[#shown + 1] = f
+        end
+    end
+    debug(string.format("trainer: %d services listed (filters: %s)", #reading.services, table.concat(shown, ", ")))
+    if not saved then
+        debug("trainer: no service matched a recipe in the data file")
+        return false
+    end
+    for _, name in ipairs(saved.unmatched) do
+        debug("trainer: not matched to a recipe: " .. name)
+    end
+    for _, name in ipairs(saved.unclear) do
+        debug("trainer: two recipes share this name, left out: " .. name)
+    end
+    if trainerSaid ~= saved.matched then
+        trainerSaid = saved.matched
+        local note = ""
+        if reading.filters.unavailable == false then
+            note = " Tick 'Unavailable' in the trainer's filter to record the recipes you can't learn yet too."
+        end
+        Compat.Print(string.format("Recorded the %s trainer: %d recipes with their cost and skill%s.%s",
+            tostring(saved.name or "profession"), saved.matched,
+            #saved.unmatched + #saved.unclear > 0
+                and string.format(" (%d not matched)", #saved.unmatched + #saved.unclear) or "", note))
+    end
+    return true
+end
+
+--- The trainer's names may arrive after it opens; read once they settle.
+local function readTrainerSoon()
+    if trainerPending or not trainerOpen then
+        return false
+    end
+    trainerPending = true
+    Compat.After(0.5, function()
+        trainerPending = false
+        if trainerOpen and Detect.ReadTrainer() then
+            Detect.version = Detect.version + 1 -- plans may now train these
+        end
+    end)
+    return false
+end
+
 --- At login (Core.lua's PLAYER_LOGIN): gold, bags, professions.
 function Detect.OnLogin()
     Detect.ReadGold()
@@ -163,6 +227,18 @@ end
 
 function handlers.MAIL_CLOSED()
     mailOpen = false
+end
+
+function handlers.TRAINER_SHOW()
+    trainerOpen, trainerSaid = true, nil
+    return readTrainerSoon()
+end
+
+handlers.TRAINER_SERVICE_INFO_NAME_UPDATE = readTrainerSoon
+
+function handlers.TRAINER_CLOSED()
+    trainerOpen = false
+    return false
 end
 
 handlers.TRADE_SKILL_SHOW = readRecipesSoon

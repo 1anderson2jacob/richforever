@@ -28,6 +28,9 @@ local function defaults()
         -- used while newer than the data file's snapshot of that house. scanAt: the last full
         -- scan requested (the AH allows one per 15 minutes).
         scans = {},
+        -- Profession trainers seen (2d part 2), account-wide, per skill line: { name, at,
+        -- recipes = { [spellId] = { cost, level } }, rank = { name, cost, level } }.
+        trainers = {},
     }
 end
 
@@ -300,6 +303,17 @@ local function holdingsLines(own)
     if #cds > 0 then
         lines[#lines + 1] = "Cooldowns: " .. table.concat(cds, "; ") .. "."
     end
+    local seen = {}
+    for _, t in pairs(ForeverAHPlannerDB.trainers or {}) do
+        local n = 0
+        for _ in pairs(t.recipes or {}) do
+            n = n + 1
+        end
+        seen[#seen + 1] = string.format("%s %d recipes (%s)", tostring(t.name or "?"), n, ago(t.at or 0))
+    end
+    table.sort(seen)
+    lines[#lines + 1] = #seen > 0 and ("Trainers recorded: " .. table.concat(seen, ", ") .. ".")
+        or "Trainers recorded: none yet (open a profession trainer so plans can suggest its recipes)."
     local alts = {}
     local me = Compat.CharacterKey()
     for key, c in pairs(ForeverAHPlannerDB.chars) do
@@ -471,6 +485,7 @@ function ns.BuildPlans(force)
         readyAt = readyAt,
         now = now,
         professions = ns.Holdings.ProfessionRanks(state),
+        trainers = ns.Holdings.TrainerRecipes(ForeverAHPlannerDB.trainers),
         paybackDays = settings.paybackDays,
     }
     local parts = { string.format("Data %s old, %d day%s of history", DataFile.FormatAge(check.age),
@@ -654,6 +669,7 @@ frame:SetScript("OnEvent", function(self, event, arg1)
             ForeverAHPlannerDB = defaults()
         end
         ForeverAHPlannerDB.scans = ForeverAHPlannerDB.scans or {} -- added with 2s
+        ForeverAHPlannerDB.trainers = ForeverAHPlannerDB.trainers or {} -- added with 2d part 2
         -- Settings added since the saved copy was made.
         local saved = ForeverAHPlannerDB.settings
         for k, v in pairs(defaults().settings) do

@@ -257,6 +257,49 @@ function Compat.SpellName(spellId)
     return nil
 end
 
+--- The open trainer's services as its window lists them (its type filters decide which):
+--- { tradeskill (a profession trainer), filters = { available, unavailable, used = shown? },
+---   services = { { name, type ("available" | "unavailable" | "used"), cost (copper), skill
+---   (profession name, or nil), level (skill needed), step (the profession's next rank) } } },
+--- or nil and why. Trainer services carry no spell id: Planner/Holdings matches them by name.
+function Compat.TrainerServices()
+    if not (GetNumTrainerServices and GetTrainerServiceInfo) then
+        return nil, "no trainer API"
+    end
+    local filters = {}
+    for _, f in ipairs({ "available", "unavailable", "used" }) do
+        if GetTrainerServiceTypeFilter then
+            local ok, on = pcall(GetTrainerServiceTypeFilter, f)
+            filters[f] = ok and on and true or false
+        end
+    end
+    local stepIndex = GetTrainerServiceStepIndex and GetTrainerServiceStepIndex() or nil
+    local services = {}
+    local ok, err = pcall(function()
+        for i = 1, GetNumTrainerServices() do
+            local name, kind = GetTrainerServiceInfo(i)
+            if name and name ~= "" and kind ~= "header" then
+                local cost = GetTrainerServiceCost and GetTrainerServiceCost(i) or 0
+                local skill, level
+                if GetTrainerServiceSkillReq then
+                    skill, level = GetTrainerServiceSkillReq(i)
+                end
+                services[#services + 1] = { name = name, type = kind, cost = tonumber(cost) or 0, skill = skill,
+                    level = tonumber(level) or 0, step = (i == stepIndex) or nil }
+            end
+        end
+    end)
+    if not ok then
+        return nil, tostring(err)
+    end
+    local tradeskill = false
+    if IsTradeskillTrainer then
+        local okT, yes = pcall(IsTradeskillTrainer)
+        tradeskill = okT and yes and true or false
+    end
+    return { tradeskill = tradeskill, filters = filters, services = services }
+end
+
 --- An event frame calling handlers[event](...) for each event in `handlers`. Each event is
 --- registered on its own: the client raises an error for an event it doesn't know, and one bad
 --- name must not leave the rest unregistered. Returns the names it couldn't register.

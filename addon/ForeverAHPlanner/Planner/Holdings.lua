@@ -216,6 +216,130 @@ function Holdings.OnCast(state, data, spellId, now)
     return true
 end
 
+-- Trainers (2d part 2): what each profession's trainer teaches, for how much and at what
+-- skill, recorded account-wide (ForeverAHPlannerDB.trainers) when you open a trainer. Trainer
+-- services carry no spell id, so they are matched to the data file's recipes by name.
+
+--- An index of recipe names: { [name] = { spellId, ... } } for every recipe in the data file
+--- whose spell `spellName(id)` names (the client's spell names, Compat.SpellName).
+function Holdings.RecipeNameIndex(data, spellName)
+    local index = {}
+    for id in pairs(data and data.recipes or {}) do
+        local spellId = tonumber(id)
+        local name = spellId and spellName(spellId)
+        if name then
+            index[name] = index[name] or {}
+            table.insert(index[name], spellId)
+        end
+    end
+    for _, ids in pairs(index) do
+        table.sort(ids)
+    end
+    return index
+end
+
+--- The one recipe of `skillLine` a trainer service named `sv.name` teaches, or nil (no match) and
+--- whether it was unclear. 65 names in the data file belong to two recipes of one profession
+--- (classic and Season of Discovery or Forever versions, 4 Dec 2026): a service the window marks
+--- known ("used") is the one in `known`; otherwise the one whose yellow skill is at or just
+--- above the skill the service needs. Still tied: unclear, left out rather than guessed.
+local function serviceSpell(data, index, skillLine, sv, known)
+    local ids = {}
+    for _, id in ipairs(index[sv.name] or {}) do
+        local r = Holdings.Recipe(data, id)
+        if r and r.skillLine == skillLine then
+            ids[#ids + 1] = { id = id, yellow = r.yellow or 0 }
+        end
+    end
+    if #ids <= 1 then
+        return ids[1] and ids[1].id, false
+    end
+    if sv.type == "used" and known then
+        local mine = {}
+        for _, e in ipairs(ids) do
+            if known[e.id] then
+                mine[#mine + 1] = e
+            end
+        end
+        if #mine == 1 then
+            return mine[1].id, false
+        end
+    end
+    local best, tie
+    for _, e in ipairs(ids) do
+        if e.yellow >= (sv.level or 0) then
+            if not best or e.yellow < best.yellow then
+                best, tie = e, false
+            elseif e.yellow == best.yellow then
+                tie = true
+            end
+        end
+    end
+    if best and not tie then
+        return best.id, false
+    end
+    return nil, true
+end
+
+--- Record a trainer's services (Compat.TrainerServices) in `trainers` (account-wide, keyed by
+--- skill line). The profession is the one most of the matched recipes belong to; a name shared
+--- by recipes of several professions takes that one. A reading adds to what earlier visits saw
+--- (another city's trainer may list more). The profession's next rank (the "step" service) is
+--- kept as `rank` { name, cost, level }. `known` ({ [spellId] = true }, optional) settles names
+--- two recipes share. Returns { skillLine, name, matched, unmatched = { names }, unclear =
+--- { names } }, or nil when nothing matched (a class trainer, a profession without recipes in the
+--- data file).
+function Holdings.SaveTrainer(trainers, data, reading, index, now, known)
+    local votes, best, bestVotes = {}, nil, 0
+    for _, sv in ipairs(reading.services) do
+        for _, id in ipairs(index[sv.name] or {}) do
+            local r = Holdings.Recipe(data, id)
+            if r then
+                votes[r.skillLine] = (votes[r.skillLine] or 0) + 1
+                if votes[r.skillLine] > bestVotes then
+                    best, bestVotes = r.skillLine, votes[r.skillLine]
+                end
+            end
+        end
+    end
+    if not best then
+        return nil
+    end
+    local t = trainers[best] or { recipes = {} }
+    trainers[best] = t
+    t.at = now
+    local matched, unmatched, unclear = 0, {}, {}
+    for _, sv in ipairs(reading.services) do
+        local spellId, isUnclear = serviceSpell(data, index, best, sv, known)
+        if spellId then
+            t.recipes[spellId] = { cost = sv.cost, level = sv.level }
+            matched = matched + 1
+            t.name = t.name or sv.skill
+        elseif sv.step then
+            t.rank = { name = sv.name, cost = sv.cost, level = sv.level }
+        elseif isUnclear then
+            unclear[#unclear + 1] = sv.name
+        else
+            unmatched[#unmatched + 1] = sv.name
+        end
+    end
+    return { skillLine = best, name = t.name, matched = matched, unmatched = unmatched, unclear = unclear }
+end
+
+--- Every recipe recorded at a trainer: { [spellId] = { cost, level } } (the cheapest, when two
+--- professions' trainers listed the same spell).
+function Holdings.TrainerRecipes(trainers)
+    local out = {}
+    for _, t in pairs(trainers or {}) do
+        for spellId, e in pairs(t.recipes or {}) do
+            if not out[spellId] or e.cost < out[spellId].cost then
+                out[spellId] = { cost = e.cost, level = e.level }
+            end
+        end
+    end
+    return out
+end
+
 --- Known recipes with a cooldown: { spellId, item (made), cooldown (s), readyAt (nil: unknown),
 --- left (s, 0 = ready; nil: unknown) }, soonest ready first.
 function Holdings.Cooldowns(state, data, now)

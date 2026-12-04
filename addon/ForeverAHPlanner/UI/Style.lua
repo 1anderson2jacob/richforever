@@ -16,9 +16,10 @@ Style.ACTION_COLORS = {
     craft = "ff40e0d0", -- turquoise
     collect = "ffe6cc80", -- tan
     learn = "ffffd100", -- gold: an investment
+    train = "ffffd100",
 }
 Style.ACTION_WORDS = { buy = "Buy", vendorbuy = "Buy", post = "Post", vendor = "Sell", travel = "Go", craft = "Craft",
-    collect = "Get", learn = "Learn" } -- "Collect" didn't fit the plan window's action column
+    collect = "Get", learn = "Learn", train = "Train" } -- "Collect" didn't fit the plan window's action column
 
 local PLACES = { bank = "your bank", mail = "your mailbox" }
 
@@ -179,6 +180,18 @@ function Style.RecipeName(spellId, itemId)
     return (spellId and Compat.SpellName(spellId)) or (itemId and Style.ItemText(itemId)) or ("recipe " .. tostring(spellId))
 end
 
+--- A profession's name from its skill line: your skill list's, else a trainer's recorded one.
+function Style.ProfessionName(skillLine)
+    local state = ns.CharState and ns.CharState()
+    for _, p in ipairs(state and state.professions and state.professions.list or {}) do
+        if tonumber(p.skillLine) == skillLine then
+            return p.name
+        end
+    end
+    local t = ForeverAHPlannerDB and ForeverAHPlannerDB.trainers and ForeverAHPlannerDB.trainers[skillLine]
+    return t and t.name or "profession"
+end
+
 --- A recipe's payback line: "Teaches Transmute: Arcanite (skill 275). Crafting with it nets about
 --- 1g 20s a day after risk; pays for itself in 9 days." Plain text, for gray subtext.
 function Style.PaybackText(step)
@@ -193,7 +206,10 @@ end
 function Style.StepText(step, opts)
     opts = opts or {}
     local item = step.itemId and Style.ItemText(step.itemId, opts.links)
-    if step.type == "learn" then
+    if step.type == "train" then
+        return string.format("%s %s at your %s trainer for %s", Style.Action("train"), Style.RecipeName(step.spellId),
+            Style.ProfessionName(step.skillLine), money(step.price or 0))
+    elseif step.type == "learn" then
         return string.format("%s %s from %s  %s", Style.Action("learn"), Style.RecipeName(step.spellId, step.itemId), item,
             Style.Gray("(right-click it in your bags)"))
     elseif step.type == "buy" then

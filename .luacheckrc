@@ -19,6 +19,14 @@ globals = {
 -- WoW API the addon reads. Add here when Compat.lua starts using something new.
 read_globals = {
   "ATTACHMENTS_MAX_RECEIVE",
+  -- Trainer window (2d part 2): globals, not C_Trainer.
+  "GetNumTrainerServices",
+  "GetTrainerServiceInfo",
+  "GetTrainerServiceCost",
+  "GetTrainerServiceSkillReq",
+  "GetTrainerServiceTypeFilter",
+  "GetTrainerServiceStepIndex",
+  "IsTradeskillTrainer",
   "C_Container",
   "C_Spell",
   "C_TradeSkillUI",

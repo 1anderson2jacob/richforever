@@ -65,7 +65,7 @@ local function currentStep()
     -- A recipe you already know (learned before this was tracked) needs no Learn step.
     local known
     for _, s in ipairs(run.steps) do
-        if s.type == "learn" and s.status == "todo" then
+        if (s.type == "learn" or s.type == "train") and s.status == "todo" then
             known = known or ns.Holdings.Known(state)
             if known[s.spellId] then
                 ns.Run.Complete(run, s, true)
@@ -191,7 +191,7 @@ local function trackedDelta(step)
 end
 
 local DONE_VERB = { buy = "bought", post = "posted", vendor = "sold", vendorbuy = "bought", craft = "crafted",
-    collect = "collected", learn = "learned" }
+    collect = "collected", learn = "learned", train = "trained" }
 
 local render
 local advanced
@@ -408,7 +408,7 @@ local function liveLines(step)
 end
 
 local VERB = { buy = "Bought", post = "Posted", vendor = "Sold", vendorbuy = "Bought", craft = "Crafted",
-    collect = "Collected", learn = "Learned" }
+    collect = "Collected", learn = "Learned", train = "Trained" }
 
 --- Why an item you opened isn't the step shown: it belongs to step N at the other house, to a
 --- vendor, or to a step still waiting for another.
@@ -523,6 +523,11 @@ local function messageLines(run, step, current)
         if not wait then
             lines[#lines + 1] = "Craft them in your profession window; each cast counts."
         end
+    elseif step.type == "train" then
+        lines[#lines + 1] = string.format("Talk to your %s trainer and train it.", Style.ProfessionName(step.skillLine))
+        if step.perDay then
+            lines[#lines + 1] = Style.Gray(Style.PaybackText(step))
+        end
     elseif step.type == "learn" then
         lines[#lines + 1] = "Take the recipe from your mailbox, then right-click it in your bags."
         if step.perDay then
@@ -601,6 +606,12 @@ local function figuresFor(step)
         }
     elseif step.type == "collect" then
         return { { "ITEMS", tostring(step.qty) } }
+    elseif step.type == "train" then
+        return {
+            { "COST", money(step.price or 0) },
+            { "PER DAY", step.perDay and money(step.perDay) or "-" },
+            { "PAYS BACK", step.payback and string.format("%d days", math.ceil(step.payback)) or "-" },
+        }
     elseif step.type == "learn" then
         return {
             { "SKILL", tostring(step.level or "-") },
@@ -641,10 +652,10 @@ local function planView()
         view.icon = ICON_COLLECT
         view.head = string.format("%s %d item%s", Style.Action("collect"), step.qty, step.qty == 1 and "" or "s")
         view.sub = step.where == "bank" and "Your bank" or "Your mailbox"
-    elseif step.type == "learn" then
+    elseif step.type == "learn" or step.type == "train" then
         view.icon = step.itemId
-        view.head = Style.Action("learn") .. " " .. Style.RecipeName(step.spellId, step.itemId)
-        view.sub = SUBS.learn
+        view.head = Style.Action(step.type) .. " " .. Style.RecipeName(step.spellId, step.type == "learn" and step.itemId or nil)
+        view.sub = step.type == "learn" and SUBS.learn or ("Your " .. Style.ProfessionName(step.skillLine) .. " trainer")
     else
         view.icon = step.itemId
         view.head = string.format("%s %d x %s", Style.Action(step.type), step.qty, Style.ItemText(step.itemId, true))
@@ -1436,10 +1447,11 @@ end
 function handlers.NEW_RECIPE_LEARNED(spellId)
     local run = currentRun()
     for _, s in ipairs(run and run.steps or {}) do
-        if s.type == "learn" and s.status == "todo" and s.spellId == spellId then
+        if (s.type == "learn" or s.type == "train") and s.status == "todo" and s.spellId == spellId then
             s.done = 1
             ns.Run.Complete(run, s)
-            Compat.Print(string.format("Step %d done: learned %s.", s.index, Style.RecipeName(s.spellId, s.itemId)))
+            Compat.Print(string.format("Step %d done: %s %s.", s.index, DONE_VERB[s.type],
+                Style.RecipeName(s.spellId, s.type == "learn" and s.itemId or nil)))
             viewing = nil
             advanced()
             render()

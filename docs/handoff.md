@@ -1,6 +1,6 @@
 # Handoff: phase 2 in progress
 
-Updated 3 Dec 2026: 2a, 2b, 2s, per-item risk and **2c (detection + crafting) done and verified in game; 2d part 1 (scheduling, recurring cooldowns, learning cap) committed, awaiting the in-game check; 2d part 2's first piece (recipes from the AH, data minor 2) deployed and checked in game 4 Dec 2026**. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the **[impl]** notes for 2a, 2b, 2s and 2c). It is a snapshot; the spec is the source of truth.
+Updated 3 Dec 2026: 2a, 2b, 2s, per-item risk and **2c (detection + crafting) done and verified in game; 2d part 1 (scheduling, recurring cooldowns, learning cap) committed, awaiting the in-game check; 2d part 2's first piece (recipes from the AH, data minor 2) deployed and checked in game 4 Dec 2026; second piece (trainer recording) built and checked in game 4 Dec 2026**. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the **[impl]** notes for 2a, 2b, 2s and 2c). It is a snapshot; the spec is the source of truth.
 
 ## Where things stand
 
@@ -116,7 +116,23 @@ The user split investments into four pieces and chose AH recipes first (then tra
 3. Follow, buy it, collect it, right-click it: chat "Step 3 done: learned Elixir of Minor Agility." and the tab no longer offers it; the Most / Quickest plans may now craft it.
 4. Check the Investments tab's five figures fit (COST, PER DAY, RISK, PAYS BACK, YOUR TIME) and the five tabs fit across the window (114 px each).
 
-## Next: rest of 2d part 2 (trainer recipes, leveling, new professions) and farming
+## 2d part 2, second piece (trainer recording): built and checked in game 4 Dec 2026
+
+Checked by the user 4 Dec 2026: Alchemy (6 recipes) and Cooking (7) trainers recorded; only services not yet learned were listed (the window's default filters), with costs 45c to 36s. The Investments tab was empty, correctly: none of the 13 trainer recipes leads to a craft that pays, and the best AH recipe paid back in 25 days (limit 14). A Train step hasn't been followed in game yet (nothing qualified).
+
+Spec: "[impl] 2d part 2, trainer recording". Addon only (no collector change, no data-file change). 117 Lua tests.
+
+**In-game checklist** (`/fahp debug` on first):
+
+1. Visit your Alchemy trainer. Chat: "Recorded the Alchemy trainer: N recipes with their cost and skill (M not matched)." Debug lists each service not matched (by name) or left out because two recipes share its name. Report how many weren't matched, and whether chat asked you to tick 'Unavailable' (then tick it, close and reopen: N should grow).
+2. Same at your Cooking and First Aid trainers.
+3. `/fahp status`: "Trainers recorded: Alchemy N recipes (0m ago), ...".
+4. `/fahp plans` → Investments: trainer recipes that pay back appear first as "Train <recipe>" rows (price = the trainer's cost, "N d back").
+5. Follow, go to the trainer, train it: chat "Step 1 done: trained <recipe>."
+
+Watch for: a trainer service whose name differs from the recipe's spell name (it shows in the debug list), and `IsTradeskillTrainer` being false at a profession trainer (nothing recorded, debug "not a profession trainer").
+
+## Next: rest of 2d part 2 (leveling, new professions) and farming
 
 Spec: "Investments", step types Level profession / Learn recipe / Farm. The original split (scheduling + cooldowns is done):
 
