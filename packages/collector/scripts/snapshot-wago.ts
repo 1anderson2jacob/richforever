@@ -4,7 +4,9 @@
 //   pnpm --filter @fahp/collector snapshot:wago
 //
 // Per profession recipe (SkillLineAbility.ID, which equals the Blizzard API recipe id):
-//   [spellId, skillLine, yellow, gray, cooldownSeconds, cooldownCategory]
+//   [spellId, skillLine, yellow, gray, cooldownSeconds, cooldownCategory, station]
+// station: the workstation the cast needs (SpellCastingRequirements.RequiresSpellFocus, a
+// SpellFocusObject id: 1 Anvil, 3 Forge, 4 Cooking Fire, 2249 Tanning Rack, ...), 0 when none.
 // Per recipe item (`recipeItems`, item id -> the recipe spell it teaches): the item's effect with
 // TriggerType 6 (learn spell), via ItemXItemEffect. The Blizzard API names the taught spell for
 // only about 1 in 9 recipe items (3 Dec 2026), though it gives every one's skill level.
@@ -66,6 +68,7 @@ const itemEffects = await table('ItemEffect', ['ID', 'TriggerType', 'SpellID']);
 const itemXEffects = await table('ItemXItemEffect', ['ItemEffectID', 'ItemID']);
 const categories = await table('SpellCategories', ['SpellID', 'Category', 'DifficultyID']);
 const cooldowns = await table('SpellCooldowns', ['SpellID', 'CategoryRecoveryTime', 'RecoveryTime', 'DifficultyID']);
+const requirements = await table('SpellCastingRequirements', ['SpellID', 'RequiresSpellFocus']);
 
 const categoryOf = new Map<number, number>();
 for (const r of categories) if (int(r.DifficultyID) === 0) categoryOf.set(int(r.SpellID), int(r.Category));
@@ -76,8 +79,11 @@ for (const r of cooldowns) {
   if (ms > 0) cooldownOf.set(int(r.SpellID), Math.round(ms / 1000));
 }
 
+const stationOf = new Map<number, number>();
+for (const r of requirements) if (int(r.RequiresSpellFocus) > 0) stationOf.set(int(r.SpellID), int(r.RequiresSpellFocus));
+
 const wanted = new Set(SKILL_LINES);
-const recipes: Record<string, [number, number, number, number, number, number]> = {};
+const recipes: Record<string, [number, number, number, number, number, number, number]> = {};
 for (const r of abilities.sort((a, b) => int(a.ID) - int(b.ID))) {
   const skillLine = int(r.SkillLine);
   if (!wanted.has(skillLine)) continue;
@@ -90,6 +96,7 @@ for (const r of abilities.sort((a, b) => int(a.ID) - int(b.ID))) {
     int(r.TrivialSkillLineRankHigh),
     cooldown,
     cooldown > 0 ? (categoryOf.get(spell) ?? 0) : 0,
+    stationOf.get(spell) ?? 0,
   ];
 }
 

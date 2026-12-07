@@ -560,6 +560,15 @@ local function capText(kind, env)
     return " at " .. cap .. " risk or lower"
 end
 
+--- "your gold", or the settings tab's cap on it when that is less than you have.
+local function goldText(env)
+    local cap = env.capitalCap or 0
+    if cap > 0 and cap < env.gold then
+        return "the " .. ns.DataFile.FormatMoneyShort(cap) .. " you'll tie up (settings)"
+    end
+    return "your gold"
+end
+
 local function emptyReason(kind, env)
     if env.gold <= 0 then
         return "No gold on this character to invest"
@@ -641,11 +650,11 @@ local function describe(kind, plan, env)
         -- The goal counts profit after risk; PROFIT in the window is before it, so give both.
         local net = plan.profit - plan.risk
         if net <= 0 then
-            return strengths, string.format("Can't make %s profit%s with your gold and today's listings",
-                money(env.goldTarget), capText(kind, env))
+            return strengths, string.format("Can't make %s profit%s with %s and today's listings",
+                money(env.goldTarget), capText(kind, env), goldText(env))
         end
-        return strengths, string.format("%s after risk, short of your %s goal (your gold and today's listings%s)",
-            money(net), money(env.goldTarget), capText(kind, env) ~= "" and ("," .. capText(kind, env)) or "")
+        return strengths, string.format("%s after risk, short of your %s goal (%s and today's listings%s)",
+            money(net), money(env.goldTarget), goldText(env), capText(kind, env) ~= "" and ("," .. capText(kind, env)) or "")
     end
     local ahActions = 0
     for _, c in ipairs(plan.actions) do
@@ -1025,7 +1034,9 @@ end
 ---         skip = { ["key@own|neutral"] = true } (buys not to plan),
 ---         held (Holdings.Merge), reserve ({ [key] = units the followed plan sells already}),
 ---         known ({ [spellId] = true }), ready ({ [spellId] = false }: on cooldown, wait unknown),
----         readyAt ({ [spellId] = time } while on cooldown), now }
+---         readyAt ({ [spellId] = time } while on cooldown), now,
+---         capitalCap (most gold Quickest and Deadline may tie up; 0 / nil = all of it),
+---         minProfit, stations (Candidates.Context) }
 --- goldTarget is profit to make, not a balance to reach. Copper throughout.
 function Plans.BuildAll(env)
     local Candidates = ns.Candidates
@@ -1057,7 +1068,12 @@ function Plans.BuildAll(env)
         end
         return cache[days].ctx, cache[days].list
     end
+    -- The settings tab's "Most gold to tie up" caps what Quickest and Deadline spend; Deadline's
+    -- score counts shares of that, not of all your gold.
     local gold = env.gold
+    if (env.capitalCap or 0) > 0 then
+        gold = math.min(gold, env.capitalCap)
+    end
     local plans = {}
     local travel = env.travelMinutes or Plans.TRAVEL_MINUTES
     local function limits(kind, t)

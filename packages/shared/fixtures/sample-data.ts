@@ -77,13 +77,13 @@ export const sampleData: DataFile = {
   recipes: {
     // Transmute: Arcanite — 1 Thorium Bar + 1 Arcane Crystal -> 1 Arcanite Bar; Alchemy, 47 h
     // cooldown shared with the other transmutes (category 310).
-    '17187': [12360, 1, { '12359': 1, '12363': 1 }, 171, 275, 290, 169200, 310],
+    '17187': [12360, 1, { '12359': 1, '12363': 1 }, 171, 275, 290, 169200, 310, 0],
     // Minor Healing Potion: Peacebloom + Silverleaf + Empty Vial (a vendor item); Alchemy, no cooldown.
-    '2330': [118, 1, { '2447': 1, '765': 1, '3371': 1 }, 171, 55, 95, 0, 0],
+    '2330': [118, 1, { '2447': 1, '765': 1, '3371': 1 }, 171, 55, 95, 0, 0, 0],
     // Enchant Bracer - Minor Deflect: makes no item.
-    '7428': [0, 0, { '10938': 1 }, 333, 80, 120, 0, 0],
+    '7428': [0, 0, { '10938': 1 }, 333, 80, 120, 0, 0, 0],
     // Coarse Dynamite: the API gives 1-4 per cast; the file carries the mean.
-    '3931': [4365, 2.5, { '4364': 3, '2589': 1 }, 202, 90, 105, 0, 0],
+    '3931': [4365, 2.5, { '4364': 3, '2589': 1 }, 202, 90, 105, 0, 0, 0],
   },
   recipeItems: {
     // Recipe: Transmute Arcanite (listed on the Alliance AH): teaches 17187, needs Alchemy 275.

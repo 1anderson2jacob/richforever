@@ -720,6 +720,37 @@ return function(t)
         t.eq(casts, 1)
     end)
 
+    t.it("the workstation setting leaves out recipes that need an uncommon workstation", function()
+        local ns, data = t.fresh()
+        local function craft(station, opts)
+            data.recipes["2330"][9] = station
+            opts = opts or {}
+            opts.known = { [2330] = true }
+            return ns.Candidates.EvaluateCraft(context(ns, data, opts), 2330, "own")
+        end
+        t.truthy(craft(2263), "crafted at workstations by default (as before)")
+        t.eq(craft(2263, { stations = false }), nil, "an Alchemy Laboratory recipe is left out when off")
+        t.truthy(craft(1, { stations = false }), "an anvil is everywhere")
+        t.truthy(craft(0, { stations = false }), "no workstation")
+        -- Leveling doesn't count it either: without the potion nothing gives Alchemy a point at 60.
+        data.recipes["2330"][9] = 2263
+        t.truthy(ns.Leveling.Path(levelingCtx(ns, data), 171, 60, 120))
+        t.eq(ns.Leveling.Path(levelingCtx(ns, data, { stations = false }), 171, 60, 120), nil)
+    end)
+
+    t.it("a craft must clear the minimum profit per step after risk", function()
+        local ns, data = t.fresh()
+        local c = ns.Candidates.EvaluateCraft(context(ns, data, { known = { [2330] = true } }), 2330, "own")
+        local net = c.profit - c.risk - (c.opp or 0)
+        t.truthy(net >= ns.Candidates.MIN_PROFIT, "clears the default 5s")
+        local function at(minProfit)
+            return ns.Candidates.EvaluateCraft(context(ns, data, { known = { [2330] = true }, minProfit = minProfit }),
+                2330, "own")
+        end
+        t.eq(at(net + 1), nil)
+        t.truthy(at(net), "exactly the minimum passes")
+    end)
+
     t.it("without holdings or recipes, plans are as before", function()
         local ns, data = t.fresh()
         local before = ns.Plans.BuildAll(env(data))

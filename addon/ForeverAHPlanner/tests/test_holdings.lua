@@ -34,6 +34,13 @@ return function(t)
         t.eq(held["4338"], { n = 61, b = 0, c = 7, bags = 20, bank = 40, warband = 1 })
         t.eq(held["2589"], { n = 15, b = 0, c = 7, bags = 5, mail = 10 })
         t.eq(H.Merge({}, nil), {}, "nothing read yet")
+        -- The settings tab's bank / bags switches: only the places asked for count.
+        local bagsOnly = H.Merge(state, { at = 1, items = H.Tally({ slot(4338, 1) }) }, { bags = true, mail = true })
+        t.eq(bagsOnly["4338"], { n = 20, b = 0, c = 7, bags = 20 })
+        t.eq(bagsOnly["2589"], { n = 15, b = 0, c = 7, bags = 5, mail = 10 })
+        local bankOnly = H.Merge(state, { at = 1, items = H.Tally({ slot(4338, 1) }) }, { bank = true, warband = true })
+        t.eq(bankOnly["4338"], { n = 41, b = 0, c = 7, bank = 40, warband = 1 })
+        t.eq(bankOnly["2589"], nil)
     end)
 
     t.it("sells only unbound trade goods and consumables as they are", function()

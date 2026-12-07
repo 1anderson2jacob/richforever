@@ -43,7 +43,7 @@ export const staticItemSchema = z.object({
 
 const skill = z.number().int().nonnegative();
 
-/** spellId -> RECIPE_FIELDS: [item, qty, reagents, skillLine, yellow, gray, cooldown, cdCategory] */
+/** spellId -> RECIPE_FIELDS: [item, qty, reagents, skillLine, yellow, gray, cooldown, cdCategory, station] */
 export const recipeSchema = z.tuple([
   z.number().int().nonnegative(), // item (0 = makes no item)
   z.number().nonnegative(), // qty
@@ -53,6 +53,7 @@ export const recipeSchema = z.tuple([
   skill, // gray
   z.number().int().nonnegative(), // cooldown seconds
   z.number().int().nonnegative(), // cdCategory
+  z.number().int().nonnegative(), // station (minor 3; 0 = none)
 ]);
 
 const headerRow = (fields: readonly string[], name: string) =>

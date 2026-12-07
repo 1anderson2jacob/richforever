@@ -20,9 +20,14 @@ local function defaults()
             -- One play session a day: how often a short cooldown is cast, and Deadline's play
             -- time today (you Replan next session).
             timeBudgetMinutes = 60,
-            -- The removed low-risk plan's capital cap (6 Dec 2026). Unused: it comes back as one
-            -- "most gold to tie up" setting on the settings tab, for Quickest and Deadline.
+            -- Settings tab: the most gold Quickest and Deadline may tie up (0 = all of it). Saved
+            -- before 7 Dec 2026 too, unused (the removed low-risk plan's cap; 0 then too).
             maxCapitalCopper = 0,
+            minProfitCopper = 500, -- settings tab: the least profit after risk a step must make
+            blackwater = true, -- settings tab: plans may travel to a Blackwater AH
+            stations = true, -- settings tab: craft recipes that need a workstation (Tanning Rack, ...)
+            useBank = true, -- settings tab: plans use what's in your bank (and warband bank)
+            useBags = true, -- settings tab: plans use what's in your bags (and mailbox)
             riskQuickest = "high", -- Quickest: the highest risk a step may have (low | medium | high)
             riskMost = "high", -- Deadline: the same
             goldTargetCopper = 100 * 10000, -- quickest-gold target: profit to make, not a balance
@@ -488,14 +493,16 @@ function ns.BuildPlans(force)
         Compat.PlayerMoney(), tostring(Compat.PlayerLevel()), settings.goldTargetCopper, settings.windowDays,
         tostring(settings.riskQuickest), tostring(settings.riskMost),
         settings.timeBudgetMinutes, settings.travelMinutes, settings.paybackDays, settings.levelSkillLine,
-        settings.levelTarget }, "|")
+        settings.levelTarget, settings.maxCapitalCopper, settings.minProfitCopper, tostring(settings.blackwater),
+        tostring(settings.stations), tostring(settings.useBank), tostring(settings.useBags) }, "|")
     if not force and key == lastKey and lastResult then
         return lastResult
     end
     local env = {
         data = data,
         own = own,
-        neutral = neutral,
+        -- Off on the settings tab: your faction's AH only (no trip, no arbitrage).
+        neutral = settings.blackwater ~= false and neutral or nil,
         gold = Compat.PlayerMoney(),
         goldTarget = settings.goldTargetCopper,
         windowDays = settings.windowDays,
@@ -507,7 +514,9 @@ function ns.BuildPlans(force)
         learning = check.learning,
         stale = check.stale,
         skip = skip,
-        held = ns.Holdings.Merge(state, ForeverAHPlannerDB.warband),
+        held = ns.Holdings.Merge(state, ForeverAHPlannerDB.warband, {
+            bags = settings.useBags ~= false, mail = settings.useBags ~= false,
+            bank = settings.useBank ~= false, warband = settings.useBank ~= false }),
         reserve = reserve,
         known = ns.Holdings.Known(state),
         readyAt = readyAt,
@@ -522,6 +531,9 @@ function ns.BuildPlans(force)
         levelSkillLine = settings.levelSkillLine,
         levelTarget = settings.levelTarget,
         paybackDays = settings.paybackDays,
+        capitalCap = settings.maxCapitalCopper,
+        minProfit = settings.minProfitCopper,
+        stations = settings.stations ~= false,
     }
     local parts = { string.format("Data %s old, %d day%s of history", DataFile.FormatAge(check.age),
         env.historyDays, env.historyDays == 1 and "" or "s") }
@@ -642,8 +654,41 @@ local SETTINGS = {
         help = "Investments: the longest payback period to suggest" },
     levelto = { key = "levelTarget", scale = 1, min = 0, max = 450, unit = "skill",
         help = "Leveling: the skill to plan to for the profession picked (0 = its maximum)" },
+    capital = { key = "maxCapitalCopper", scale = 10000, min = 0, max = 1000000, unit = "gold",
+        help = "the most gold Quickest and Deadline may tie up in buys and deposits (0 = all you have)" },
+    minprofit = { key = "minProfitCopper", scale = 100, min = 0, max = 10000, unit = "silver",
+        help = "the least profit after risk a step must make to be planned" },
 }
-local SETTING_ORDER = { "target", "window", "session", "travel", "payback" }
+local SETTING_ORDER = { "target", "window", "session", "travel", "payback", "capital", "minprofit" }
+
+-- On / off settings (the settings tab's check boxes; /fahp set <name> on|off).
+local TOGGLES = {
+    blackwater = { key = "blackwater",
+        help = "travel to a Blackwater AH (off: plans buy and sell on your faction's AH only)" },
+    stations = { key = "stations", help = "craft recipes that need a workstation other than an anvil, forge or"
+        .. " cooking fire (Tanning Rack, Spinning Wheel, Fermenter, ...)" },
+    bank = { key = "useBank", help = "sell and craft with what's in your bank" },
+    bags = { key = "useBags", help = "sell and craft with what's in your bags and mailbox" },
+}
+local TOGGLE_ORDER = { "blackwater", "stations", "bank", "bags" }
+local ON_WORDS = { on = true, yes = true, ["true"] = true, ["1"] = true }
+local OFF_WORDS = { off = true, no = true, ["false"] = true, ["0"] = true }
+
+--- An on / off setting (TOGGLES) and its definition { key, help }.
+function ns.GetToggle(name)
+    local def = TOGGLES[name]
+    return ForeverAHPlannerDB.settings[def.key] ~= false, def
+end
+
+--- Turn an on / off setting on or off. Returns ok and a message.
+function ns.SetToggle(name, on)
+    local def = TOGGLES[name]
+    if not def then
+        return false, "Unknown setting " .. tostring(name) .. "."
+    end
+    ForeverAHPlannerDB.settings[def.key] = on and true or false
+    return true, string.format("%s %s.", name, on and "on" or "off")
+end
 
 -- The plans with a risk cap: their setting and the name used in /fahp set risk.
 local RISK_SETTINGS = { quickest = "riskQuickest", most = "riskMost" }
@@ -688,18 +733,28 @@ local function setOption(arg)
         return
     end
     local name, value = string.match(arg or "", "^(%a*)%s*(%S*)$")
-    local def = SETTINGS[string.lower(name or "")]
+    name, value = string.lower(name or ""), string.lower(value or "")
+    if TOGGLES[name] and (ON_WORDS[value] or OFF_WORDS[value]) then
+        local _, message = ns.SetToggle(name, ON_WORDS[value] == true)
+        Compat.Print(message)
+        return
+    end
+    local def = SETTINGS[name]
     local n = tonumber(value)
     if not def or not n then
         for _, k in ipairs(SETTING_ORDER) do
             local d = SETTINGS[k]
             Compat.Print(string.format("/fahp set %s <%s>: %s (now %s)", k, d.unit, d.help, settings[d.key] / d.scale))
         end
+        for _, k in ipairs(TOGGLE_ORDER) do
+            Compat.Print(string.format("/fahp set %s <on|off>: %s (now %s)", k, TOGGLES[k].help,
+                ns.GetToggle(k) and "on" or "off"))
+        end
         Compat.Print(string.format("/fahp set risk <quickest|deadline> <low|medium|high>: the highest risk a step may"
             .. " have (now quickest %s, deadline %s)", ns.GetRiskCap("quickest"), ns.GetRiskCap("most")))
         return
     end
-    local _, message = ns.SetSetting(string.lower(name), n)
+    local _, message = ns.SetSetting(name, n)
     Compat.Print(message)
 end
 

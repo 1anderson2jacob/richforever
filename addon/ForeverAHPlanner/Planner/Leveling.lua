@@ -76,8 +76,10 @@ local function options(ctx, skillLine)
     local list, seen = {}, {}
     local function add(spellId, learn)
         local r = H.Recipe(ctx.data, spellId)
-        -- A recipe with a cooldown (the transmutes) can't be cast over and over.
-        if not r or r.skillLine ~= skillLine or (r.gray or 0) <= 0 or (r.cooldown or 0) > 0 then
+        -- A recipe with a cooldown (the transmutes) can't be cast over and over; one needing a
+        -- workstation you said not to use (settings tab) isn't counted.
+        if not r or r.skillLine ~= skillLine or (r.gray or 0) <= 0 or (r.cooldown or 0) > 0
+            or not ns.Candidates.Craftable(ctx, r) then
             return
         end
         local cost = Leveling.CastCost(ctx, r)

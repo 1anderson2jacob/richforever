@@ -1,9 +1,10 @@
 // Data-file format version. Bump MAJOR when an older addon would misread the file (it then shows
 // "update the addon"); bump MINOR for additive changes old addons can ignore.
 export const FORMAT_VERSION = 1;
-export const FORMAT_MINOR = 2;
+export const FORMAT_MINOR = 3;
 // Minor history: 1 = item fields p10/p25/mvMed, recipe fields after reagents, `recipeFields` header.
 // 2 = `recipeItems` (recipe item id -> [spellId, skill level]).
+// 3 = recipe field `station` (the workstation a recipe needs).
 
 /**
  * Positions of the per-item array in `houses[key].items[itemKey]`. Arrays instead of named
@@ -68,5 +69,7 @@ export const LEARNING_DAYS = 3;
  * - gray       skill at which it turns gray (TrivialSkillLineRankHigh); green is the midpoint
  * - cooldown   seconds, 0 when none
  * - cdCategory shared cooldown category, 0 when none (310 = alchemy transmutes)
+ * - station    workstation the cast needs (minor 3): a SpellFocusObject id (1 Anvil, 3 Forge,
+ *              4 Cooking Fire, 2249 Tanning Rack, ...), 0 when none
  */
-export const RECIPE_FIELDS = ['item', 'qty', 'reagents', 'skillLine', 'yellow', 'gray', 'cooldown', 'cdCategory'] as const;
+export const RECIPE_FIELDS = ['item', 'qty', 'reagents', 'skillLine', 'yellow', 'gray', 'cooldown', 'cdCategory', 'station'] as const;

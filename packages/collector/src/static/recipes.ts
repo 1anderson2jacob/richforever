@@ -1,6 +1,7 @@
 // Profession recipes: reagents and output from the Blizzard static API (stored in SQLite and
 // refreshed weekly), joined at publish time with a committed snapshot of Forever's client tables
-// (wowf-recipes.json, see scripts/snapshot-wago.ts) for spell ids, skill thresholds and cooldowns.
+// (wowf-recipes.json, see scripts/snapshot-wago.ts) for spell ids, skill thresholds, cooldowns and
+// workstations.
 
 import { RECIPE_FIELDS, type Recipe } from '@fahp/shared';
 import type { BlizzardClient } from '../blizzard/client';
@@ -18,8 +19,8 @@ import snapshot from './wowf-recipes.json' with { type: 'json' };
 
 const CONCURRENCY = 8;
 
-/** recipe id -> [spellId, skillLine, yellow, gray, cooldownSeconds, cooldownCategory] */
-type SnapshotRow = [number, number, number, number, number, number];
+/** recipe id -> [spellId, skillLine, yellow, gray, cooldownSeconds, cooldownCategory, station] */
+type SnapshotRow = [number, number, number, number, number, number, number];
 const SNAPSHOT = snapshot.recipes as unknown as Record<string, SnapshotRow>;
 export const SNAPSHOT_BUILD = snapshot.build;
 
@@ -98,9 +99,9 @@ export function publishedRecipes(db: DB): Record<string, Recipe> {
   for (const r of rows) {
     const s = SNAPSHOT[String(r.id)];
     if (!s) continue;
-    const [spell, skillLine, yellow, gray, cooldown, cdCategory] = s;
+    const [spell, skillLine, yellow, gray, cooldown, cdCategory, station] = s;
     if (recipes[String(spell)]) continue;
-    const row: Recipe = [r.item_id, r.qty, JSON.parse(r.reagents) as Record<string, number>, skillLine, yellow, gray, cooldown, cdCategory];
+    const row: Recipe = [r.item_id, r.qty, JSON.parse(r.reagents) as Record<string, number>, skillLine, yellow, gray, cooldown, cdCategory, station];
     if (row.length !== RECIPE_FIELDS.length) throw new Error('recipe row does not match RECIPE_FIELDS');
     recipes[String(spell)] = row;
   }

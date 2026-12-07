@@ -14,7 +14,21 @@ ns.Candidates = Candidates
 
 Candidates.AH_MARGIN = 0.10 -- buy only where the expected net beats the price by 10%
 Candidates.VENDOR_MARGIN = 0.02
-Candidates.MIN_PROFIT = 500 -- copper after risk; smaller actions are not worth a step
+-- Copper after risk; smaller actions are not worth a step. The settings tab's "Minimum profit
+-- per step" (opts.minProfit, default 5s) replaces it.
+Candidates.MIN_PROFIT = 500
+-- Workstations found in every city or carried (a campfire), SpellFocusObject ids: Anvil, Forge,
+-- Cooking Fire. A recipe needing any other (Forever's camp workstations: Tanning Rack, Spinning
+-- Wheel, Fermenter, ...; or a Moonwell, a Black Anvil) is left out when the settings tab says not
+-- to craft at workstations (opts.stations == false).
+Candidates.COMMON_STATIONS = { [1] = true, [3] = true, [4] = true }
+
+--- Whether recipe `r` (Holdings.Recipe) needs a workstation other than the common ones (data
+--- file minor 3; older files have no station and count as needing none).
+function Candidates.NeedsStation(r)
+    local station = r and r.station or 0
+    return station ~= 0 and not Candidates.COMMON_STATIONS[station]
+end
 Candidates.MIN_CONF = 0.05 -- below this the sale-rate numbers are noise
 -- Arbitrage out of a busier market: the destination's price may be at most this multiple of
 -- the source's. A bigger, lasting gap against a liquid market means the destination's price
@@ -81,7 +95,8 @@ end
 --- ({ [skillLine] = { [tier] = copper } } recorded at trainers), playerLevel and faction (ranks),
 --- readyAt ({ [spellId] = time } for recipes on cooldown) with now, sessionMinutes (cooldown
 --- casts), historyDays and learningDays (the sell cap shrinks while learning), skip (buys left
---- out).
+--- out), minProfit (copper after risk an action must make; default MIN_PROFIT), stations (false:
+--- leave out recipes that need an uncommon workstation, Candidates.NeedsStation).
 function Candidates.Context(data, own, neutral, days, opts)
     opts = opts or {}
     local houses = { own = own }
@@ -117,7 +132,14 @@ function Candidates.Context(data, own, neutral, days, opts)
         faction = opts.faction,
         capScale = ns.Market.LearningScale(opts.historyDays, opts.learningDays),
         skip = opts.skip or {},
+        minProfit = opts.minProfit or Candidates.MIN_PROFIT,
+        stations = opts.stations ~= false,
     }
+end
+
+--- Whether recipe `r` can be crafted under ctx's settings (the workstation setting).
+function Candidates.Craftable(ctx, r)
+    return ctx.stations or not Candidates.NeedsStation(r)
 end
 
 --- Seconds until recipe `spellId` is off cooldown (0: ready), or nil when it is on cooldown
@@ -262,7 +284,7 @@ function Candidates.Evaluate(ctx, key, src, sink, maxQty)
     c.profit = c.revenue - c.depositLoss - c.cost
     c.avgBuy = c.cost / c.qty
     c.goldDays = goldDays(c)
-    if c.profit - c.risk < Candidates.MIN_PROFIT then
+    if c.profit - c.risk < ctx.minProfit then
         return nil
     end
     return c
@@ -462,7 +484,7 @@ function Candidates.EvaluateHeld(ctx, key, sink, maxQty, pool)
         -- Below this a vendor pays more than the sale brings in.
         c.minSell = math.ceil(c.vendorSell / (1 - s.cut))
     end
-    if c.profit - c.risk < Candidates.MIN_PROFIT then
+    if c.profit - c.risk < ctx.minProfit then
         return nil
     end
     return c
@@ -482,7 +504,7 @@ end
 function Candidates.EvaluateCraft(ctx, spellId, sink, maxCrafts, state)
     local Market = ns.Market
     local r = ns.Holdings.Recipe(ctx.data, spellId)
-    if not r or (r.item or 0) <= 0 or (r.qty or 0) <= 0 then
+    if not r or (r.item or 0) <= 0 or (r.qty or 0) <= 0 or not Candidates.Craftable(ctx, r) then
         return nil
     end
     local key = tostring(r.item)
@@ -603,12 +625,12 @@ function Candidates.EvaluateCraft(ctx, spellId, sink, maxCrafts, state)
     c.capital = cost + units * c.deposit
     c.profit = c.revenue - c.depositLoss - cost
     c.avgBuy = cost / units
-    if c.profit - c.risk - opp < Candidates.MIN_PROFIT then
+    if c.profit - c.risk - opp < ctx.minProfit then
         return nil
     end
-    -- Each AH reagent may cost more than planned, sharing the margin over MIN_PROFIT out by cost
+    -- Each AH reagent may cost more than planned, sharing the margin over ctx.minProfit out by cost
     -- (10% kept back, as for flips), but never more than twice its planned marginal price.
-    local allowance = (c.profit - c.risk - opp - Candidates.MIN_PROFIT) / (1 + Candidates.AH_MARGIN)
+    local allowance = (c.profit - c.risk - opp - ctx.minProfit) / (1 + Candidates.AH_MARGIN)
     for _, g in ipairs(reagents) do
         local entry = { key = g.key, itemId = g.itemId, need = g.per * n, held = g.held, vendor = g.vendor,
             ah = g.ah, ahCost = g.ahCost, vendorBuy = g.vendorBuy }
@@ -710,7 +732,7 @@ function Candidates.EvaluateLearn(ctx, recipe, sink, maxCrafts, state, mustPay)
     c.capital = c.capital + recipe.price
     -- A trainer recipe is one stop (the trip there isn't counted); an AH one a buy and a use.
     c.minutes = c.minutes + (recipe.trainer and Candidates.LEARN_MINUTES or (Candidates.BUY_MINUTES + Candidates.LEARN_MINUTES))
-    local slack = net - recipe.price - Candidates.MIN_PROFIT
+    local slack = net - recipe.price - ctx.minProfit
     if mustPay and slack < 0 then
         return nil
     end

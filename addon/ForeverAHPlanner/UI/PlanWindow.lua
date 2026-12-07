@@ -2,8 +2,9 @@
 -- selling time), strengths and main risk; then its steps as rows grouped by where you'll be.
 -- Hovering a row shows the item's tooltip and the step's details; clicking it opens the step
 -- panel on that step. On the tab you follow, rows are the followed steps, marked done /
--- skipped / current. Frame construction lives here; game-state calls go through Compat. The
--- planner itself (Planner/*.lua) stays pure.
+-- skipped / current. A last tab, Settings, holds the settings that shape every plan. Frame
+-- construction lives here; game-state calls go through Compat. The planner itself
+-- (Planner/*.lua) stays pure.
 
 local _, ns = ...
 local Compat, DataFile = ns.Compat, ns.DataFile
@@ -15,7 +16,19 @@ ns.PlanWindow = PlanWindow
 local WIDTH, HEIGHT = 620, 540
 local ROW_HEIGHT = 18
 local ROWS_TOP = 168 -- where the rows start, below the figures and bullets
-local TAB_LABELS = { quickest = "Quickest", most = "Deadline", invest = "Investments", level = "Leveling" }
+local TAB_LABELS = { quickest = "Quickest", most = "Deadline", invest = "Investments", level = "Leveling",
+    settings = "Settings" }
+local SETTINGS_TAB = "settings"
+-- The Settings tab is the gear button of the game's damage meter (the user, 7 Dec 2026; atlases from
+-- Blizzard_DamageMeter's DamageMeterSettingsDropdownButton.xml), not a label. While selected it
+-- shows the "open" look.
+local SETTINGS_ATLAS = "common-dropdown-a-button-settings-%sshadowless"
+-- Placed by eye from a screenshot (7 Dec 2026): the atlas draws the gear in the top of its
+-- square with ~7 px spare below and ~4 px each side, so at 27 px (its own size) the gear is as
+-- tall as a tab's visible face when its top sits 1 px above the tab row's (-31 against -30),
+-- and its right edge meets the Replan button's when the square ends 11 px from the window's.
+local SETTINGS_TAB_SIZE, SETTINGS_TAB_RIGHT, SETTINGS_TAB_TOP = 27, -11, -31
+local SETTINGS_TAB_GAP = 2 -- with the atlas's and the tab art's own margins, the tabs' visible gap
 local RISK_COLORS = Style.RISK_COLORS
 -- Small icons for the followed plan's rows (fonts have no check mark or arrow).
 local ICON_DONE = "|TInterface\\RaidFrame\\ReadyCheck-Ready:14|t"
@@ -28,6 +41,29 @@ local INPUTS = {
     invest = { setting = "payback", label = "Pays back in", unit = "days" },
     level = { setting = "levelto", label = "Level to", unit = "skill" },
 }
+
+-- The Settings tab (7 Dec 2026, the user's list and the handoff's): number boxes (ns.SetSetting)
+-- and check boxes (ns.SetToggle), under headings. `needs` dims a row while that toggle is off.
+local SETTING_ROWS = {
+    { heading = "Plans" },
+    { number = "session", label = "Play session", unit = "min",
+        note = "Deadline plans this much play today; short cooldowns are cast within it." },
+    { number = "capital", label = "Most gold to tie up", unit = "g",
+        note = "Quickest and Deadline spend at most this. 0 = all your gold." },
+    { number = "minprofit", label = "Minimum profit per step", unit = "s",
+        note = "After risk. Steps that make less are left out." },
+    { heading = "Travel" },
+    { toggle = "blackwater", label = "Travel to a Blackwater AH",
+        note = "Off: buy and sell on your faction's AH only." },
+    { number = "travel", label = "Blackwater round trip", unit = "min", needs = "blackwater",
+        note = "From where you trade, there and back." },
+    { heading = "Crafting and what you hold" },
+    { toggle = "stations", label = "Craft at workstations",
+        note = "Recipes needing a workstation other than an anvil, forge or cooking fire (Tanning Rack, Fermenter, ...)." },
+    { toggle = "bank", label = "Use items in your bank", note = "Sell and craft with what's in your bank." },
+    { toggle = "bags", label = "Use items in your bags", note = "Sell and craft with what's in your bags and mailbox." },
+}
+local SETTING_ROW_HEIGHT, SETTING_HEADING_HEIGHT = 30, 24
 
 local NAME_RETRIES = 5 -- redraws, a second apart, while some rows still say "item N"
 
@@ -497,8 +533,8 @@ local function renderRows(steps, following, professions)
     retryNames(steps)
 end
 
---- Draw the plan the selected tab shows, from `result`.
-local function drawPlan()
+--- The selected tab is disabled (greyed; the gear shows its "open" look), the others clickable.
+local function markTabs()
     for kind, tab in pairs(frame.tabs) do
         if kind == selected then
             tab:Disable()
@@ -506,6 +542,11 @@ local function drawPlan()
             tab:Enable()
         end
     end
+end
+
+--- Draw the plan the selected tab shows, from `result`.
+local function drawPlan()
+    markTabs()
     local input = INPUTS[selected]
     local capped = ns.Plans.RISK_CAPPED[selected]
     if capped then
@@ -552,10 +593,47 @@ local function drawPlan()
     frame.footer:SetText(gray(result.footer))
 end
 
+--- The frames only the plan tabs show (the Settings tab hides them).
+local function showPlanParts(shown)
+    for _, part in ipairs(frame.planParts) do
+        if shown then
+            part:Show()
+        else
+            part:Hide()
+        end
+    end
+end
+
+--- Draw the Settings tab from the saved settings (a box being typed in keeps what's typed).
+local function drawSettings()
+    markTabs()
+    showPlanParts(false)
+    frame.spinner:Hide()
+    frame.settings:Show()
+    frame.header:SetWidth(WIDTH - 32)
+    frame.header:SetText(gold("Settings") .. gray("  |  new plans use them; Replan the plan you follow"))
+    for _, w in ipairs(frame.settings.widgets) do
+        local spec = w.spec
+        if spec.number and not w.input:HasFocus() then
+            w.input:SetText(tostring(ns.GetSetting(spec.number)))
+        elseif spec.toggle then
+            w.check:SetChecked(ns.GetToggle(spec.toggle))
+        end
+        w.row:SetAlpha((spec.needs and not ns.GetToggle(spec.needs)) and 0.45 or 1)
+    end
+    frame.footer:SetText(result and result.footer and gray(result.footer) or "")
+end
+
 render = function()
     if not frame or not frame:IsShown() then
         return
     end
+    if selected == SETTINGS_TAB then
+        drawSettings()
+        return
+    end
+    frame.settings:Hide()
+    showPlanParts(true)
     -- While plans build a slice at a time (ns.BuildPlansSliced), the spinner turns over the rows,
     -- which stay dimmed (the last plans, if any), and Follow and Replan wait.
     local planning = ns.PlansBuilding()
@@ -646,6 +724,98 @@ local function applyInput()
     end
 end
 
+--- A setting changed on the Settings tab: rebuild the plans in the background (they'll be ready
+--- on the plan tabs) and redraw.
+local function settingChanged()
+    PlanWindow.Refresh()
+end
+
+--- A number box for setting `name`: Enter or leaving the box saves it (like the plan input),
+--- Escape puts the saved value back.
+local function settingInput(parent, name)
+    local input = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
+    input:SetSize(56, 20)
+    input:SetAutoFocus(false)
+    input:SetNumeric(true)
+    input:SetMaxLetters(7)
+    local cancelled = false
+    input:SetScript("OnEnterPressed", function(self)
+        self:ClearFocus()
+    end)
+    input:SetScript("OnEscapePressed", function(self)
+        cancelled = true
+        self:ClearFocus()
+    end)
+    input:SetScript("OnEditFocusLost", function(self)
+        local typed = tonumber(self:GetText())
+        if not cancelled and typed ~= ns.GetSetting(name) then
+            local ok, message = ns.SetSetting(name, typed)
+            if not ok then
+                Compat.Print(message)
+            end
+        end
+        cancelled = false
+        settingChanged()
+    end)
+    return input
+end
+
+--- The Settings tab's panel (SETTING_ROWS): label, control, gray note per row.
+function PlanWindow.CreateSettings(f)
+    local panel = CreateFrame("Frame", nil, f)
+    panel:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -84)
+    panel:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -14, 58)
+    panel.widgets = {}
+    local y = 0
+    for _, spec in ipairs(SETTING_ROWS) do
+        if spec.heading then
+            local h = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            h:SetPoint("TOPLEFT", panel, "TOPLEFT", 2, -y - 6)
+            h:SetText(spec.heading)
+            y = y + SETTING_HEADING_HEIGHT
+        else
+            local row = CreateFrame("Frame", nil, panel)
+            row:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, -y)
+            row:SetSize(WIDTH - 28, SETTING_ROW_HEIGHT)
+            local label = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+            label:SetPoint("LEFT", row, "LEFT", 14, 0)
+            label:SetText(spec.label)
+            local w = { spec = spec, row = row }
+            local control
+            if spec.number then
+                control = settingInput(row, spec.number)
+                control:SetPoint("LEFT", row, "LEFT", 210, 0)
+                local unit = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                unit:SetPoint("LEFT", control, "RIGHT", 4, 0)
+                unit:SetText(gray(spec.unit))
+                w.input = control
+                local _, def = ns.GetSetting(spec.number)
+                Style.Tooltip(control, spec.label, def.help .. ". Press Enter to apply.")
+            else
+                control = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
+                control:SetSize(24, 24)
+                control:SetPoint("LEFT", row, "LEFT", 204, 0)
+                control:SetScript("OnClick", function(self)
+                    ns.SetToggle(spec.toggle, self:GetChecked() and true or false)
+                    settingChanged()
+                end)
+                w.check = control
+                local _, def = ns.GetToggle(spec.toggle)
+                Style.Tooltip(control, spec.label, "On: " .. def.help .. ".")
+            end
+            local note = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            note:SetPoint("LEFT", row, "LEFT", 300, 0)
+            note:SetWidth(WIDTH - 28 - 300 - 8)
+            note:SetJustifyH("LEFT")
+            note:SetText(gray(spec.note))
+            panel.widgets[#panel.widgets + 1] = w
+            y = y + SETTING_ROW_HEIGHT
+        end
+    end
+    panel:Hide()
+    return panel
+end
+
 local function create()
     local f = CreateFrame("Frame", "ForeverAHPlannerPlans", UIParent, "BasicFrameTemplateWithInset")
     f:SetSize(WIDTH, HEIGHT)
@@ -669,19 +839,42 @@ local function create()
 
     f.tabs = {}
     local x = 12
-    -- The tabs share the window's width (four since 6 Dec 2026; there were six at 95 px).
-    local tabWidth = math.min(140, math.floor((WIDTH - 24 - 4 * (#ns.Plans.ORDER - 1)) / #ns.Plans.ORDER))
+    -- The plans' tabs share the window's width beside the Settings gear at the end (since 7 Dec
+    -- 2026; there were six at 95 px).
+    local kinds = {}
     for _, kind in ipairs(ns.Plans.ORDER) do
-        local tab = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-        tab:SetSize(tabWidth, 22)
-        tab:SetPoint("TOPLEFT", f, "TOPLEFT", x, -30)
-        tab:SetText(TAB_LABELS[kind])
+        kinds[#kinds + 1] = kind
+    end
+    kinds[#kinds + 1] = SETTINGS_TAB
+    local plans = #ns.Plans.ORDER
+    local gearLeft = WIDTH + SETTINGS_TAB_RIGHT - SETTINGS_TAB_SIZE
+    local tabWidth = math.min(140, math.floor((gearLeft - SETTINGS_TAB_GAP - 12 - 4 * (plans - 1)) / plans))
+    for _, kind in ipairs(kinds) do
+        local tab
+        local width = tabWidth
+        if kind == SETTINGS_TAB then
+            tab = CreateFrame("Button", nil, f)
+            tab:SetSize(SETTINGS_TAB_SIZE, SETTINGS_TAB_SIZE)
+            tab:SetPoint("TOPRIGHT", f, "TOPRIGHT", SETTINGS_TAB_RIGHT, SETTINGS_TAB_TOP)
+            tab:SetNormalAtlas(string.format(SETTINGS_ATLAS, ""))
+            tab:SetPushedAtlas(string.format(SETTINGS_ATLAS, "pressed-"))
+            tab:SetHighlightAtlas(string.format(SETTINGS_ATLAS, "hover-"), "BLEND")
+            tab:SetDisabledAtlas(string.format(SETTINGS_ATLAS, "open-"))
+            tab.isSettingsTab = true
+            Style.Tooltip(tab, TAB_LABELS[kind], "Settings for every plan: play session, gold to tie up, minimum"
+                .. " profit, Blackwater travel, workstations, and whether to use your bank and bags.")
+        else
+            tab = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+            tab:SetSize(width, 22)
+            tab:SetPoint("TOPLEFT", f, "TOPLEFT", x, -30)
+            tab:SetText(TAB_LABELS[kind])
+        end
         tab:SetScript("OnClick", function()
             selected = kind
             render()
         end)
         f.tabs[kind] = tab
-        x = x + tabWidth + 4
+        x = x + width + 4
     end
 
     local header = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
@@ -868,6 +1061,13 @@ local function create()
             .. " Your plan progress and settings are kept." })
     end)
     reload:SetScript("OnLeave", Compat.HideTooltip)
+
+    f.planParts = { input, inputLabel, unit, risk, bullets, fixed, scroll, refresh, follow }
+    for _, st in ipairs(f.stats) do
+        f.planParts[#f.planParts + 1] = st.label
+        f.planParts[#f.planParts + 1] = st.value
+    end
+    f.settings = PlanWindow.CreateSettings(f)
 
     local footer = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     -- One line across the window, on its own row above the buttons (beside them it was cut

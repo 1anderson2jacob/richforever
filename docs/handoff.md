@@ -1,6 +1,6 @@
 # Handoff: phase 2 in progress
 
-Updated 6 Dec 2026: phase 2 through **2d part 2's leveling is built and checked in game**. Done: 2a, 2b, 2s, per-item risk, 2c, 2d part 1 (scheduling, recurring cooldowns, learning cap; in use, no checklist report), and 2d part 2's AH recipes (data minor 2, deployed), trainer recording and leveling (with the Leveling tab). **Profession ranks in leveling (the last piece of 2d) are built and checked in game** (checklist items 1-3 and 6; 4 and 5 wait for Triage and a trainer offering a next rank). **Next: a settings tab** (a new milestone, where "open to changing professions" / new professions will go). Farming is deferred. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the **[impl]** notes for 2a, 2b, 2s, 2c and 2d part 1; "Investments" has 2d part 2's: AH recipes, trainer recording, leveling). It is a snapshot; the spec is the source of truth.
+Updated 7 Dec 2026: **the settings tab is built** (see "Settings tab" below; awaiting the in-game check and a VM rebuild for data minor 3). Next: "open to changing professions" and new professions. Earlier: phase 2 through **2d part 2's leveling is built and checked in game**. Done: 2a, 2b, 2s, per-item risk, 2c, 2d part 1 (scheduling, recurring cooldowns, learning cap; in use, no checklist report), and 2d part 2's AH recipes (data minor 2, deployed), trainer recording and leveling (with the Leveling tab). **Profession ranks in leveling (the last piece of 2d) are built and checked in game** (checklist items 1-3 and 6; 4 and 5 wait for Triage and a trainer offering a next rank). **Next: a settings tab** (a new milestone, where "open to changing professions" / new professions will go). Farming is deferred. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the **[impl]** notes for 2a, 2b, 2s, 2c and 2d part 1; "Investments" has 2d part 2's: AH recipes, trainer recording, leveling). It is a snapshot; the spec is the source of truth.
 
 ## Where things stand
 
@@ -217,7 +217,26 @@ Check in game: Replan; profits are higher across the board; watch for plans now 
 
 Arcanite's cooldown confirmed 47 h in game by the user (7 Dec 2026), as the client tables say.
 
-## Next: a settings tab, then phase 3
+## Settings tab: built 7 Dec 2026, awaiting the in-game check
+
+Spec: "Settings tab [impl]" under Addon, and data file "Minor 3". 141 Lua tests, Vitest green. The user added five settings to the handoff's list and answered: minimum profit is **per step after risk, default 5s** (replaces `MIN_PROFIT`); the workstation switch leaves out **any** workstation but Anvil / Forge / Cooking Fire; Forever has **no warband bank or mailbox** today (grouped with bank / bags anyway); "open to changing professions" is the **next** piece, not this one.
+
+- **Data minor 3**: recipe field `station` (SpellFocusObject id) from `SpellCastingRequirements` in the wago snapshot (re-run at the same build; nothing else changed). **Needs the VM rebuilt** (`cd ~/richforever && git pull && cd deploy && docker compose build collector && docker compose up -d`); until a minor-3 file syncs, "Craft at workstations" off changes nothing (no station data).
+- **Addon**: the fifth tab, Settings: Play session, Most gold to tie up, Minimum profit per step; Travel to a Blackwater AH, Blackwater round trip; Craft at workstations, Use items in your bank, Use items in your bags. `/fahp set capital|minprofit <n>` and `/fahp set blackwater|stations|bank|bags on|off`.
+
+**In-game checklist** (copy the addon over, `/reload`):
+
+1. `/fahp plans`: the four plan tabs and, at the right end, the damage meter's gear button, centred on the tab row; it lights on hover, darkens when pressed, shows its "open" look while Settings is selected; hovering says Settings.
+2. Click the gear: three headings, eight rows, each label / box or check box / gray note on one line, nothing overlapping; Follow and Replan are gone, Reload data and the footer stay. Notes that wrap to two lines should still fit their row (report if not).
+3. Defaults: 60 min, 0 g, 5 s, all four boxes ticked, 8 min.
+4. Untick Travel to a Blackwater AH: the round-trip row dims. Back on Deadline / Quickest: no "Go to a Blackwater AH" step, no Blackwater sales. Tick it again.
+5. Most gold to tie up 20, Enter: Quickest and Deadline CAPITAL at most 20g; a Quickest that misses its goal says "the 20g you'll tie up (settings)".
+6. Minimum profit 50 s: plans shrink to steps worth 50s+ after risk; set it back to 5.
+7. Untick Use items in your bags (and / or bank): Get steps and held sales for those items go; held reagents stop offsetting crafts.
+8. After the VM is rebuilt and a sync brings a minor-3 file: untick Craft at workstations; Alchemy's Fermenter recipes (and any Tanning Rack / Spinning Wheel ones) leave Quickest, Deadline, Investments and Leveling.
+9. Hover a box: its tooltip. `/fahp set` lists the new lines.
+
+## Next: open to changing professions, then phase 3
 
 Decided with the user 6 Dec 2026:
 

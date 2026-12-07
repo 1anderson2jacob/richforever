@@ -8,7 +8,7 @@
 -- luacheck: globals IsShiftKeyDown C_Container C_TradeSkillUI C_Spell GetInboxNumItems GetInboxHeaderInfo GetInboxItem
 -- luacheck: globals GetInboxItemLink GetProfessions GetProfessionInfo
 -- luacheck: globals GetNumTrainerServices GetTrainerServiceInfo GetTrainerServiceCost GetTrainerServiceSkillReq
--- luacheck: globals GetTrainerServiceTypeFilter GetTrainerServiceStepIndex IsTradeskillTrainer
+-- luacheck: globals GetTrainerServiceTypeFilter GetTrainerServiceStepIndex IsTradeskillTrainer debugprofilestop
 
 return function(t)
     local function readToc()
@@ -59,6 +59,8 @@ return function(t)
             end,
             Disable = function(self) self.enabled = false end,
             SetEnabled = function(self, on) self.enabled = on and true or false end,
+            SetChecked = function(self, on) self.checked = on and true or false end,
+            GetChecked = function(self) return self.checked == true end,
             CreateFontString = function(self)
                 local fs = stub("FontString")
                 fs.parent = self
@@ -259,6 +261,10 @@ return function(t)
             end,
         }
         C_Timer = { After = function(_, fn) fn() end }
+        -- A clock that stands still: a plan build never runs past its slice by taking long on a
+        -- busy machine, which left builds waiting on queued timers in tests that queue them (a
+        -- flaky "a Later heading" failure, 7 Dec 2026). The slicing test forces slices itself.
+        debugprofilestop = function() return 0 end
         C_UI = { Reload = function() world.reloaded = true end }
         -- The open trainer (2d part 2): world.trainer = { tradeskill, filters = { [type] = shown },
         -- services = { { name, type, cost, skill, level } }, step = index }.
@@ -340,6 +346,12 @@ return function(t)
 
     local function click(label)
         local b = find("Button", function(f) return f.text == label end)
+        b.scripts.OnClick(b)
+    end
+
+    --- The plan window's Settings tab: a gear icon, no label.
+    local function clickSettings()
+        local b = find("Button", function(f) return rawget(f, "isSettingsTab") == true end)
         b.scripts.OnClick(b)
     end
 
@@ -1066,6 +1078,76 @@ return function(t)
         menu("Reload data")
         t.eq(world.reloaded, true)
         t.eq(ForeverAHPlannerDB.ui.reopenPlans, nil)
+    end)
+
+    t.it("the Settings tab saves each setting, and new plans use them", function()
+        local ns = setup(100 * 10000)
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        clickSettings()
+        local header = find("FontString", function(f) return f.text and plain(f.text):find("^Settings") end)
+        t.truthy(header, "the Settings header")
+        --- The control on the row labelled `label` (its EditBox or CheckButton).
+        local function control(label)
+            local fs = find("FontString", function(f) return f.text == label end)
+            t.truthy(fs, "row " .. label)
+            return find("EditBox", function(f) return f.parent == fs.parent end)
+                or find("CheckButton", function(f) return f.parent == fs.parent end)
+        end
+        local minProfit = control("Minimum profit per step")
+        t.eq(minProfit.text, "5", "5s by default")
+        t.eq(control("Most gold to tie up").text, "0")
+        t.eq(control("Play session").text, "60")
+        t.eq(control("Blackwater round trip").text, "8")
+        for _, label in ipairs({ "Travel to a Blackwater AH", "Craft at workstations", "Use items in your bank",
+            "Use items in your bags" }) do
+            t.eq(control(label).checked, true, label .. " on by default")
+        end
+        -- The plan tabs' frames are hidden here.
+        t.eq(find("Button", function(f) return f.text == "Follow" end).shown, false)
+        -- Typing a number and leaving the box saves it; Escape puts the saved one back.
+        minProfit:SetFocus()
+        minProfit:SetText("12")
+        minProfit:ClearFocus()
+        t.eq(ForeverAHPlannerDB.settings.minProfitCopper, 1200)
+        local cap = control("Most gold to tie up")
+        cap:SetFocus()
+        cap:SetText("40")
+        cap.scripts.OnEscapePressed(cap)
+        t.eq(ForeverAHPlannerDB.settings.maxCapitalCopper, 0)
+        t.eq(cap.text, "0")
+        -- Check boxes save at once; the round trip dims while Blackwater is off.
+        local travel = control("Travel to a Blackwater AH")
+        travel:SetChecked(false)
+        travel.scripts.OnClick(travel)
+        t.eq(ForeverAHPlannerDB.settings.blackwater, false)
+        for _, label in ipairs({ "Craft at workstations", "Use items in your bank", "Use items in your bags" }) do
+            local box = control(label)
+            box:SetChecked(false)
+            box.scripts.OnClick(box)
+        end
+        t.eq({ ForeverAHPlannerDB.settings.stations, ForeverAHPlannerDB.settings.useBank,
+            ForeverAHPlannerDB.settings.useBags }, { false, false, false })
+        -- Back on a plan tab: plans were rebuilt without Blackwater.
+        click("Deadline")
+        t.eq(find("Button", function(f) return f.text == "Follow" end).shown, true)
+        local result = ns.BuildPlans()
+        t.eq(result.env.neutral, nil)
+        t.eq(result.env.minProfit, 1200)
+        t.eq(result.env.stations, false)
+        for _, kind in ipairs({ "quickest", "most" }) do
+            for _, s in ipairs(result.plans[kind].steps) do
+                t.truthy(not (s.type == "travel" and s.where == "neutral"), kind .. " has no Blackwater trip")
+            end
+        end
+        -- /fahp set takes the same settings.
+        SlashCmdList.FOREVERAHPLANNER("set blackwater on")
+        SlashCmdList.FOREVERAHPLANNER("set capital 25")
+        SlashCmdList.FOREVERAHPLANNER("set minprofit 1")
+        t.eq({ ForeverAHPlannerDB.settings.blackwater, ForeverAHPlannerDB.settings.maxCapitalCopper,
+            ForeverAHPlannerDB.settings.minProfitCopper }, { true, 25 * 10000, 100 })
+        clickSettings()
+        t.eq(control("Travel to a Blackwater AH").checked, true)
+        t.eq(control("Most gold to tie up").text, "25")
     end)
 
     t.it("every button in both windows has a hover description, except the self-explanatory ones", function()

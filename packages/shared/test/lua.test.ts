@@ -62,7 +62,7 @@ print(d.recipeItems["12958"][1], d.recipeItems["12958"][2])
       `1\tus\t${ITEM_FIELDS.length}\tsellThru`,
       '111\talliance\t0.05\t28\t0.62\t5000000',
       '19\t13\ttrue',
-      '12360\t1\t169200\t8\t2.5',
+      '12360\t1\t169200\t9\t2.5',
       '14',
       '17187\t275',
     ]);

@@ -47,12 +47,13 @@ end
 
 --- Everything a character holds: { [key] = { n, b, c, bags, bank, mail, warband } }, units per
 --- place. `state` is the character's saved state (bags, bank, mail: { at, items }); `warband`
---- the account bank's ({ at, items }) or nil.
-function Holdings.Merge(state, warband)
+--- the account bank's ({ at, items }) or nil. `use` (optional, the settings tab): { [place] = true }
+--- for the places to count; nil counts them all.
+function Holdings.Merge(state, warband, use)
     local all = {}
     local sources = { bags = state.bags, bank = state.bank, mail = state.mail, warband = warband }
     for _, place in ipairs(Holdings.PLACES) do
-        local src = sources[place]
+        local src = (not use or use[place]) and sources[place]
         for key, e in pairs(src and src.items or {}) do
             local m = all[key]
             if not m then

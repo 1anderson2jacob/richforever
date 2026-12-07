@@ -185,6 +185,45 @@ return function(t)
         t.eq(none.most.mainRisk, "No gold on this character to invest")
     end)
 
+    t.it("the settings tab's gold cap holds Quickest and Deadline to it", function()
+        local ns, data = t.fresh()
+        local capped = ns.Plans.BuildAll(env(ns, data, { capitalCap = 10000, goldTarget = 1000 * GOLD }))
+        local poor = ns.Plans.BuildAll(env(ns, data, { gold = 10000, goldTarget = 1000 * GOLD }))
+        for _, kind in ipairs({ "quickest", "most" }) do
+            t.truthy(capped[kind].capital <= 10000, kind)
+            t.eq(capped[kind].profit, poor[kind].profit, kind .. " plans as if it had only the cap")
+        end
+        t.truthy(capped.quickest.mainRisk:find("you'll tie up (settings)", 1, true), capped.quickest.mainRisk)
+        t.truthy(poor.quickest.mainRisk:find("your gold", 1, true))
+        -- 0 (the default) and a cap above your gold change nothing.
+        local free = ns.Plans.BuildAll(env(ns, data))
+        for _, cap in ipairs({ 0, 1000 * GOLD }) do
+            t.eq(ns.Plans.BuildAll(env(ns, data, { capitalCap = cap })).most.profit, free.most.profit)
+        end
+    end)
+
+    t.it("without Blackwater, plans stay on your faction's AH", function()
+        local ns, data = t.fresh()
+        local with = ns.Plans.BuildAll(env(ns, data))
+        local function trips(plan)
+            local n = 0
+            for _, s in ipairs(plan.steps) do
+                if s.type == "travel" and s.where == "neutral" then
+                    n = n + 1
+                end
+            end
+            return n
+        end
+        t.truthy(trips(with.most) + trips(with.quickest) > 0, "the fixture's plans go to Blackwater")
+        local without = ns.Plans.BuildAll(env(ns, data, { neutral = false }))
+        for _, kind in ipairs({ "quickest", "most" }) do
+            t.eq(trips(without[kind]), 0, kind)
+            for _, c in ipairs(without[kind].actions) do
+                t.truthy(c.src ~= "neutral" and c.sink ~= "neutral", kind .. " " .. c.key)
+            end
+        end
+    end)
+
     t.it("reuses the item shortlist while the market data is the same", function()
         local ns, data = t.fresh()
         local scans = 0
