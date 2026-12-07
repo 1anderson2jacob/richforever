@@ -54,6 +54,7 @@ return function(t)
                 end
             end,
             Disable = function(self) self.enabled = false end,
+            SetEnabled = function(self, on) self.enabled = on and true or false end,
             CreateFontString = function(self)
                 local fs = stub("FontString")
                 fs.parent = self
@@ -1161,7 +1162,8 @@ return function(t)
         SlashCmdList.FOREVERAHPLANNER("scan")
         t.eq(world.scans, 1)
         t.truthy(chatHas(chat, "Scanning the Alliance AH%. Keep the auction window open"))
-        t.truthy(ns.StepPanel.View().body[#ns.StepPanel.View().body]:find("waiting for the auction list"))
+        t.eq(ns.StepPanel.View().head, "Scanning the Alliance AH")
+        t.eq(ns.StepPanel.View().progress.text, "Waiting for the auction list")
         fire("REPLICATE_ITEM_LIST_UPDATE")
         flush(ns.Scanner.TIMEOUT)
         t.truthy(chatHas(chat, "Scanned the Alliance AH: 3 auctions of 2 items %(1 unreadable, left out%)%. Plans use"),
@@ -1205,6 +1207,62 @@ return function(t)
         t.truthy(skipped["2589@neutral"], "Blackwater wasn't scanned: still skipped")
     end)
 
+    t.it("a scan takes the step panel over, then gives back the step you were on", function()
+        local ns, chat = setup(100 * 10000)
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        click("Follow")
+        world.npc = "Alliance"
+        fire("AUCTION_HOUSE_SHOW") -- step 1, the trip, done
+        click(">") -- browsing the step after the current one
+        local before = ns.StepPanel.Title()
+        local head = ns.StepPanel.View().head
+        world.replicate = {
+            { itemId = 4338, qty = 20, buyout = 20 * 500, link = MAGEWEAVE },
+            { itemId = 4338, qty = 10, buyout = 10 * 700, link = MAGEWEAVE, slow = true },
+        }
+        queuedTimers()
+        menu("Scan the AH")
+        local v = ns.StepPanel.View()
+        t.eq({ v.head, v.sub, v.progress.text }, { "Scanning the Alliance AH", "Keep the auction window open",
+            "Waiting for the auction list" })
+        t.truthy(plain(v.body[#v.body]):find("^Step 3 comes back when the scan is done%."), v.body[#v.body])
+        t.truthy(panelText():find("Scanning the Alliance AH"), panelText())
+        t.truthy(ns.StepPanel.Title():find(" %- scanning$"), ns.StepPanel.Title())
+        local done = find("Button", function(f) return f.text == "Done" end)
+        local nextButton = find("Button", function(f) return f.text == ">" end)
+        t.eq({ done.enabled, nextButton.enabled }, { false, false }, "the hidden step's buttons are off")
+        t.eq(menu("Show in the AH").enabled, false)
+        -- Midway (the test client answers at once, so fake the readout): reading, then loading.
+        local progress = ns.Scanner.Progress
+        ns.Scanner.Progress = function()
+            return { label = "Alliance AH", state = "reading", n = 10000, read = 2500, found = 2490, pending = 10 }
+        end
+        v = ns.StepPanel.View()
+        t.eq({ v.progress.text, v.progress.done, v.progress.total, v.figures[1][2], v.figures[2][2], v.figures[3][2] },
+            { "Read 2500 of 10000", 2500, 10000, "10000", "25%", "-" })
+        ns.Scanner.Progress = function()
+            return { label = "Alliance AH", state = "loading", n = 10000, read = 10000, found = 9990, pending = 4 }
+        end
+        v = ns.StepPanel.View()
+        t.eq({ v.progress.text, v.progress.done, v.figures[3][2] }, { "Loading 4 items", 9996, "4" })
+        ns.Scanner.Progress = progress
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        flush(ns.Scanner.TIMEOUT)
+        t.truthy(chatHas(chat, "Scanned the Alliance AH"))
+        t.eq({ ns.StepPanel.Title(), ns.StepPanel.View().head }, { before, head }, "the step browsed before is back")
+        t.eq(done.enabled, true)
+        -- A closed panel opens for the scan and closes after, still closed by your choice.
+        local panel = find("Frame", function(f) return f.name == "ForeverAHPlannerStep" end)
+        ns.StepPanel.ToggleShown()
+        t.eq(panel.shown, false)
+        ForeverAHPlannerDB.scanAt = nil -- 15 minutes later
+        SlashCmdList.FOREVERAHPLANNER("scan")
+        t.eq(panel.shown, true, "opened for the scan")
+        fire("AUCTION_HOUSE_CLOSED")
+        t.eq(panel.shown, false, "closed again when it ended")
+        t.eq(ForeverAHPlannerDB.ui.stepHidden, true)
+    end)
+
     t.it("a scan waits for the AH's queue, stops when the window closes, and times out", function()
         local ns, chat = setup(100 * 10000)
         queuedTimers()
@@ -1213,7 +1271,7 @@ return function(t)
         world.throttled = true
         SlashCmdList.FOREVERAHPLANNER("scan")
         t.eq(world.scans, nil, "not sent while the queue is busy")
-        t.truthy(ns.StepPanel.View().body[#ns.StepPanel.View().body]:find("waiting for the auction house"))
+        t.eq(ns.StepPanel.View().progress.text, "Waiting for the auction house")
         world.throttled = false
         fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
         t.eq(world.scans, 1)

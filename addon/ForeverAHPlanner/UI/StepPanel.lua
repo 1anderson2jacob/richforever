@@ -785,18 +785,55 @@ local function planView()
     return view
 end
 
+local ICON_SCAN = "Interface\\Icons\\INV_Misc_Spyglass_03"
+local SCAN_COLOR = "ff5bc0ff" -- the Buy blue
+
+--- The scan in progress, which takes the panel over (the user, 6 Dec 2026): what it's doing, a
+--- bar, and which step comes back when it ends. `p` is Scanner.Progress().
+local function scanView(p)
+    local step, run = shownStep()
+    local v = { icon = ICON_SCAN, head = "Scanning the " .. p.label, sub = "Keep the auction window open",
+        body = {} }
+    if run then
+        local finished, total = ns.Run.Counts(run)
+        v.plan = { finished = finished, total = total }
+    end
+    v.figures = {
+        { "AUCTIONS", p.n > 0 and tostring(p.n) or "-" },
+        { "READ", p.n > 0 and string.format("%d%%", math.floor(100 * p.read / p.n)) or "-" },
+        { "LOADING", p.state == "loading" and tostring(p.pending) or "-" },
+    }
+    if p.state == "throttle" then
+        v.progress = { text = "Waiting for the auction house", done = 0, total = 1, color = SCAN_COLOR }
+        v.body[1] = "The auction house is busy with other requests; the scan starts when it's free."
+    elseif p.state == "requested" then
+        v.progress = { text = "Waiting for the auction list", done = 0, total = 1, color = SCAN_COLOR }
+        v.body[1] = "Asked for every auction here. The answer takes a few seconds (up to 90)."
+    elseif p.state == "reading" then
+        v.progress = { text = string.format("Read %d of %d", p.read, p.n), done = p.read, total = p.n,
+            color = SCAN_COLOR }
+        v.body[1] = "Reading the auctions."
+    else
+        v.progress = { text = string.format("Loading %d item%s", p.pending, p.pending == 1 and "" or "s"),
+            done = math.max(0, p.n - p.pending), total = math.max(1, p.n), color = SCAN_COLOR }
+        v.body[1] = "Loading item data the game hasn't seen yet for the last few auctions."
+    end
+    v.body[#v.body + 1] = Style.Gray(step and string.format("Step %d comes back when the scan is done.", step.index)
+        or "The panel goes back to your plan when the scan is done.")
+    return v
+end
+
 --- Everything the panel shows, as data (the frame only draws it; the tests read it too):
 --- { icon (item id or texture path), head, sub, figures = { { label, value } },
 ---   progress = { text, done, total, color } or nil, plan = { finished, total } or nil, body = { lines },
 ---   list = { title, rows = { { itemId, text, right } } } or nil (an item list, drawn as rows) }.
---- A scan in progress adds its line last.
+--- A scan in progress shows instead of the step until it ends (scanView).
 function StepPanel.View()
-    local v = planView()
-    local scanning = ns.Scanner and ns.Scanner.Status()
-    if scanning then
-        v.body[#v.body + 1] = Style.Gray(scanning)
+    local p = ns.Scanner and ns.Scanner.Progress()
+    if p then
+        return scanView(p)
     end
-    return v
+    return planView()
 end
 
 --- The panel's message lines (also used by /fahp step without a plan).
@@ -908,16 +945,18 @@ render = function()
     frame.body:SetText(table.concat(v.body, "\n"))
     frame.content:SetHeight(math.max(1, y + frame.body:GetStringHeight() + 4))
     local step, run = shownStep()
-    local shownIndex = step and step.index or 0
+    -- While a scan shows, the step's buttons are off: Done or Skip would act on a step you can't see.
+    local scanning = ns.Scanner and ns.Scanner.Busy()
+    local shownIndex = scanning and -1 or (step and step.index or 0)
     if frame.scrolledFor ~= shownIndex then
         frame.scrolledFor = shownIndex
         frame.scroll:SetVerticalScroll(0) -- a new step starts at the top
     end
-    local open = step ~= nil and step.status == "todo"
+    local open = not scanning and step ~= nil and step.status == "todo"
     frame.done:SetEnabled(open)
     frame.skip:SetEnabled(open)
-    frame.prev:SetEnabled(run ~= nil and step ~= nil and step.index > 1)
-    frame.next:SetEnabled(run ~= nil and step ~= nil and step.index < #run.steps)
+    frame.prev:SetEnabled(not scanning and run ~= nil and step ~= nil and step.index > 1)
+    frame.next:SetEnabled(not scanning and run ~= nil and step ~= nil and step.index < #run.steps)
 end
 
 --- Redraw (e.g. after /fahp coins).
@@ -925,10 +964,13 @@ function StepPanel.Render()
     render()
 end
 
---- The panel's title: the plan and the step shown, e.g. "Quickest gold - Step 4 of 36".
+--- The panel's title: the plan and the step shown, e.g. "Quickest gold - Step 4 of 36" ("...
+--- - scanning" while a scan has the panel).
 function StepPanel.Title()
     local step, run = shownStep()
-    if not run then
+    if ns.Scanner and ns.Scanner.Busy() then
+        return (run and run.title or "Forever AH Planner") .. " - scanning"
+    elseif not run then
         return "Forever AH Planner"
     elseif not step then
         return run.title .. " - finished"
@@ -969,7 +1011,12 @@ end
 --- The Menu button's entries, greyed out when they don't apply to the step shown.
 function StepPanel.MenuItems()
     local step, run, current = shownStep()
-    local browsing = step ~= nil and step ~= current
+    -- While a scan has the panel, the entries for the step it hides are off.
+    local scanning = ns.Scanner and ns.Scanner.Busy()
+    local browsing = not scanning and step ~= nil and step ~= current
+    if scanning then
+        step = nil
+    end
     return {
         { text = current and ("Back to step " .. current.index) or "Back to the current step",
             enabled = browsing and current ~= nil, onClick = function()
@@ -1275,6 +1322,28 @@ function StepPanel.Following()
     local current = currentStep()
     return { kind = run.kind, title = run.title, finished = finished, total = total, steps = run.steps,
         current = current and current.index, run = run }
+end
+
+local openedForScan = false -- the panel was closed and opened for a scan: close it after
+
+--- A scan started (`active`) or ended (UI/Scanner.lua). It takes the panel over while
+--- it runs, opening the panel if it was closed (and closing it again after, without changing
+--- your choice to keep it closed); when it ends, the step shown before comes back as it was
+--- (browsing included: the scan leaves `viewing` alone).
+function StepPanel.ScanChanged(active)
+    if active then
+        if not (frame and frame:IsShown()) then
+            openedForScan = showPanel()
+            return
+        end
+    elseif openedForScan then
+        openedForScan = false
+        if frame then
+            frame:Hide()
+        end
+        return
+    end
+    render()
 end
 
 --- Open the panel on step `index` of the followed plan (a click in the plan window).

@@ -59,6 +59,17 @@ function Scanner.Status()
     return string.format("Scanning %s: loading %d items...", job.label, #job.pending)
 end
 
+--- The scan in progress, for the step panel (which it takes over while it runs): { label, state
+--- ("throttle" | "requested" | "reading" | "loading"), n (auctions listed, 0 until answered),
+--- read, found (auctions kept so far), pending (waiting for item data) }, or nil.
+function Scanner.Progress()
+    if not job then
+        return nil
+    end
+    return { label = job.label, state = job.state, n = job.n, read = job.read, found = #job.auctions,
+        pending = #job.pending }
+end
+
 local function refresh()
     if ns.StepPanel then
         ns.StepPanel.Render()
@@ -73,7 +84,9 @@ local function stop(message)
     if message then
         Compat.Print(message)
     end
-    refresh()
+    if ns.StepPanel then
+        ns.StepPanel.ScanChanged(false) -- back to the step that was shown
+    end
 end
 
 local function add(a)
@@ -206,6 +219,9 @@ function Scanner.Start()
     end
     job = { house = house, label = label, state = "throttle", n = 0, read = 0, auctions = {}, pending = {},
         requested = {}, dropped = 0 }
+    if ns.StepPanel then
+        ns.StepPanel.ScanChanged(true) -- the scan takes the panel over until it ends
+    end
     if Compat.AHThrottleReady() then
         send()
     else

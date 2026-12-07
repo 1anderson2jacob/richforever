@@ -173,6 +173,17 @@ The user's request after 2d: remove the Low risk and Gold / hour tabs, and give 
 4. Pick low: rows marked low stay, alongside vendor sales (none); nothing medium or high. The main risk line says "... at low risk or lower" when the goal is missed.
 5. `/fahp set risk quickest high` and `/fahp set` (lists the risk line last).
 
+## Scan takes over the step panel: built 6 Dec 2026, awaiting the in-game check
+
+The user's request: a scan takes the step panel over until it ends, then the step from before comes back. Spec: "Scan takes over the step panel [impl]". 127 Lua tests.
+
+**In-game checklist** (copy the addon over, `/reload`; scans are one per 15 minutes):
+
+1. Follow a plan, open the Alliance AH, browse to another step with >, then Menu > Scan the AH: the panel shows the spyglass, "Scanning the Alliance AH", AUCTIONS / READ / LOADING and a blue bar that fills while reading; the title ends "- scanning"; Done, Skip, < > are greyed.
+2. When chat says "Scanned the Alliance AH: ...", the panel shows the step you'd browsed to again.
+3. Close the panel (its X), wait out the 15 minutes, `/fahp scan`: the panel opens for the scan and closes when it's done.
+4. Closing the auction window mid-scan: "Scan stopped", and the step comes back.
+
 ## Next: a settings tab, then phase 3
 
 Decided with the user 6 Dec 2026:
