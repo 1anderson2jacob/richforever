@@ -437,6 +437,37 @@ return function(t)
         t.truthy(buy.index < learn.index and learn.index < craft.index)
     end)
 
+    t.it("the Quickest plan learns a recipe too when it's among the fastest money", function()
+        local ns, data = t.fresh()
+        -- Minor Healing Potion from a trainer for 1c, not known: its potions are quick money.
+        local trainers = { [2330] = { cost = 100, level = 1 } }
+        local e = env(data, { professions = { [171] = 280 }, trainers = trainers, goldTarget = 100 * GOLD })
+        local quickest = ns.Plans.BuildAll(e).quickest
+        local learned
+        for _, c in ipairs(quickest.actions) do
+            if c.learn and c.spellId == 2330 then
+                learned = c
+            end
+        end
+        t.truthy(learned, "learns Minor Healing Potion")
+        local train, craft
+        for _, st in ipairs(quickest.steps) do
+            if st.type == "train" then
+                train = st
+            elseif st.type == "craft" and st.spellId == 2330 then
+                craft = st
+            end
+        end
+        t.truthy(train and craft and train.index < craft.index, "trained before the potions are made")
+        -- A goal reached without it: Quickest stops there and buys no recipe.
+        local small = ns.Plans.BuildAll(env(data, { professions = { [171] = 280 }, trainers = trainers,
+            goldTarget = 50 })).quickest
+        t.truthy(small.reached)
+        for _, c in ipairs(small.actions) do
+            t.truthy(not c.learn, "no recipe for a 50c goal")
+        end
+    end)
+
     t.it("trainer recipes: learnable at your skill, trained in one step, first in the Investments plan", function()
         local ns, data = t.fresh()
         local trainers = { [2330] = { cost = 100, level = 1 }, [17187] = { cost = 50000, level = 285 } }

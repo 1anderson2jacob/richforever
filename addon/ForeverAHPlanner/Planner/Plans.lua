@@ -1046,6 +1046,13 @@ function Plans.BuildAll(env)
             for _, c in ipairs(Candidates.FromHoldings(ctx)) do
                 list[#list + 1] = c
             end
+            -- Recipes to learn from the AH or a trainer, valued as the craft they unlock over the
+            -- window less their price (2d part 2): in Quickest too (the user, 7 Dec 2026), where
+            -- one gets in only when it's among the fastest money; what the recipe earns after
+            -- the window isn't counted.
+            for _, c in ipairs(Candidates.Learning(ctx)) do
+                list[#list + 1] = c
+            end
             cache[days] = { ctx = ctx, list = list }
         end
         return cache[days].ctx, cache[days].list
@@ -1085,17 +1092,10 @@ function Plans.BuildAll(env)
     -- your time (the user, 7 Dec 2026). Per gold alone, small held sales filled the plan and a
     -- 10g Arcanite transmute never got in; without later casts' minutes, two 1 h transmutes
     -- worth 20s and 30s filled the Later section with 22 steps.
-    -- It may also learn a recipe from the AH whose crafts pay it back within the window (2d part 2).
+    -- It may also learn a recipe whose crafts pay it back within the window (2d part 2).
     local ctx, list = candidatesFor(env.windowDays)
-    local withLearning = {}
-    for _, c in ipairs(list) do
-        withLearning[#withLearning + 1] = c
-    end
-    for _, c in ipairs(Candidates.Learning(ctx)) do
-        withLearning[#withLearning + 1] = c
-    end
     local play = Plans.PlayMinutes(env)
-    plans.most = finish("most", pick(ctx, withLearning, function(c)
+    plans.most = finish("most", pick(ctx, list, function(c)
         return adjusted(c) / math.max(c.capital / math.max(gold, 1) + c.minutes / play, 1e-9)
     end, limits("most", { capital = gold, minutes = play })), env,
         { windowDays = env.windowDays, playMinutes = play })
