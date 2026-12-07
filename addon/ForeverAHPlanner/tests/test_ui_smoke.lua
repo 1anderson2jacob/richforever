@@ -85,9 +85,9 @@ return function(t)
             -- hyperlink }), the mailbox ({ money, cod, items = { { id, count } } }), professions,
             -- the open profession window and recipe cooldowns (seconds left).
             containers = {}, inbox = {}, professions = {}, trade = nil, recipeCooldowns = {} }
-        CreateFrame = function(kind, name, parent)
+        CreateFrame = function(kind, name, parent, template)
             local f = stub(kind)
-            f.name, f.parent = name, parent
+            f.name, f.parent, f.template = name, parent, template
             return f
         end
         UIParent, UISpecialFrames = stub("UIParent"), {}
@@ -1205,6 +1205,54 @@ return function(t)
         local skipped = ForeverAHPlannerDB.chars["Tester-"].skipped
         t.eq(skipped["4338@own"], nil, "scanned since: the skip is over")
         t.truthy(skipped["2589@neutral"], "Blackwater wasn't scanned: still skipped")
+    end)
+
+    t.it("Replan builds a slice per frame behind a spinner, then shows the plans", function()
+        local ns, chat = setup(100 * 10000)
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        local before = #planRows()
+        queuedTimers()
+        ns.SLICE_MS = -1 -- every pause gives the frame back
+        click("Replan")
+        t.eq(ns.PlansBuilding(), true, "still building after the click")
+        local window = find("Frame", function(f) return f.name == "ForeverAHPlannerPlans" end)
+        local spinner = find("Frame", function(f)
+            return rawget(f, "template") == "SpinnerTemplate" and f.parent == window
+        end)
+        t.eq(spinner.shown, true, "the spinner turns")
+        local replan = find("Button", function(f) return f.text == "Replan" end)
+        local follow = find("Button", function(f) return f.text == "Follow" end)
+        t.eq({ replan.enabled, follow.enabled }, { false, false }, "Replan and Follow wait")
+        click("Replan") -- ignored while building (the button is off in game)
+        flush()
+        t.eq(ns.PlansBuilding(), false)
+        t.eq(spinner.shown, false)
+        t.eq({ replan.enabled, follow.enabled }, { true, true })
+        t.eq(#planRows(), before, "the plans are back")
+        -- The step panel's Replan too: the followed plan switches once they're in.
+        click("Follow")
+        local old = ForeverAHPlannerDB.chars["Tester-"].run
+        local panel = find("Frame", function(f) return f.name == "ForeverAHPlannerStep" end)
+        local panelSpinner = find("Frame", function(f)
+            return rawget(f, "template") == "SpinnerTemplate" and f.parent == panel
+        end)
+        local done = find("Button", function(f) return f.text == "Done" end)
+        t.eq({ panelSpinner.shown, done.enabled }, { false, true })
+        menu("Replan")
+        t.eq(menu("Replan").enabled, false, "greyed while building")
+        t.eq({ panelSpinner.shown, done.enabled }, { true, false }, "the panel's spinner; its buttons wait")
+        local words = {}
+        for _, f in ipairs(frames) do
+            if rawget(f, "text") == "Planning..." then
+                words[#words + 1] = f
+            end
+        end
+        t.eq(#words, 2, "both spinners say the same word")
+        flush()
+        t.eq({ panelSpinner.shown, done.enabled }, { false, true }, "back once built")
+        t.truthy(ForeverAHPlannerDB.chars["Tester-"].run ~= old, "replaced once built")
+        t.truthy(chatHas(chat, "Plan updated"))
+        ns.SLICE_MS = 8
     end)
 
     t.it("a scan takes the step panel over, then gives back the step you were on", function()

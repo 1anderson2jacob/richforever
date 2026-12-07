@@ -48,30 +48,48 @@ end
 --- its 3-day hourly median (mvMed), so a sold-out market whose only listing is overpriced
 --- can't fake a high price. Files from before format minor 1 have no p10/p25/mvMed; Depth then
 --- assumes one unit at min and value is mv.
+--- Long planner loops call this now and then. Inside a sliced build (Core's ns.BuildPlansSliced,
+--- which sets ns.slice = { co, over }) it gives the frame back to the game once this frame's time
+--- is used up (over() true), and the build carries on next frame; anywhere else (chat commands,
+--- tests) it does nothing. WoW runs addon code on its main thread, so a long build otherwise
+--- freezes the game (6 Dec 2026). Never call it inside a sort comparator: Lua 5.1 can't yield there.
+--- The clock is read every Market.PAUSE_EVERY calls: a build passes tens of thousands of pauses,
+--- and reading it at each tripled the build's time (measured with os.clock).
+Market.PAUSE_EVERY = 16
+function Market.Pause()
+    local s = ns.slice
+    if not s then
+        return
+    end
+    s.n = (s.n or 0) + 1
+    if s.n % Market.PAUSE_EVERY == 0 and coroutine.running() == s.co and s.over() then
+        coroutine.yield()
+    end
+end
+
 function Market.View(fieldIndex, house, key)
     local row = house and house.items[key]
     if not row then
         return nil
     end
-    local function f(name)
-        local i = fieldIndex[name]
-        return i and row[i] or nil
-    end
-    local mv = f("mv") or 0
-    local med = f("mvMed")
+    -- Called over 100,000 times per build: plain index lookups, no closure (6 Dec 2026). A field
+    -- the file lacks has no index, and row[nil] is nil.
+    local fi = fieldIndex
+    local mv = row[fi.mv] or 0
+    local med = fi.mvMed and row[fi.mvMed]
     return {
         key = key,
         mv = mv,
         value = (med and med > 0 and med < mv) and med or mv,
-        min = f("min") or 0,
-        qty = f("qty") or 0,
-        soldPerDay = f("soldPerDay") or 0,
-        sellThru = f("sellThru") or 0,
-        trendPct = f("trendPct") or 0,
-        vol = f("vol") or 0,
-        conf = f("conf") or 0,
-        p10 = f("p10"),
-        p25 = f("p25"),
+        min = row[fi.min] or 0,
+        qty = row[fi.qty] or 0,
+        soldPerDay = row[fi.soldPerDay] or 0,
+        sellThru = row[fi.sellThru] or 0,
+        trendPct = row[fi.trendPct] or 0,
+        vol = row[fi.vol] or 0,
+        conf = row[fi.conf] or 0,
+        p10 = fi.p10 and row[fi.p10],
+        p25 = fi.p25 and row[fi.p25],
     }
 end
 

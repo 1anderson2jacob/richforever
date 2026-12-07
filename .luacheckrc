@@ -62,6 +62,7 @@ read_globals = {
   "UnitFactionGroup",
   "UnitName",
   "UnitLevel",
+  "debugprofilestop",
   "time",
 }
 

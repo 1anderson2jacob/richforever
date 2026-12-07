@@ -184,6 +184,17 @@ The user's request: a scan takes the step panel over until it ends, then the ste
 3. Close the panel (its X), wait out the 15 minutes, `/fahp scan`: the panel opens for the scan and closes when it's done.
 4. Closing the auction window mid-scan: "Scan stopped", and the step comes back.
 
+## Replan without freezing: built 6 Dec 2026, awaiting the in-game check
+
+Replan held the game about 0.5 s. The user wanted it faster and non-blocking (chunked), if the code stays simple and plans don't change. Done: the item shortlist is kept while the market data is the same and `Market.View` lost its per-call closure (Replan's build about half as long, plans identical), and plans now build a slice per frame (a coroutine, `Market.Pause` in 10 loops, 8 ms a frame) behind Blizzard's spinner. Spec: "Replan speed" and "Building over frames". 130 Lua tests.
+
+**In-game checklist** (copy the addon over, `/reload`, `/fahp debug` on):
+
+1. `/fahp plans` → Replan: the rows dim, a spinner turns with "Planning...", Follow and Replan grey out; the game keeps moving (try turning the camera while it plans). The plans then appear. Chat: "plans rebuilt in N ms over F frames, window drawn in M ms". Report N, F and M.
+2. If the spinner doesn't show (no `SpinnerTemplate` on the client), "Planning..." text should still show.
+3. Follow a plan, Menu > Replan: the step panel dims its step and shows a spinner with "Planning..." (the same word as the plan window), Done / Skip / < > grey out, the entry is greyed; then "Plan updated" and the new step.
+4. Change the Profit goal or Max risk: same spinner, then the new plan.
+
 ## Next: a settings tab, then phase 3
 
 Decided with the user 6 Dec 2026:

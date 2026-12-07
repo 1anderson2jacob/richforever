@@ -25,6 +25,9 @@ Style.ACTION_WORDS = { buy = "Buy", vendorbuy = "Buy", post = "Post", vendor = "
 
 local PLACES = { bank = "your bank", mail = "your mailbox" }
 
+-- The word both windows show by their spinner while plans build (one word for both, the user).
+Style.PLANNING = "Planning..."
+
 --- "your bank" / "your mailbox", for a Collect step.
 function Style.CollectPlace(where)
     return PLACES[where] or where

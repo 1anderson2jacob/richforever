@@ -454,10 +454,8 @@ local function renderRows(steps, following, professions)
     retryNames(steps)
 end
 
-render = function()
-    if not frame or not frame:IsShown() then
-        return
-    end
+--- Draw the plan the selected tab shows, from `result`.
+local function drawPlan()
     for kind, tab in pairs(frame.tabs) do
         if kind == selected then
             tab:Disable()
@@ -509,6 +507,32 @@ render = function()
     -- The tab you follow lists the steps you're following (with anything a replan kept).
     renderRows(followingThis and following.steps or plan.steps, followingThis and following or nil, plan.professions)
     frame.footer:SetText(gray(result.footer))
+end
+
+render = function()
+    if not frame or not frame:IsShown() then
+        return
+    end
+    -- While plans build a slice at a time (ns.BuildPlansSliced), the spinner turns over the rows,
+    -- which stay dimmed (the last plans, if any), and Follow and Replan wait.
+    local planning = ns.PlansBuilding()
+    if result then
+        drawPlan()
+    else
+        frame.header:SetText(gold(Style.PLANNING))
+        renderRows({}, nil)
+        frame.empty:SetText("")
+    end
+    if planning then
+        frame.spinner:Show()
+        frame.content:SetAlpha(0.35)
+        frame.follow:Disable()
+        frame.refresh:Disable()
+    else
+        frame.spinner:Hide()
+        frame.content:SetAlpha(1)
+        frame.refresh:Enable()
+    end
 end
 
 --- Re-render soon after item names arrive from the server (several come at once).
@@ -713,10 +737,26 @@ local function create()
     empty:SetPoint("TOPLEFT", content, "TOPLEFT", 4, -4)
     f.empty = empty
 
+    -- Blizzard's spinner (SharedXML SpinnerTemplate: a ring that turns by itself) over the rows
+    -- while plans build. A client without the template gets the text alone.
+    local okSpin, spinner = pcall(CreateFrame, "Frame", nil, f, "SpinnerTemplate")
+    if not okSpin then
+        spinner = CreateFrame("Frame", nil, f)
+    end
+    spinner:SetSize(56, 56)
+    spinner:SetPoint("CENTER", scroll, "CENTER", 0, 20)
+    spinner:SetFrameLevel((scroll:GetFrameLevel() or 0) + 10)
+    local spinText = spinner:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    spinText:SetPoint("TOP", spinner, "BOTTOM", 0, -6)
+    spinText:SetText(Style.PLANNING)
+    spinner:Hide()
+    f.spinner = spinner
+
     local refresh = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
     refresh:SetSize(90, 22)
     refresh:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 10)
     refresh:SetText("Replan")
+    f.refresh = refresh
     Style.Tooltip(refresh, "Replan", function()
         local following = ns.StepPanel.Following()
         if isFollowed(following, shownPlan()) then
@@ -800,10 +840,23 @@ end
 
 --- Rebuild the plans (reusing the last ones while gold, data and settings are unchanged, unless
 --- `force`), then redraw.
+--- Rebuild the plans (`force`: even when nothing they depend on changed) and redraw. They build a
+--- slice per frame, so the game doesn't freeze; the spinner shows until they're in.
 function PlanWindow.Refresh(force)
     nameRetries = 0
-    result = ns.BuildPlans(force)
-    render()
+    local t0 = Compat.Clock()
+    ns.BuildPlansSliced(force, function(r, slices)
+        result = r
+        local t1 = Compat.Clock()
+        render()
+        if ns.debug then -- where a Replan's time goes (6 Dec 2026: it held the game about 0.5 s)
+            Compat.Print(string.format("|cff9d9d9ddebug:|r plans %s in %d ms over %d frame%s, window drawn in %d ms",
+                force and "rebuilt" or "built or reused", t1 - t0, slices, slices == 1 and "" or "s", Compat.Clock() - t1))
+        end
+    end)
+    if ns.PlansBuilding() then
+        render() -- the spinner, until the callback above
+    end
 end
 
 --- Redraw without replanning (e.g. after you start or stop following a plan).

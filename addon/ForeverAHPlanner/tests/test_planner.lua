@@ -160,6 +160,57 @@ return function(t)
         t.eq(none.most.mainRisk, "No gold on this character to invest")
     end)
 
+    t.it("reuses the item shortlist while the market data is the same", function()
+        local ns, data = t.fresh()
+        local scans = 0
+        local scan = ns.Candidates.ScanShortlist
+        ns.Candidates.ScanShortlist = function(ctx)
+            scans = scans + 1
+            return scan(ctx)
+        end
+        local first = ns.Plans.BuildAll(env(ns, data))
+        local again = ns.Plans.BuildAll(env(ns, data, { gold = 50 * GOLD })) -- a Replan: other gold, same data
+        t.eq(scans, 1, "scanned once")
+        t.eq(#again.most.actions, #ns.Plans.BuildAll(env(ns, data, { gold = 50 * GOLD })).most.actions)
+        t.eq(first.most.profit, ns.Plans.BuildAll(env(ns, data)).most.profit)
+        -- A scan lays a new house table over the file's: scanned again.
+        local scanned = { items = {}, cut = data.houses["normal-alliance"].cut }
+        for k, v in pairs(data.houses["normal-alliance"].items) do
+            scanned.items[k] = v
+        end
+        ns.Plans.BuildAll(env(ns, data, { own = scanned }))
+        t.eq(scans, 2, "new market data: scanned again")
+    end)
+
+    t.it("a build sliced across frames gives the same plans as a direct one", function()
+        local ns, data = t.fresh()
+        local direct = ns.Plans.BuildAll(env(ns, data, { gold = 1000000, goldTarget = 10000 }))
+        ns = t.fresh() -- a fresh shortlist, so the slices cover the item scan too
+        ns.Market.PAUSE_EVERY = 1 -- read the "clock" at every pause
+        local co = coroutine.create(function()
+            return ns.Plans.BuildAll(env(ns, data, { gold = 1000000, goldTarget = 10000 }))
+        end)
+        local slices, sliced = 0
+        repeat
+            ns.slice = { co = co, over = function() return true end } -- every pause gives the frame back
+            local ok
+            ok, sliced = coroutine.resume(co)
+            ns.slice = nil
+            t.truthy(ok, tostring(sliced))
+            slices = slices + 1
+        until coroutine.status(co) == "dead"
+        t.truthy(slices > 10, "it paused " .. slices .. " times")
+        for _, kind in ipairs(ns.Plans.ORDER) do
+            t.eq(#sliced[kind].steps, #direct[kind].steps, kind)
+            t.eq({ sliced[kind].profit, sliced[kind].risk, sliced[kind].capital },
+                { direct[kind].profit, direct[kind].risk, direct[kind].capital }, kind)
+        end
+        -- Outside a sliced build a pause does nothing.
+        ns.slice = { co = co, over = function() return true end }
+        ns.Market.Pause()
+        ns.slice = nil
+    end)
+
     t.it("counts the Blackwater trip time you set", function()
         local ns, data = t.fresh()
         local default = ns.Plans.BuildAll(env(ns, data)).most

@@ -122,6 +122,7 @@ end
 local function greedy(opts, from, to, allowed)
     local per, total = {}, 0
     for skill = from, to - 1 do
+        ns.Market.Pause()
         local best, bestCost
         for _, e in ipairs(opts) do
             local usable = not e.learn or (allowed[e.spellId] and e.learn.level <= skill)
@@ -323,6 +324,7 @@ function Leveling.Unlocks(ctx)
         local best
         local paths = {}
         for _, recipe in ipairs(byLine[sl]) do
+            ns.Market.Pause()
             local c
             for _, sink in ipairs({ "own", "neutral", "vendor" }) do
                 local x = (sink == "vendor" or ctx.houses[sink]) and C.EvaluateLearn(ctx, recipe, sink)

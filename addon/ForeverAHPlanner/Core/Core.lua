@@ -536,6 +536,66 @@ function ns.BuildPlans(force)
     return lastResult
 end
 
+-- Building plans a slice at a time (6 Dec 2026: a Replan froze the game about 0.5 s). WoW runs
+-- addon code on its main thread, so ns.BuildPlans runs in a coroutine that gives the frame back
+-- whenever it has used SLICE_MS of it (Market.Pause, called in the planner's long loops), and
+-- carries on next frame. The plans are the same as a direct call's; they just arrive a few
+-- frames later.
+ns.SLICE_MS = 8
+local building -- the build in progress: { co, force, callbacks }
+
+--- Whether a sliced build is running (the plan window shows "Planning..." meanwhile).
+function ns.PlansBuilding()
+    return building ~= nil
+end
+
+--- ns.BuildPlans(force) without freezing the game: `done(result, slices)` gets its result (and
+--- how many frames it took), at once when
+--- it takes under a slice (reused plans), else a few frames later. A request made while a build
+--- runs waits for it, and a Replan (`force`) asked of a build that wasn't one runs after it.
+function ns.BuildPlansSliced(force, done)
+    if building then
+        if force and not building.force then
+            building.again = true
+        end
+        building.callbacks[#building.callbacks + 1] = done
+        return
+    end
+    local job = { force = force, callbacks = { done }, slices = 0 }
+    building = job
+    job.co = coroutine.create(function()
+        return ns.BuildPlans(force)
+    end)
+    local function step()
+        job.slices = job.slices + 1
+        local started = Compat.Clock()
+        ns.slice = { co = job.co, over = function() return Compat.Clock() - started >= ns.SLICE_MS end }
+        local ok, result = coroutine.resume(job.co)
+        ns.slice = nil
+        if coroutine.status(job.co) ~= "dead" then
+            Compat.After(0, step) -- the next frame
+            return
+        end
+        if not ok then
+            result = { error = "Planning failed: " .. tostring(result) }
+        end
+        building = nil
+        if job.again then
+            -- A Replan came in during a plain build: rebuild, then answer everyone.
+            ns.BuildPlansSliced(true, function(r, more)
+                for _, cb in ipairs(job.callbacks) do
+                    cb(r, job.slices + more)
+                end
+            end)
+            return
+        end
+        for _, cb in ipairs(job.callbacks) do
+            cb(result, job.slices)
+        end
+    end
+    step()
+end
+
 --- Plans as chat lines, for when the window can't open.
 local function printPlans()
     local result = ns.BuildPlans()

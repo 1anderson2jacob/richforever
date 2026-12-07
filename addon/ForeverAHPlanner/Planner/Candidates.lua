@@ -295,10 +295,28 @@ local function viable(ctx, it, key, src, sink)
     return true
 end
 
+-- The last shortlist and what it was made from. It depends only on the market data (the data
+-- file and the houses, scans laid over them), not on your gold, holdings or settings, so a
+-- Replan on the same data reuses it: about half of building the plans (6 Dec 2026). House
+-- tables are never changed in place (a scan makes a new one), so their identity is the key.
+local shortlistOf = {}
+
 --- Every (key, src, sink) that passes the window-independent checks: a few dozen of ~20,000
 --- items. Plans evaluate several windows; scanning every item once instead of once per window
---- is what keeps opening the plan window from freezing the game.
+--- is what keeps opening the plan window from freezing the game. Reused while ctx's data and
+--- houses are the same tables (callers must not change the entries).
 function Candidates.Shortlist(ctx)
+    local c = shortlistOf
+    if c.list and c.data == ctx.data and c.own == ctx.houses.own and c.neutral == ctx.houses.neutral then
+        return c.list
+    end
+    local list = Candidates.ScanShortlist(ctx)
+    shortlistOf = { data = ctx.data, own = ctx.houses.own, neutral = ctx.houses.neutral, list = list }
+    return list
+end
+
+--- Candidates.Shortlist without the reuse: every item checked.
+function Candidates.ScanShortlist(ctx)
     local Market = ns.Market
     local keys = {}
     for _, house in pairs(ctx.houses) do
@@ -308,6 +326,7 @@ function Candidates.Shortlist(ctx)
     end
     local list = {}
     for key in pairs(keys) do
+        Market.Pause()
         for src, house in pairs(ctx.houses) do
             local it = Market.View(ctx.fields, house, key)
             if it and it.min > 0 and it.qty > 0 then
@@ -328,6 +347,7 @@ end
 function Candidates.Generate(ctx, shortlist)
     local list = {}
     for _, e in ipairs(shortlist or Candidates.Shortlist(ctx)) do
+        ns.Market.Pause()
         local c = Candidates.Evaluate(ctx, e.key, e.src, e.sink)
         if c then
             list[#list + 1] = c
@@ -690,6 +710,7 @@ end
 function Candidates.Learning(ctx)
     local list = {}
     for _, recipe in ipairs(Candidates.Learnable(ctx)) do
+        ns.Market.Pause()
         local best
         for _, sink in ipairs(SINKS) do
             local c = (sink == "vendor" or ctx.houses[sink]) and Candidates.EvaluateLearn(ctx, recipe, sink, nil, nil, true)
@@ -707,6 +728,7 @@ end
 function Candidates.FromHoldings(ctx)
     local list = {}
     for key in pairs(ctx.pool) do
+        ns.Market.Pause()
         -- A vendor sale only when no auction house nets more per unit (after risk).
         local best = 0
         for _, sink in ipairs({ "own", "neutral" }) do
@@ -722,6 +744,7 @@ function Candidates.FromHoldings(ctx)
         end
     end
     for spellId in pairs(ctx.known) do
+        ns.Market.Pause()
         for _, sink in ipairs(SINKS) do
             local c = (sink == "vendor" or ctx.houses[sink]) and Candidates.EvaluateCraft(ctx, spellId, sink)
             if c then

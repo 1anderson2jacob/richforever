@@ -7,6 +7,14 @@ local _, ns = ...
 local Compat = {}
 ns.Compat = Compat
 
+--- A clock in milliseconds for timing code (the game's debugprofilestop, else os.clock).
+function Compat.Clock()
+    if debugprofilestop then
+        return debugprofilestop()
+    end
+    return os.clock() * 1000
+end
+
 function Compat.Now()
     if GetServerTime then
         return GetServerTime()

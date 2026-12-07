@@ -785,6 +785,10 @@ local function planView()
     return view
 end
 
+-- A Replan from the panel is building plans (StepPanel.ReplanNow): the spinner shows over the
+-- dimmed step and its buttons wait.
+local replanning = false
+
 local ICON_SCAN = "Interface\\Icons\\INV_Misc_Spyglass_03"
 local SCAN_COLOR = "ff5bc0ff" -- the Buy blue
 
@@ -952,11 +956,20 @@ render = function()
         frame.scrolledFor = shownIndex
         frame.scroll:SetVerticalScroll(0) -- a new step starts at the top
     end
-    local open = not scanning and step ~= nil and step.status == "todo"
+    -- While a Replan builds, the step on show is about to be replaced: its buttons wait too.
+    local busy = scanning or replanning
+    local open = not busy and step ~= nil and step.status == "todo"
     frame.done:SetEnabled(open)
     frame.skip:SetEnabled(open)
-    frame.prev:SetEnabled(not scanning and run ~= nil and step ~= nil and step.index > 1)
-    frame.next:SetEnabled(not scanning and run ~= nil and step ~= nil and step.index < #run.steps)
+    frame.prev:SetEnabled(not busy and run ~= nil and step ~= nil and step.index > 1)
+    frame.next:SetEnabled(not busy and run ~= nil and step ~= nil and step.index < #run.steps)
+    if replanning then
+        frame.spinner:Show()
+        frame.content:SetAlpha(0.35)
+    else
+        frame.spinner:Hide()
+        frame.content:SetAlpha(1)
+    end
 end
 
 --- Redraw (e.g. after /fahp coins).
@@ -1040,7 +1053,7 @@ function StepPanel.MenuItems()
         { text = "Link item to chat", enabled = step ~= nil and step.itemId ~= nil, onClick = function()
             announce((shownStep()), true)
         end },
-        { text = "Replan", enabled = run ~= nil, onClick = function()
+        { text = "Replan", enabled = run ~= nil and not ns.PlansBuilding(), onClick = function()
             StepPanel.ReplanNow()
         end },
         { text = "Scan the AH", enabled = ahOpen and not ns.Scanner.Busy(), onClick = function()
@@ -1224,6 +1237,21 @@ local function create()
     body:SetJustifyV("TOP")
     body:SetSpacing(3)
     f.scroll, f.content, f.body = scroll, content, body
+
+    -- Blizzard's spinner (SharedXML SpinnerTemplate) over the message area while a Replan builds;
+    -- a client without the template gets the text alone.
+    local okSpin, spinner = pcall(CreateFrame, "Frame", nil, f, "SpinnerTemplate")
+    if not okSpin then
+        spinner = CreateFrame("Frame", nil, f)
+    end
+    spinner:SetSize(44, 44)
+    spinner:SetPoint("CENTER", scroll, "CENTER", 0, 10)
+    spinner:SetFrameLevel((scroll:GetFrameLevel() or 0) + 10)
+    local spinText = spinner:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    spinText:SetPoint("TOP", spinner, "BOTTOM", 0, -4)
+    spinText:SetText(Style.PLANNING)
+    spinner:Hide()
+    f.spinner = spinner
 
     -- One row: browse, the two per-step actions, and a menu for the rest.
     f.prev = button(f, "<", 30, "BOTTOMLEFT", 12, 10, function()
@@ -1410,19 +1438,35 @@ function StepPanel.ReplanNow()
     if not run then
         return
     end
-    local result = ns.BuildPlans(true)
-    if not result.plans then
-        Compat.Print(result.error)
-        return
-    end
-    if not result.plans[run.kind] then
-        Compat.Print(run.kind == "level" and "This plan can't be replanned: run /fahp level again for a new leveling plan."
-            or "This kind of plan was removed: open /fahp plans, pick Quickest or Deadline (each has Max risk) and Follow.")
-        return
-    end
-    StepPanel.Replan(result.plans[run.kind])
-    if ns.PlanWindow.IsShown() then
-        ns.PlanWindow.Refresh() -- shows the plans just built
+    -- Built a slice per frame (no freeze), with the panel's spinner meanwhile; the plan switches
+    -- when they're in.
+    local t0 = Compat.Clock()
+    replanning = true
+    ns.BuildPlansSliced(true, function(result, slices)
+        replanning = false
+        render() -- the spinner goes, whatever happens next
+        debug(string.format("plans rebuilt in %d ms over %d frame%s", Compat.Clock() - t0, slices,
+            slices == 1 and "" or "s"))
+        if not result.plans then
+            Compat.Print(result.error)
+            return
+        end
+        if currentRun() ~= run then
+            return -- stopped or replaced while the plans were building
+        end
+        if not result.plans[run.kind] then
+            Compat.Print(run.kind == "level" and "This plan can't be replanned: run /fahp level again for a new leveling"
+                .. " plan." or "This kind of plan was removed: open /fahp plans, pick Quickest or Deadline (each has Max"
+                .. " risk) and Follow.")
+            return
+        end
+        StepPanel.Replan(result.plans[run.kind])
+        if ns.PlanWindow.IsShown() then
+            ns.PlanWindow.Refresh() -- shows the plans just built
+        end
+    end)
+    if replanning then
+        render() -- still building: the spinner, until the callback above
     end
 end
 

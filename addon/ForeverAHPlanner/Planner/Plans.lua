@@ -118,6 +118,7 @@ local function pick(ctx, cands, score, limits)
         neutral = false }
     local buys, sells = {}, {}
     for _, entry in ipairs(order) do
+        ns.Market.Pause()
         if #plan.actions >= (limits.maxActions or Plans.MAX_ACTIONS) then
             break
         end
@@ -1008,6 +1009,7 @@ function Plans.Leveling(env)
     local money = ns.DataFile.FormatMoneyShort
     local lines, selectedLine, firstLine = {}, nil, nil
     for _, p in ipairs(env.professionList or {}) do
+        ns.Market.Pause()
         local sl = tonumber(p.skillLine)
         local rank = env.professions and env.professions[sl]
         local max = env.professionMax and env.professionMax[sl] or p.max
@@ -1088,6 +1090,7 @@ function Plans.Investments(env)
     local limit = env.paybackDays or 14
     local options = {}
     for _, recipe in ipairs(Candidates.Learnable(ctx)) do
+        ns.Market.Pause()
         local best
         for _, sink in ipairs({ "own", "neutral", "vendor" }) do
             local c = (sink == "vendor" or ctx.houses[sink]) and Candidates.EvaluateLearn(ctx, recipe, sink)
