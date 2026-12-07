@@ -62,6 +62,7 @@ local function currentStep()
     end
     local state = ns.CharState()
     ns.Run.SyncCooldowns(run, state.cooldowns)
+    StepPanel.SyncSkill(run, state)
     -- A recipe you already know (learned before this was tracked) needs no Learn step.
     local known
     for _, s in ipairs(run.steps) do
@@ -73,6 +74,45 @@ local function currentStep()
         end
     end
     return ns.Run.Current(run, Compat.Now()), run
+end
+
+--- Your skill in profession `skillLine` from the skill list Detect keeps, or nil.
+local function skillIn(state, skillLine)
+    for _, p in ipairs(state.professions and state.professions.list or {}) do
+        if tonumber(p.skillLine) == skillLine then
+            return tonumber(p.rank)
+        end
+    end
+    return nil
+end
+
+--- Level steps follow your real skill: points gained count, and the step is done at its target.
+--- Returns the steps it finished.
+function StepPanel.SyncSkill(run, state)
+    local finished = {}
+    for _, s in ipairs(run.steps) do
+        if s.type == "level" and s.status == "todo" then
+            local rank = skillIn(state, s.skillLine)
+            if rank and ns.Run.Progress(run, s, rank - s.from) then
+                finished[#finished + 1] = s
+            end
+        end
+    end
+    return finished
+end
+
+--- The leveling segment for your current skill in a Level step, its chance of a point (0..1).
+local function levelNow(step)
+    local rank = skillIn(ns.CharState(), step.skillLine) or step.from
+    local seg = step.segments and step.segments[#step.segments]
+    for _, sg in ipairs(step.segments or {}) do
+        if rank < sg.to then
+            seg = sg
+            break
+        end
+    end
+    local r = seg and ns.Holdings.Recipe(FAHP_Data, seg.spellId)
+    return seg, r and ns.Leveling.Chance(r, rank) or nil, rank
 end
 
 --- "Transmute: Arcanite" (the recipe's spell), else the item it makes.
@@ -523,6 +563,18 @@ local function messageLines(run, step, current)
         if not wait then
             lines[#lines + 1] = "Craft them in your profession window; each cast counts."
         end
+    elseif step.type == "level" then
+        local seg, chance, rank = levelNow(step)
+        if seg then
+            lines[#lines + 1] = string.format("Craft %s now: %d%% chance of a point at skill %d.",
+                Style.RecipeName(seg.spellId, seg.itemId), math.floor((chance or 0) * 100 + 0.5), rank)
+        end
+        list = { title = "The way there (casts are expected counts):", rows = {} }
+        for _, sg in ipairs(step.segments or {}) do
+            list.rows[#list.rows + 1] = { itemId = sg.itemId, text = string.format("%d-%d  %s", sg.from, sg.to,
+                Style.RecipeName(sg.spellId, sg.itemId)), right = Style.Gray(sg.casts .. " casts") }
+        end
+        lines[#lines + 1] = Style.Gray("The step follows your real skill; luck changes how many casts it takes.")
     elseif step.type == "train" then
         lines[#lines + 1] = string.format("Talk to your %s trainer and train it.", Style.ProfessionName(step.skillLine))
         if step.perDay then
@@ -606,6 +658,13 @@ local function figuresFor(step)
         }
     elseif step.type == "collect" then
         return { { "ITEMS", tostring(step.qty) } }
+    elseif step.type == "level" then
+        local seg, chance, rank = levelNow(step)
+        return {
+            { "SKILL", string.format("%d / %d", rank, step.to) },
+            { "CRAFT", seg and Style.RecipeName(seg.spellId, seg.itemId) or "-" },
+            { "CHANCE", chance and string.format("%d%%", math.floor(chance * 100 + 0.5)) or "-" },
+        }
     elseif step.type == "train" then
         return {
             { "COST", money(step.price or 0) },
@@ -652,6 +711,11 @@ local function planView()
         view.icon = ICON_COLLECT
         view.head = string.format("%s %d item%s", Style.Action("collect"), step.qty, step.qty == 1 and "" or "s")
         view.sub = step.where == "bank" and "Your bank" or "Your mailbox"
+    elseif step.type == "level" then
+        local seg = levelNow(step)
+        view.icon = seg and seg.itemId or ICON_ADDON
+        view.head = string.format("%s %s to %d", Style.Action("level"), Style.ProfessionName(step.skillLine), step.to)
+        view.sub = SUBS.craft
     elseif step.type == "learn" or step.type == "train" then
         view.icon = step.itemId
         view.head = Style.Action(step.type) .. " " .. Style.RecipeName(step.spellId, step.type == "learn" and step.itemId or nil)
@@ -662,7 +726,10 @@ local function planView()
         view.sub = SUBS[step.type] or placeName(step.where)
     end
     view.sub = view.sub .. (view.sub ~= "" and "  |  " or "") .. (step ~= current and statusText(run, step) or done)
-    if VERB[step.type] then
+    if step.type == "level" then
+        view.progress = { text = string.format("Skill %d of %d", step.from + step.done, step.to), done = step.done,
+            total = step.qty, color = Style.ACTION_COLORS.level }
+    elseif VERB[step.type] then
         view.progress = { text = string.format("%s %d of %d", VERB[step.type], step.done, step.qty),
             done = step.done, total = step.qty, color = Style.ACTION_COLORS[step.type] }
     end
@@ -1230,6 +1297,10 @@ function StepPanel.ReplanNow()
         Compat.Print(result.error)
         return
     end
+    if not result.plans[run.kind] then
+        Compat.Print("This plan can't be replanned: run /fahp level again for a new leveling plan.")
+        return
+    end
     StepPanel.Replan(result.plans[run.kind])
     if ns.PlanWindow.IsShown() then
         ns.PlanWindow.Refresh() -- shows the plans just built
@@ -1441,6 +1512,25 @@ function handlers.UNIT_SPELLCAST_SUCCEEDED(unit, _, spellId)
         advanced() -- on to what's next while the cooldown runs
         render()
     end
+end
+
+--- Your skill list changed (a point gained): Level steps catch up. Detect reads the list on this
+--- event too; read after it.
+function handlers.SKILL_LINES_CHANGED()
+    Compat.After(0, function()
+        local run = currentRun()
+        if not run then
+            return
+        end
+        local done = StepPanel.SyncSkill(run, ns.CharState())
+        for _, s in ipairs(done) do
+            Compat.Print(string.format("Step %d done: %s is at %d.", s.index, Style.ProfessionName(s.skillLine), s.to))
+        end
+        if #done > 0 then
+            advanced()
+        end
+        render()
+    end)
 end
 
 --- A recipe learned: its Learn step is done (Detect records it among your known recipes).

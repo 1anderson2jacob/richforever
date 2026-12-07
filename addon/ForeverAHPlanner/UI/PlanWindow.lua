@@ -14,8 +14,8 @@ ns.PlanWindow = PlanWindow
 
 local WIDTH, HEIGHT = 620, 540
 local ROW_HEIGHT = 18
-local TAB_LABELS = { quickest = "Quickest", most = "Most by deadline", lowrisk = "Low risk", perhour = "Gold / hour",
-    invest = "Investments" }
+local TAB_LABELS = { quickest = "Quickest", most = "Deadline", lowrisk = "Low risk", perhour = "Gold / hour",
+    invest = "Investments", level = "Leveling" }
 local RISK_COLORS = Style.RISK_COLORS
 -- Small icons for the followed plan's rows (fonts have no check mark or arrow).
 local ICON_DONE = "|TInterface\\RaidFrame\\ReadyCheck-Ready:14|t"
@@ -28,6 +28,7 @@ local INPUTS = {
     lowrisk = { setting = "capital", label = "Capital cap", unit = "g" },
     perhour = { setting = "session", label = "Session", unit = "min" },
     invest = { setting = "payback", label = "Pays back in", unit = "days" },
+    level = { setting = "levelto", label = "Level to", unit = "skill" },
 }
 
 local NAME_RETRIES = 5 -- redraws, a second apart, while some rows still say "item N"
@@ -78,7 +79,16 @@ end
 --- The five figures under the header, as { label, value }. The risk level sits in the label so
 --- the large value has room for its coins.
 local function stats(plan)
-    if plan.kind == "invest" then
+    if plan.kind == "level" then
+        local path = plan.path or { cost = 0, spend = 0, casts = 0, minutes = 0 }
+        return {
+            { path.cost >= 0 and "COST" or "MAKES", coins(math.abs(path.cost)) },
+            { "UP FRONT", coins(path.spend) },
+            { "SKILL", string.format("%d to %d", path.from or 0, path.to or 0) }, -- a wide column: it was cut off
+            { "CASTS", tostring(path.casts) },
+            { "YOUR TIME", string.format("%d min", math.ceil(path.minutes)) },
+        }
+    elseif plan.kind == "invest" then
         -- Recipes to buy: what they cost, what crafting with them nets a day, when that repays them.
         return {
             { "COST", coins(plan.capital) },
@@ -140,6 +150,12 @@ local function detailLines(step, travelMinutes)
         end
     elseif step.type == "learn" then
         lines[#lines + 1] = gray("Take the recipe from your mailbox, then right-click it in your bags.")
+    elseif step.type == "level" then
+        for _, sg in ipairs(step.segments or {}) do
+            lines[#lines + 1] = gray(string.format("%d-%d: %s, about %d casts", sg.from, sg.to,
+                Style.RecipeName(sg.spellId, sg.itemId), sg.casts))
+        end
+        lines[#lines + 1] = gray("Casts are expected counts: luck changes them. The step follows your real skill.")
     elseif step.type == "train" then
         lines[#lines + 1] = gray(Style.PaybackText(step))
         lines[#lines + 1] = gray("Your " .. Style.ProfessionName(step.skillLine) .. " trainer teaches it (cost as recorded"
@@ -173,8 +189,27 @@ local function detailLines(step, travelMinutes)
 end
 
 --- The rows to draw, one per step; trip steps ("Go to ...") span the row.
-local function rowsFor(steps)
+--- Rows: the Leveling tab's professions first (click one to plan it), those that can level
+--- before those that can't (under their own heading), then the steps.
+local function rowsFor(steps, professions)
     local rows = {}
+    local cant = {}
+    for _, line in ipairs(professions or {}) do
+        if line.path then
+            rows[#rows + 1] = { profession = line }
+        else
+            cant[#cant + 1] = line
+        end
+    end
+    if #cant > 0 then
+        rows[#rows + 1] = { heading = "Can't level now" }
+        for _, line in ipairs(cant) do
+            rows[#rows + 1] = { profession = line }
+        end
+    end
+    if professions and #professions > 0 and #steps > 0 then
+        rows[#rows + 1] = { heading = "The way there" }
+    end
     for _, s in ipairs(steps) do
         rows[#rows + 1] = { step = s }
     end
@@ -209,7 +244,13 @@ local function fillRow(row, entry, run, current)
     row:SetAlpha(1)
     row.entry = entry
     row.heading:SetPoint("LEFT", row, "LEFT", 18, 0)
-    if not s then
+    if entry.profession then
+        local p = entry.profession
+        row.mark:SetText(p.selected and ICON_CURRENT or "")
+        local text = string.format("%s %d / %d: %s", p.name, p.rank or 0, p.max or 0, p.text or "")
+        row.heading:SetText(p.path and text or gray(text))
+        return
+    elseif not s then
         row.heading:SetText(gold(string.upper(entry.heading)))
         return
     end
@@ -230,11 +271,16 @@ local function fillRow(row, entry, run, current)
         return
     end
     row.action:SetText(Style.Action(s.type))
-    if s.type == "learn" or s.type == "train" then
+    if s.type == "level" then
+        row.item:SetText(string.format("%s %d to %d", Style.ProfessionName(s.skillLine), s.from, s.to))
+    elseif s.type == "learn" or s.type == "train" then
         row.item:SetText(Style.RecipeName(s.spellId, s.type == "learn" and s.itemId or nil))
     elseif s.type == "collect" then
         row.item:SetText(string.format("%d item%s from %s", s.qty, s.qty == 1 and "" or "s",
             Style.CollectPlace(s.where)))
+    elseif s.type == "vendorbuy" then
+        -- Bought from a vendor, not the AH: said on the row (it was only in the tooltip).
+        row.item:SetText(string.format("%d x %s %s", s.qty, Style.ItemText(s.itemId), gray("from a vendor")))
     else
         row.item:SetText(string.format("%d x %s", s.qty, Style.ItemText(s.itemId)))
     end
@@ -252,8 +298,16 @@ local function fillRow(row, entry, run, current)
         row.extra:SetText(gray("max"))
     elseif s.type == "post" then
         row.extra:SetText(gray((s.hours or 24) .. " h"))
-    elseif s.type == "vendor" or s.type == "vendorbuy" then
+    elseif s.type == "vendorbuy" then
+        row.extra:SetText(gray("vendor"))
+    elseif s.type == "vendor" then
         row.extra:SetText(gray("each"))
+    elseif s.type == "level" then
+        local casts = 0
+        for _, sg in ipairs(s.segments or {}) do
+            casts = casts + sg.casts
+        end
+        row.extra:SetText(gray(casts .. " casts"))
     elseif s.type == "craft" and s.cooldown then
         -- Waiting for its cooldown: when it's ready; else how often it comes back.
         local wait = s.status ~= "done" and s.readyAt and s.readyAt - Compat.Now()
@@ -267,6 +321,12 @@ end
 
 local function onRowEnter(row)
     local entry = row.entry
+    if entry and entry.profession then
+        local p = entry.profession
+        Compat.ShowTooltip(row, nil, { p.name, p.text or "", Style.Yellow(p.selected and "Planned below."
+            or ("Click: plan leveling " .. p.name .. ".")) })
+        return
+    end
     if not (entry and entry.step) then
         return
     end
@@ -281,6 +341,13 @@ end
 
 local function onRowClick(row)
     local entry = row.entry
+    if entry and entry.profession then
+        if not entry.profession.selected then
+            ns.SelectLevelProfession(entry.profession.skillLine)
+            PlanWindow.Refresh()
+        end
+        return
+    end
     if not (entry and entry.step) then
         return
     end
@@ -318,6 +385,27 @@ end
 local nameRetries = 0
 local render
 
+--- Whether `following` (StepPanel.Following) is the plan the selected tab shows. On the Leveling
+--- tab it must also be the profession picked there: picking another shows that one's plan.
+local function isFollowed(following, plan)
+    if not (following and following.kind == selected) then
+        return false
+    end
+    if selected ~= "level" then
+        return true
+    end
+    local followed
+    for _, st in ipairs(following.steps) do
+        followed = followed or st.skillLine
+    end
+    return plan ~= nil and followed == plan.skillLine
+end
+
+--- The plan the selected tab shows, from the last build.
+local function shownPlan()
+    return result and result.plans and result.plans[selected]
+end
+
 --- Some item names hadn't loaded: redraw shortly. The client's GET_ITEM_INFO_RECEIVED usually
 --- triggers this, but in game some names stayed "item N" without it (2 Dec 2026).
 local function retryNames(steps)
@@ -334,8 +422,8 @@ local function retryNames(steps)
     end
 end
 
-local function renderRows(steps, following)
-    local rows = rowsFor(steps)
+local function renderRows(steps, following, professions)
+    local rows = rowsFor(steps, professions)
     local current = following and following.current
     for i, entry in ipairs(rows) do
         local row = getRow(i)
@@ -365,12 +453,16 @@ render = function()
     local input = INPUTS[selected]
     frame.inputLabel:SetText(gray(input.label))
     frame.inputUnit:SetText(gray(input.unit))
-    if not frame.input:HasFocus() then -- don't overwrite what you're typing
-        frame.input:SetText(tostring(ns.GetSetting(input.setting)))
-    end
     local plan = result.plans and result.plans[selected]
+    if not frame.input:HasFocus() then -- don't overwrite what you're typing
+        local value = ns.GetSetting(input.setting)
+        if selected == "level" and value == 0 then
+            value = plan and plan.target or 0 -- 0 means "its maximum": show the skill planned to
+        end
+        frame.input:SetText(tostring(value))
+    end
     local following = ns.StepPanel.Following()
-    local followingThis = following ~= nil and following.kind == selected
+    local followingThis = isFollowed(following, plan)
     frame.follow:SetText(followingThis and "Stop" or "Follow")
     frame.follow:SetEnabled(followingThis or (plan ~= nil and #plan.steps > 0))
     if not result.plans then
@@ -385,14 +477,14 @@ render = function()
         return
     end
     frame.header:SetText(headerText(plan, followingThis and following or nil))
-    local figures = #plan.actions > 0 and stats(plan) or {}
+    local figures = (#plan.actions > 0 or plan.path) and stats(plan) or {}
     for i, st in ipairs(frame.stats) do
         st.label:SetText(figures[i] and Style.Gray(figures[i][1]) or "")
         st.value:SetText(figures[i] and figures[i][2] or "")
     end
     frame.bullets:SetText(bulletsText(plan))
     -- The tab you follow lists the steps you're following (with anything a replan kept).
-    renderRows(followingThis and following.steps or plan.steps, followingThis and following or nil)
+    renderRows(followingThis and following.steps or plan.steps, followingThis and following or nil, plan.professions)
     frame.footer:SetText(gray(result.footer))
 end
 
@@ -448,7 +540,7 @@ local function create()
     local x = 12
     for _, kind in ipairs(ns.Plans.ORDER) do
         local tab = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-        tab:SetSize(114, 22) -- five tabs across the window
+        tab:SetSize(95, 22) -- six tabs across the window
         tab:SetPoint("TOPLEFT", f, "TOPLEFT", x, -30)
         tab:SetText(TAB_LABELS[kind])
         tab:SetScript("OnClick", function()
@@ -456,7 +548,7 @@ local function create()
             render()
         end)
         f.tabs[kind] = tab
-        x = x + 119
+        x = x + 99
     end
 
     local header = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
@@ -549,7 +641,7 @@ local function create()
     refresh:SetText("Replan")
     Style.Tooltip(refresh, "Replan", function()
         local following = ns.StepPanel.Following()
-        if following and following.kind == selected then
+        if isFollowed(following, shownPlan()) then
             return "Rebuild the plans from your gold and data now, and switch the steps you follow to the new"
                 .. " version of this plan. Sales of items you already bought are kept."
         end
@@ -560,7 +652,7 @@ local function create()
         frame.input:ClearFocus()
         -- Replan on the plan you follow updates its steps too.
         local following = ns.StepPanel.Following()
-        if following and following.kind == selected then
+        if isFollowed(following, shownPlan()) then
             ns.StepPanel.ReplanNow()
         else
             PlanWindow.Refresh(true)
@@ -575,7 +667,7 @@ local function create()
         return frame.follow:GetText()
     end, function()
         local following = ns.StepPanel.Following()
-        if following and following.kind == selected then
+        if isFollowed(following, shownPlan()) then
             return "Stop following this plan. The step panel stays open."
         elseif following then
             return "Follow this plan step by step in the step panel, instead of " .. following.title .. "."
@@ -584,8 +676,8 @@ local function create()
     end)
     follow:SetScript("OnClick", function()
         local following = ns.StepPanel.Following()
-        local plan = result and result.plans and result.plans[selected]
-        if following and following.kind == selected then
+        local plan = shownPlan()
+        if isFollowed(following, plan) then
             ns.StepPanel.Stop()
         elseif plan and #plan.steps > 0 then
             ns.StepPanel.Start(plan) -- replaces a plan followed on another tab
@@ -681,6 +773,16 @@ end
 --- Open (or close, if open) the window. With `kind`, open on that plan's tab, or switch to it
 --- when the window is open on another. Returns false and the error when the frame can't be
 --- built, e.g. a template missing on this client; the caller then prints plans to chat.
+--- Open the window on `kind`'s tab (open already: switch to it).
+function PlanWindow.Open(kind)
+    if frame and frame:IsShown() then
+        selected = kind
+        PlanWindow.Refresh()
+        return true
+    end
+    return PlanWindow.Toggle(kind)
+end
+
 function PlanWindow.Toggle(kind)
     if not frame then
         local ok, made = pcall(create)
@@ -692,6 +794,9 @@ function PlanWindow.Toggle(kind)
     if frame:IsShown() and (kind == nil or kind == selected) then
         frame:Hide()
         return true
+    end
+    if kind and not TAB_LABELS[kind] then
+        kind = nil -- a plan without a tab (leveling, from /fahp level): open on the last tab
     end
     selected = kind or selected or "most"
     if frame:IsShown() then

@@ -109,6 +109,7 @@ function Candidates.Context(data, own, neutral, days, opts)
         now = opts.now or 0,
         sessionMinutes = opts.sessionMinutes,
         professions = opts.professions or {},
+        professionMax = opts.professionMax or {},
         trainers = opts.trainers or {},
         capScale = ns.Market.LearningScale(opts.historyDays, opts.learningDays),
         skip = opts.skip or {},
@@ -614,13 +615,16 @@ Candidates.RECIPE_STRETCH = 2 -- the most to pay for a recipe: twice its lowest 
 --- (`recipeItems`) listed on its faction AH, or from a trainer it has seen (`ctx.trainers`).
 --- One entry per recipe, the cheapest source. Returns { { key, itemId, spellId, level, price,
 --- trainer (true for a trainer's), skillLine } }, by spell id.
-function Candidates.Learnable(ctx)
+--- `skillOf(skillLine)` (optional) is the skill to test a recipe's level against: by default your
+--- rank; leveling (Planner/Leveling.lua) passes your maximum to find what leveling unlocks.
+function Candidates.Learnable(ctx, skillOf)
     local Market, H = ns.Market, ns.Holdings
+    skillOf = skillOf or function(skillLine) return ctx.professions[skillLine] end
     local best = {}
     for itemKey, row in pairs(ctx.data.recipeItems or {}) do
         local spellId, level = row[1], row[2]
         local r = H.Recipe(ctx.data, spellId)
-        local rank = r and ctx.professions[r.skillLine]
+        local rank = r and ctx.professions[r.skillLine] and skillOf(r.skillLine)
         if rank and rank >= level and not ctx.known[spellId] and not ctx.skip[itemKey .. "@own"] then
             local it = Market.View(ctx.fields, ctx.houses.own, itemKey)
             if it and it.min > 0 and it.qty > 0 and (not best[spellId] or it.min < best[spellId].price) then
@@ -631,7 +635,7 @@ function Candidates.Learnable(ctx)
     end
     for spellId, t in pairs(ctx.trainers) do
         local r = H.Recipe(ctx.data, spellId)
-        local rank = r and ctx.professions[r.skillLine]
+        local rank = r and ctx.professions[r.skillLine] and skillOf(r.skillLine)
         if rank and rank >= t.level and not ctx.known[spellId] and (not best[spellId] or t.cost < best[spellId].price) then
             best[spellId] = { spellId = spellId, level = t.level, price = t.cost, trainer = true, skillLine = r.skillLine }
         end

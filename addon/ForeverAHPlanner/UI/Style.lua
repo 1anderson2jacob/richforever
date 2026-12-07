@@ -17,9 +17,10 @@ Style.ACTION_COLORS = {
     collect = "ffe6cc80", -- tan
     learn = "ffffd100", -- gold: an investment
     train = "ffffd100",
+    level = "ff40e0d0", -- turquoise, like Craft
 }
 Style.ACTION_WORDS = { buy = "Buy", vendorbuy = "Buy", post = "Post", vendor = "Sell", travel = "Go", craft = "Craft",
-    collect = "Get", learn = "Learn", train = "Train" } -- "Collect" didn't fit the plan window's action column
+    collect = "Get", learn = "Learn", train = "Train", level = "Level" } -- "Collect" didn't fit the plan window's action column
 
 local PLACES = { bank = "your bank", mail = "your mailbox" }
 
@@ -206,7 +207,16 @@ end
 function Style.StepText(step, opts)
     opts = opts or {}
     local item = step.itemId and Style.ItemText(step.itemId, opts.links)
-    if step.type == "train" then
+    if step.type == "level" then
+        local casts = 0
+        for _, sg in ipairs(step.segments or {}) do
+            casts = casts + sg.casts
+        end
+        local first = step.segments and step.segments[1]
+        return string.format("%s %s from %d to %d  %s", Style.Action("level"), Style.ProfessionName(step.skillLine),
+            step.from, step.to, Style.Gray(string.format("(about %d casts%s)", casts,
+                first and (", starting with " .. Style.RecipeName(first.spellId, first.itemId)) or "")))
+    elseif step.type == "train" then
         return string.format("%s %s at your %s trainer for %s", Style.Action("train"), Style.RecipeName(step.spellId),
             Style.ProfessionName(step.skillLine), money(step.price or 0))
     elseif step.type == "learn" then

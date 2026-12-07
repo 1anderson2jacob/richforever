@@ -23,6 +23,8 @@ local function defaults()
             windowDays = 3, -- most-gold-by-deadline window
             travelMinutes = 8, -- round trip to a Blackwater AH from where you trade
             paybackDays = 14, -- Investments: the longest payback to suggest (2d part 2)
+            levelSkillLine = 0, -- Leveling tab: the profession shown (0: the first that can level)
+            levelTarget = 0, -- Leveling tab: the skill to plan to (0: its maximum)
         },
         -- AH scans per house key: { at, auctions, items, data (Planner/Scan.lua's encoding) },
         -- used while newer than the data file's snapshot of that house. scanAt: the last full
@@ -400,6 +402,23 @@ local function printRecipes()
     end
 end
 
+--- Your professions that craft (have recipes in the data file), from the skill list.
+local function craftingProfessions(state, data)
+    local list = {}
+    for _, p in ipairs(state.professions and state.professions.list or {}) do
+        if craftsIn(data, tonumber(p.skillLine)) then
+            list[#list + 1] = p
+        end
+    end
+    return list
+end
+
+--- Show profession `skillLine` on the Leveling tab, planned to its maximum.
+function ns.SelectLevelProfession(skillLine)
+    local settings = ForeverAHPlannerDB.settings
+    settings.levelSkillLine, settings.levelTarget = skillLine, 0
+end
+
 local lastKey, lastResult -- the last plans built, reused while nothing they depend on changed
 
 --- Everything the planner needs from the game, then all four plans. Returns
@@ -460,7 +479,8 @@ function ns.BuildPlans(force)
         table.concat(skipKeys, ","), tostring(ns.Detect.version), table.concat(reserveKeys, ","),
         table.concat(readyKeys, ","),
         Compat.PlayerMoney(), settings.goldTargetCopper, settings.windowDays, settings.maxCapitalCopper,
-        settings.timeBudgetMinutes, settings.travelMinutes, settings.paybackDays }, "|")
+        settings.timeBudgetMinutes, settings.travelMinutes, settings.paybackDays, settings.levelSkillLine,
+        settings.levelTarget }, "|")
     if not force and key == lastKey and lastResult then
         return lastResult
     end
@@ -485,7 +505,11 @@ function ns.BuildPlans(force)
         readyAt = readyAt,
         now = now,
         professions = ns.Holdings.ProfessionRanks(state),
+        professionMax = select(2, ns.Holdings.ProfessionRanks(state)),
         trainers = ns.Holdings.TrainerRecipes(ForeverAHPlannerDB.trainers),
+        professionList = craftingProfessions(state, data),
+        levelSkillLine = settings.levelSkillLine,
+        levelTarget = settings.levelTarget,
         paybackDays = settings.paybackDays,
     }
     local parts = { string.format("Data %s old, %d day%s of history", DataFile.FormatAge(check.age),
@@ -546,6 +570,8 @@ local SETTINGS = {
         help = "round trip to your nearest Blackwater AH (Booty Bay, Gadgetzan, Everlook)" },
     payback = { key = "paybackDays", scale = 1, min = 1, max = 60, unit = "days",
         help = "Investments: the longest payback period to suggest" },
+    levelto = { key = "levelTarget", scale = 1, min = 0, max = 450, unit = "skill",
+        help = "Leveling: the skill to plan to for the profession picked (0 = its maximum)" },
 }
 local SETTING_ORDER = { "target", "window", "capital", "session", "travel", "payback" }
 
@@ -584,6 +610,107 @@ function ns.SetSetting(name, n)
     return true, string.format("%s set to %s %s.", name, n, def.unit)
 end
 
+--- /fahp skillups [reset]: the skill-up formula's predicted chance against what your crafting
+--- gave; reset clears the log.
+local function printSkillUps(arg)
+    if arg == "reset" then
+        ForeverAHPlannerDB.skillups = {}
+        Compat.Print("Skill-up log cleared.")
+        return
+    end
+    local log = ForeverAHPlannerDB.skillups or {}
+    local any = false
+    for b = 0, 10 do
+        local e = log[b]
+        if e and e.casts > 0 then
+            any = true
+            Compat.Print(string.format("Predicted %s: %d crafts, %d skill-ups (%d%%; formula %d%%)",
+                b == 10 and "100%" or string.format("%d-%d%%", b * 10, b * 10 + 9), e.casts, e.ups,
+                math.floor(100 * e.ups / e.casts + 0.5), math.floor(100 * e.predicted / e.casts + 0.5)))
+        end
+    end
+    if not any then
+        Compat.Print("No crafts logged yet: each craft is logged when you make the next one in that profession.")
+    end
+end
+
+--- /fahp level <profession> [target] [follow]: the cheapest way to level a profession with the
+--- recipes you know and those a trainer or the AH teaches on the way (Planner/Leveling.lua), up to
+--- your current maximum; "follow" follows it as a plan.
+local function levelCommand(arg)
+    local words = {}
+    for w in string.gmatch(arg or "", "%S+") do
+        words[#words + 1] = string.lower(w)
+    end
+    local follow = words[#words] == "follow"
+    if follow then
+        table.remove(words)
+    end
+    local target = tonumber(words[#words])
+    if target then
+        table.remove(words)
+    end
+    local name = table.concat(words, " ")
+    local state = charState()
+    local prof
+    for _, p in ipairs(state.professions and state.professions.list or {}) do
+        if name ~= "" and string.find(string.lower(p.name), name, 1, true) == 1 then
+            prof = p
+        end
+    end
+    if not prof then
+        Compat.Print("Usage: /fahp level <profession> [target skill] [follow], e.g. /fahp level cooking 225")
+        return
+    end
+    local result = ns.BuildPlans()
+    if not result.env then
+        Compat.Print(result.error)
+        return
+    end
+    local env, sl = result.env, tonumber(prof.skillLine)
+    if not env.professions[sl] then
+        Compat.Print(string.format("Open your %s window once first, so the addon knows your recipes.", prof.name))
+        return
+    end
+    local rank, max = env.professions[sl], env.professionMax[sl] or prof.max
+    target = target or max
+    if target > max then
+        Compat.Print(string.format("%s stops at %d until you train the next rank; planning to %d.", prof.name, max, max))
+        target = max
+    end
+    if target <= rank then
+        Compat.Print(string.format("%s is already at %d.", prof.name, rank))
+        return
+    end
+    local ctx = ns.Candidates.Context(env.data, env.own, env.neutral, ns.Plans.INVEST_DAYS, env)
+    local path, stuck = ns.Leveling.Path(ctx, sl, rank, target)
+    if not path then
+        Compat.Print(string.format("No recipe you know or have seen can give %s points at %d. Visit its trainer"
+            .. " (with 'Unavailable' ticked) so the addon knows what it teaches.", prof.name, stuck))
+        return
+    end
+    local money = DataFile.FormatMoneyShort
+    Compat.Print(string.format("%s %d to %d: about %d casts, %s %s (reagents %s up front; what you craft counted at"
+        .. " half its value).", prof.name, rank, path.to, path.casts, path.cost >= 0 and "costs" or "makes",
+        money(math.abs(path.cost)), money(path.spend)))
+    for _, sg in ipairs(path.segments) do
+        Compat.Print(string.format("  %d-%d: %s, about %d casts", sg.from, sg.to, ns.Style.RecipeName(sg.spellId, sg.itemId),
+            sg.casts))
+    end
+    for _, l in ipairs(path.learn) do
+        Compat.Print(string.format("  learn %s at %d (%s, %s)", ns.Style.RecipeName(l.spellId, l.itemId), l.at,
+            l.trainer and "trainer" or "AH", money(l.price)))
+    end
+    -- The Leveling tab shows the same path (with Follow); Replan there rebuilds it.
+    ns.SelectLevelProfession(sl)
+    ForeverAHPlannerDB.settings.levelTarget = path.to
+    if follow then
+        ns.StepPanel.Start(ns.Plans.LevelPlan(path, string.format("Level %s to %d", prof.name, path.to)))
+    else
+        ns.PlanWindow.Open("level")
+    end
+end
+
 local RULESETS = { "pvp", "normal", "hardcore", "rp", "rp-pvp" }
 
 --- /fahp ruleset <name> overrides detection for this character; /fahp ruleset auto clears it.
@@ -616,6 +743,10 @@ local function handleSlash(msg)
         printHeld(string.lower(arg))
     elseif cmd == "recipes" then
         printRecipes()
+    elseif cmd == "level" then
+        levelCommand(arg)
+    elseif cmd == "skillups" then
+        printSkillUps(string.lower(arg))
     elseif cmd == "plans" then
         openPlans(string.lower(arg))
     elseif cmd == "set" then
@@ -653,7 +784,8 @@ local function handleSlash(msg)
         ForeverAHPlannerDB = defaults()
         Compat.Print("Saved settings reset.")
     else
-        Compat.Print("Commands: /fahp status | /fahp plans [chat] | /fahp held [name] | /fahp recipes | /fahp scan"
+        Compat.Print("Commands: /fahp status | /fahp plans [chat] | /fahp held [name] | /fahp recipes"
+            .. " | /fahp level <profession> [skill] [follow] | /fahp skillups | /fahp scan"
             .. " | /fahp step | /fahp stop | /fahp set"
             .. " | /fahp minimap | /fahp coins | /fahp ruleset <name|auto> | /fahp debug | /fahp reset")
     end

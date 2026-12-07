@@ -110,7 +110,7 @@ return function(t)
         for _, kind in ipairs(ns.Plans.ORDER) do
             local p = plans[kind]
             t.truthy(p and p.title, kind)
-            if kind ~= "invest" then
+            if kind ~= "invest" and kind ~= "level" then
                 t.truthy(#p.strengths >= 1 and #p.strengths <= 3, kind .. " strengths")
             end
             t.truthy(type(p.mainRisk) == "string", kind .. " risk")

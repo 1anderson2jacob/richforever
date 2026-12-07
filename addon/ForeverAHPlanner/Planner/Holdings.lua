@@ -138,18 +138,22 @@ end
 --- Skill per profession whose known recipes have been read ({ [skillLine] = rank }): only then
 --- is "not known" certain, so only those professions get recipes to learn (2d part 2). The rank
 --- is the later of the profession window's reading and the skill list's (Detect reads both).
+--- Second value: each one's current maximum ({ [skillLine] = max }, the rank trained).
 function Holdings.ProfessionRanks(state)
-    local ranks = {}
+    local ranks, maxes = {}, {}
     for skillLine, read in pairs(state.recipes or {}) do
-        ranks[tonumber(skillLine)] = tonumber(read.rank) or 0
+        local sl = tonumber(skillLine)
+        ranks[sl] = tonumber(read.rank) or 0
+        maxes[sl] = tonumber(read.max) or ranks[sl]
     end
     for _, p in ipairs(state.professions and state.professions.list or {}) do
         local sl = tonumber(p.skillLine)
         if sl and ranks[sl] and tonumber(p.rank) then
             ranks[sl] = math.max(ranks[sl], tonumber(p.rank))
+            maxes[sl] = math.max(maxes[sl] or 0, tonumber(p.max) or 0)
         end
     end
-    return ranks
+    return ranks, maxes
 end
 
 --- Record a profession window's reading: { skillLine, name, rank, max, known = { spell ids } }.
@@ -338,6 +342,18 @@ function Holdings.TrainerRecipes(trainers)
         end
     end
     return out
+end
+
+--- Record one craft for checking the skill-up formula (Planner/Leveling.lua): its predicted
+--- chance and whether the skill rose. `log` is { [bucket] = { casts, ups, predicted } }, the
+--- bucket the predicted chance in tenths (0..10, 10 = certain).
+function Holdings.LogSkillUp(log, chance, up)
+    local b = math.floor(chance * 10 + 1e-9)
+    local e = log[b] or { casts = 0, ups = 0, predicted = 0 }
+    log[b] = e
+    e.casts = e.casts + 1
+    e.ups = e.ups + (up and 1 or 0)
+    e.predicted = e.predicted + chance
 end
 
 --- Known recipes with a cooldown: { spellId, item (made), cooldown (s), readyAt (nil: unknown),

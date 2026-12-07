@@ -374,6 +374,94 @@ return function(t)
         t.truthy(waits, "the craft waits for the training")
     end)
 
+    t.it("skill-up chance: orange always, gray never, yellow to gray in a straight line", function()
+        local ns = t.fresh()
+        local L = ns.Leveling
+        local r = { yellow = 55, gray = 95 }
+        t.eq({ L.Chance(r, 40), L.Chance(r, 55), L.Chance(r, 75), L.Chance(r, 85), L.Chance(r, 95), L.Chance(r, 120) },
+            { 1, 1, 0.5, 0.25, 0, 0 })
+        t.eq(L.Chance({ yellow = 0, gray = 0 }, 1), 0, "no thresholds in the data: no points")
+        local log = {}
+        ns.Holdings.LogSkillUp(log, 0.62, true)
+        ns.Holdings.LogSkillUp(log, 0.68, false)
+        ns.Holdings.LogSkillUp(log, 1, true)
+        t.eq(log[6], { casts = 2, ups = 1, predicted = 0.62 + 0.68 })
+        t.eq(log[10], { casts = 1, ups = 1, predicted = 1 })
+    end)
+
+    --- Alchemy for leveling tests: Minor Healing Potion (known, yellow 55, gray 95) and a made-up
+    --- trainer recipe, Twin Potion (Peacebloom only, yellow 100, gray 140, learned at 90).
+    local function levelingCtx(ns, data, opts)
+        data.recipes["900010"] = { 118, 1, { ["2447"] = 1 }, 171, 100, 140, 0, 0 }
+        local o = { known = { [2330] = true, [17187] = true }, trainers = { [900010] = { cost = 50, level = 90 } },
+            professions = { [171] = 60 }, professionMax = { [171] = 150 } }
+        for k, v in pairs(opts or {}) do
+            o[k] = v
+        end
+        return ns.Candidates.Context(data, data.houses["normal-alliance"], data.houses["normal-blackwater"], 7, o)
+    end
+
+    t.it("levels along the cheapest path, learning a trainer recipe on the way when it pays", function()
+        local ns, data = t.fresh()
+        local L = ns.Leveling
+        local ctx = levelingCtx(ns, data)
+        local path = L.Path(ctx, 171, 60, 120)
+        t.eq(#path.segments, 2)
+        local a, b = path.segments[1], path.segments[2]
+        t.eq({ a.spellId, a.from, a.to, b.spellId, b.from, b.to }, { 2330, 60, 90, 900010, 90, 120 },
+            "the potion until the trainer recipe opens at 90 (it's orange there), never the transmute")
+        local expected = 0
+        for skill = 60, 89 do
+            expected = expected + 1 / L.Chance({ yellow = 55, gray = 95 }, skill)
+        end
+        t.eq(a.casts, math.ceil(expected - 1e-9))
+        local twin = 10 -- orange from 90 to 100
+        for skill = 100, 119 do
+            twin = twin + 40 / (140 - skill) -- then yellow: (140 - s) / 40
+        end
+        t.eq(b.casts, math.ceil(twin - 1e-9))
+        t.eq(#path.learn, 1)
+        t.eq({ path.learn[1].spellId, path.learn[1].price, path.learn[1].trainer, path.learn[1].at }, { 900010, 50, true, 90 })
+        t.truthy(path.reagents["3371"].vendor and path.reagents["2447"].units == a.casts + b.casts, "vials from a vendor")
+        t.eq(path.casts, a.casts + b.casts)
+        -- Without the trainer recipe the potion turns gray at 95: no way past it.
+        local stuck, at = L.Path(levelingCtx(ns, data, { trainers = {} }), 171, 60, 120)
+        t.eq({ stuck, at }, { nil, 95 })
+    end)
+
+    t.it("Investments: level to a recipe that pays, then train it; /fahp level's plan only levels", function()
+        local ns, data = t.fresh()
+        local unlocks = ns.Leveling.Unlocks(levelingCtx(ns, data))
+        t.eq(#unlocks, 1)
+        local c = unlocks[1]
+        t.eq({ c.spellId, c.learn.trainer, c.leveling.from, c.leveling.to }, { 900010, true, 60, 90 })
+        t.eq(c.learn.total, math.max(0, c.leveling.cost) + 50)
+        t.eq(c.learn.payback, c.learn.total / c.learn.perDay)
+        local e = env(data, { known = { [2330] = true }, trainers = { [900010] = { cost = 50, level = 90 } },
+            professions = { [171] = 60 }, professionMax = { [171] = 150 }, paybackDays = 14 })
+        local invest = ns.Plans.BuildAll(e).invest
+        local kinds = {}
+        for _, s in ipairs(invest.steps) do
+            kinds[#kinds + 1] = s.type .. (s.key and (":" .. s.key) or "")
+        end
+        t.eq(kinds, { "travel", "buy:2447", "buy:765", "vendorbuy:3371", "level", "train:118" },
+            "herbs and vials for leveling, leveling, then the recipe it unlocks (Arcanite's needs 275)")
+        local level = invest.steps[5]
+        t.eq({ level.from, level.to, level.skillLine, level.qty }, { 60, 90, 171, 30 })
+        t.eq(level.depends, { 1, 2, 3, 4 })
+        t.eq(invest.steps[6].depends, { 5 })
+        t.truthy(invest.strengths[3]:find("Levels a profession 60 to 90 first"), invest.strengths[3])
+        local path = ns.Leveling.Path(levelingCtx(ns, data), 171, 60, 120)
+        local plan = ns.Plans.LevelPlan(path, "Level Alchemy to 120")
+        kinds = {}
+        for _, s in ipairs(plan.steps) do
+            kinds[#kinds + 1] = s.type
+        end
+        t.eq(kinds, { "travel", "buy", "buy", "vendorbuy", "level", "train", "level" },
+            "level to 90, train the new recipe, level on")
+        t.eq({ plan.steps[5].to, plan.steps[7].from, plan.steps[7].to }, { 90, 90, 120 })
+    end)
+
     t.it("two transmutes in one cooldown category never share a plan", function()
         local ns, data = t.fresh()
         data.recipes["17559"] = { 12360, 1, { ["12359"] = 2 }, 171, 275, 290, 82800, 310 } -- a made-up second one

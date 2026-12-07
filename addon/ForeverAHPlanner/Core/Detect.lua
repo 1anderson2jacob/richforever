@@ -251,9 +251,45 @@ function handlers.NEW_RECIPE_LEARNED(spellId)
     end
 end
 
+local lastCast = {} -- per skill line: { chance, rank } of the last craft, for the skill-up log
+
+--- Check the skill-up formula against your crafting (2d part 2): a craft's skill-up shows in the
+--- skill list by your next craft in that profession, so each craft is logged with whether the
+--- skill rose before the next one (ForeverAHPlannerDB.skillups; /fahp skillups).
+local function logSkillUp(spellId)
+    local r = ns.Holdings.Recipe(FAHP_Data, spellId)
+    if not (r and (r.gray or 0) > 0) then
+        return
+    end
+    local rank, max
+    for _, p in ipairs(Compat.Professions() or {}) do
+        if tonumber(p.skillLine) == r.skillLine then
+            rank, max = tonumber(p.rank), tonumber(p.max)
+        end
+    end
+    if not rank then
+        return
+    end
+    if max and rank >= max then
+        -- At its maximum no craft can raise it (6 Dec 2026: Heavy Silk Bandages at First Aid
+        -- 225/225 filled the 25% bucket with 264 crafts and 8 skill-ups). Not logged.
+        lastCast[r.skillLine] = nil
+        return
+    end
+    local prev = lastCast[r.skillLine]
+    if prev then
+        ForeverAHPlannerDB.skillups = ForeverAHPlannerDB.skillups or {}
+        ns.Holdings.LogSkillUp(ForeverAHPlannerDB.skillups, prev.chance, rank > prev.rank)
+    end
+    lastCast[r.skillLine] = { chance = ns.Leveling.Chance(r, rank), rank = rank }
+end
+
 --- A transmute (or other recipe with a cooldown) cast starts the cooldown of its whole category.
 --- Returns false for every other cast (most of them), so plans aren't rebuilt for nothing.
 function handlers.UNIT_SPELLCAST_SUCCEEDED(unit, _, spellId)
+    if unit == "player" and spellId then
+        logSkillUp(spellId)
+    end
     if unit == "player" and spellId and ns.Holdings.OnCast(state(), FAHP_Data, spellId, Compat.Now()) then
         debug("cooldown started: " .. tostring(Compat.SpellName(spellId) or spellId))
         return true

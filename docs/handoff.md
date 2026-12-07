@@ -1,6 +1,6 @@
 # Handoff: phase 2 in progress
 
-Updated 3 Dec 2026: 2a, 2b, 2s, per-item risk and **2c (detection + crafting) done and verified in game; 2d part 1 (scheduling, recurring cooldowns, learning cap) committed, awaiting the in-game check; 2d part 2's first piece (recipes from the AH, data minor 2) deployed and checked in game 4 Dec 2026; second piece (trainer recording) built and checked in game 4 Dec 2026**. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the **[impl]** notes for 2a, 2b, 2s and 2c). It is a snapshot; the spec is the source of truth.
+Updated 3 Dec 2026: 2a, 2b, 2s, per-item risk and **2c (detection + crafting) done and verified in game; 2d part 1 (scheduling, recurring cooldowns, learning cap) committed, awaiting the in-game check; 2d part 2's first piece (recipes from the AH, data minor 2) deployed and checked in game 4 Dec 2026; second piece (trainer recording) built and checked in game 4 Dec 2026; third piece (leveling) built 4 Dec 2026, awaiting the in-game check**. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the **[impl]** notes for 2a, 2b, 2s and 2c). It is a snapshot; the spec is the source of truth.
 
 ## Where things stand
 
@@ -132,7 +132,21 @@ Spec: "[impl] 2d part 2, trainer recording". Addon only (no collector change, no
 
 Watch for: a trainer service whose name differs from the recipe's spell name (it shows in the debug list), and `IsTradeskillTrainer` being false at a profession trainer (nothing recorded, debug "not a profession trainer").
 
-## Next: rest of 2d part 2 (leveling, new professions) and farming
+## 2d part 2, third piece (leveling): built 4 Dec 2026, checked in game 6 Dec 2026
+
+Checked 6 Dec 2026: the Leveling tab and Level steps work (after three fixes the user asked for: professions grouped can / can't level, "from a vendor" on vendor buy rows, the SKILL figure in a wide column; and a profession click that was ignored when its path stopped short). `/fahp skillups` matched the linear formula from 30% up; the 20-29% bucket was polluted by crafts at First Aid's maximum (now not logged; the user may run `/fahp skillups reset`).
+
+The user asked to look up skill-up chances online rather than test them first; findings and the model are in the spec ("[impl] 2d part 2, leveling"). The user has no Working Overtime talent. Addon only. 121 Lua tests.
+
+**In-game checklist** (open each profession window once first):
+
+1. `/fahp level cooking`: chat shows the path to 225 (about 245 casts on 4 Dec data, two recipes learned on the way). `/fahp level first aid 300`: "First Aid stops at 225 until you train the next rank".
+2. `/fahp plans` → Investments: the Alchemy bundle (level 280→290, then learn a recipe; about 5 days' payback on 4 Dec data), with Level and Learn rows; the Level row's tooltip lists each stretch.
+3. Follow it (or `/fahp level alchemy 290 follow` for leveling alone). At the Level step the panel shows SKILL, the recipe to craft now and its chance; each skill point moves the bar; at the target chat says "Step N done: Alchemy is at 290."
+4. After some crafting, `/fahp skillups`: predicted vs observed skill-up rates per tenth. Report these; they tell us whether the formula holds on Forever.
+5. **Leveling tab** (added 6 Dec 2026 at the user's request): `/fahp plans` → Leveling. Rows per profession on top (click one to plan it); "Level to" box; COST / UP FRONT / CASTS / SKILL / YOUR TIME; Follow. Check the six tabs fit (95 px each; "Most by deadline" is now "Deadline").
+
+## Next: rest of 2d part 2 (new professions, rank training in leveling) and farming
 
 Spec: "Investments", step types Level profession / Learn recipe / Farm. The original split (scheduling + cooldowns is done):
 

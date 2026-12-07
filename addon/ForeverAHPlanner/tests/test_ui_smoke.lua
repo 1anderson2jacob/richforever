@@ -486,7 +486,7 @@ return function(t)
     t.it("prints plans to chat and reads settings", function()
         local _, chat = setup(0)
         SlashCmdList.FOREVERAHPLANNER("plans chat")
-        t.eq(#chat, 5)
+        t.eq(#chat, 6)
         t.truthy(chat[1]:find("No gold on this character"))
         SlashCmdList.FOREVERAHPLANNER("set target 250")
         t.eq(ForeverAHPlannerDB.settings.goldTargetCopper, 250 * 10000)
@@ -728,7 +728,7 @@ return function(t)
         t.truthy(title, "the title is drawn")
         click(">")
         t.eq(ns.StepPanel.Title(), "Best gold per hour - Step 2 of " .. #run.steps)
-        click("Most by deadline") -- look at another plan, then Plans goes back to the followed one
+        click("Deadline") -- look at another plan, then Plans goes back to the followed one
         click("Plans")
         local window = find("Frame", function(f) return f.name == "ForeverAHPlannerPlans" end)
         t.eq(window.shown, true)
@@ -983,8 +983,8 @@ return function(t)
         SlashCmdList.FOREVERAHPLANNER("plans")
         click("Follow") -- the step panel's buttons, and Follow as Stop
         -- Left without one at the user's request (3 Dec 2026).
-        local exempt = { Quickest = true, ["Most by deadline"] = true, ["Low risk"] = true, ["Gold / hour"] = true,
-            Investments = true,
+        local exempt = { Quickest = true, Deadline = true, ["Low risk"] = true, ["Gold / hour"] = true,
+            Investments = true, Leveling = true,
             ["<"] = true, [">"] = true, Menu = true }
         local count = 0
         for _, f in ipairs(frames) do
@@ -1052,7 +1052,7 @@ return function(t)
         t.truthy(find("FontString", function(f) return f.text and f.text:find("following: 0 of 8 steps done") end))
         click("Gold / hour") -- another plan's tab offers Follow (replacing the current one)
         t.truthy(find("Button", function(f) return f.text == "Follow" end))
-        click("Most by deadline")
+        click("Deadline")
         stop.scripts.OnClick(stop)
         t.eq(ForeverAHPlannerDB.chars["Tester-"].run, nil)
         t.eq(stop.text, "Follow")
@@ -1405,7 +1405,7 @@ return function(t)
         t.eq(plain(GameTooltip.lines[2]), "20 x item 765")
         t.truthy(rowWith(planRows(), "Craft 60 x item 118"), "the potion craft")
         t.truthy(rowWith(planRows(), "Craft 2 x item 12360 .*47 h cd"), "the transmute, cast twice, with its cooldown")
-        t.truthy(rowWith(planRows(), "Buy 60 x item 3371 4c each"), "vials from a vendor")
+        t.truthy(rowWith(planRows(), "Buy 60 x item 3371 from a vendor.*4c.*vendor"), "vials from a vendor, said on the row")
         click("Follow")
         local run = ForeverAHPlannerDB.chars["Tester-"].run
         t.truthy(chatHas(chat, "Step 1 of %d+: Get from your bank: 20 x item 765"))
@@ -1632,5 +1632,129 @@ return function(t)
         fire("NEW_RECIPE_LEARNED", 2330)
         t.eq(train.status, "done")
         t.truthy(chatHas(chat, "Step 1 done: trained Minor Healing Potion%."))
+    end)
+
+    t.it("levels a profession: /fahp level, the Level step following your skill, the skill-up log", function()
+        local ns, chat = setup(100 * 10000)
+        world.professions = { indices = { 1 }, { "Alchemy", 60, 150, 171 } }
+        fire("SKILL_LINES_CHANGED")
+        world.trade = { skillLine = 171, name = "Alchemy", rank = 60, max = 150, recipes = { [2330] = true } }
+        fire("TRADE_SKILL_SHOW")
+        SlashCmdList.FOREVERAHPLANNER("level alchemy 200")
+        t.truthy(chatHas(chat, "Alchemy stops at 150 until you train the next rank"), "capped at your maximum")
+        t.truthy(chatHas(chat, "No recipe you know or have seen can give Alchemy points at 95"), chat[#chat])
+        SlashCmdList.FOREVERAHPLANNER("level alchemy 90")
+        t.truthy(chatHas(chat, "Alchemy 60 to 90: about %d+ casts, "), chat[#chat - 2])
+        t.truthy(chatHas(chat, "60%-90: .*about %d+ casts"))
+        -- It opens the Leveling tab on that path: Alchemy picked, to 90, with its figures.
+        local window = find("Frame", function(f) return f.name == "ForeverAHPlannerPlans" end)
+        t.eq(window.shown, true)
+        t.truthy(rowWith(planRows(), "Alchemy 60 / 150: to 90: about %d+ casts"), "the profession's line")
+        t.truthy(rowWith(planRows(), "Level Alchemy 60 to 90"), "the Level row")
+        t.truthy(find("FontString", function(f) return f.text and plain(f.text) == "CASTS" end), "its figures")
+        local input = find("EditBox", function() return true end)
+        t.eq(input.text, "90")
+        input:SetFocus()
+        input:SetText("80")
+        input.scripts.OnEnterPressed(input)
+        t.eq(ForeverAHPlannerDB.settings.levelTarget, 80)
+        t.truthy(rowWith(planRows(), "Alchemy 60 / 150: to 80"), "replanned to 80")
+        SlashCmdList.FOREVERAHPLANNER("level alchemy 90 follow")
+        local run = ns.CharState().run
+        t.eq(run.kind, "level")
+        local level = run.steps[#run.steps]
+        t.eq({ level.type, level.from, level.to }, { "level", 60, 90 })
+        local guard = 0
+        while ns.Run.Current(run, GetServerTime()) ~= level and guard < 10 do
+            click("Done")
+            guard = guard + 1
+        end
+        t.truthy(panelText():find("Level Alchemy to 90"), panelText())
+        t.truthy(panelText():find("88%% chance of a point at skill 60"), panelText())
+        t.truthy(panelText():find("Skill 60 of 90"), panelText())
+        -- Crafting: each craft is logged against the formula when the next one is made.
+        fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 2330)
+        world.professions[1][2] = 61
+        fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 2330)
+        t.eq(ForeverAHPlannerDB.skillups[8], { casts = 1, ups = 1, predicted = 0.875 })
+        SlashCmdList.FOREVERAHPLANNER("skillups")
+        t.truthy(chatHas(chat, "Predicted 80%-89%%: 1 crafts, 1 skill%-ups %(100%%; formula 88%%%)"), chat[#chat])
+        -- At the profession's maximum no craft can raise it: not logged (the 25% bucket filled with
+        -- bandages crafted at First Aid 225/225, 6 Dec 2026).
+        world.professions[1][2], world.professions[1][3] = 150, 150
+        fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 2330)
+        fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 2330)
+        local logged = 0
+        for _, e in pairs(ForeverAHPlannerDB.skillups) do
+            logged = logged + e.casts
+        end
+        t.eq(logged, 1, "crafts at the maximum aren't logged")
+        SlashCmdList.FOREVERAHPLANNER("skillups reset")
+        t.eq(ForeverAHPlannerDB.skillups, {})
+        world.professions[1][2], world.professions[1][3] = 61, 150
+        -- The skill list moves the step; at 90 it's done.
+        world.professions[1][2] = 75
+        fire("SKILL_LINES_CHANGED")
+        fire("SKILL_LINES_CHANGED") -- Detect and the panel both listen; the second sees Detect's reading
+        t.eq(level.done, 15)
+        world.professions[1][2] = 90
+        fire("SKILL_LINES_CHANGED")
+        fire("SKILL_LINES_CHANGED")
+        t.eq(level.status, "done")
+        t.truthy(chatHas(chat, "Step %d+ done: Alchemy is at 90%."))
+        -- Plans opens the window on the Leveling tab, the plan you follow.
+        click("Plans")
+        t.truthy(rowWith(planRows(), "Level Alchemy 60 to 90"), "the followed leveling plan's rows")
+    end)
+
+    t.it("Leveling tab: clicking another profession plans that one", function()
+        local ns = setup(100 * 10000)
+        -- A made-up Cooking recipe (Peacebloom -> potion), so two professions can level.
+        FAHP_Data.recipes["900020"] = { 118, 1, { ["2447"] = 1 }, 185, 1, 60, 0, 0 }
+        world.professions = { indices = { 1, 2, 3 }, { "Engineering", 90, 90, 202 }, { "Alchemy", 60, 90, 171 },
+            { "Cooking", 20, 75, 185 } }
+        fire("SKILL_LINES_CHANGED")
+        world.trade = { skillLine = 202, name = "Engineering", rank = 90, max = 90, recipes = { [3931] = true } }
+        fire("TRADE_SKILL_SHOW")
+        world.trade = { skillLine = 171, name = "Alchemy", rank = 60, max = 90, recipes = { [2330] = true } }
+        fire("TRADE_SKILL_SHOW")
+        world.trade = { skillLine = 185, name = "Cooking", rank = 20, max = 75, recipes = { [900020] = true } }
+        fire("TRADE_SKILL_SHOW")
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        click("Leveling")
+        t.truthy(rowWith(planRows(), "Level Alchemy 60 to 90"), "the first profession by default")
+        -- Those that can level first; Engineering, at its maximum, under its own heading after them.
+        local order = {}
+        for _, r in ipairs(planRows()) do
+            local name = r.text:match("(%a+) %d+ / %d+") or (r.text:find("CAN'T LEVEL NOW") and "heading")
+            if name then
+                order[#order + 1] = name
+            end
+        end
+        t.eq(order, { "Alchemy", "Cooking", "heading", "Engineering" })
+        t.truthy(find("FontString", function(f) return f.text and plain(f.text) == "60 to 90" end),
+            "SKILL in a column wide enough for it")
+        local cooking = rowWith(planRows(), "Cooking 20 / 75")
+        t.truthy(cooking, "Cooking's line")
+        cooking.row.scripts.OnClick(cooking.row)
+        t.eq(ForeverAHPlannerDB.settings.levelSkillLine, 185)
+        t.truthy(rowWith(planRows(), "Level Cooking 20 to 60"), "Cooking's steps now")
+        t.truthy(not rowWith(planRows(), "Level Alchemy"), "Alchemy's are gone")
+        -- Following Alchemy's path, the tab shows the followed steps; picking Cooking still shows Cooking's.
+        local alchemy = rowWith(planRows(), "Alchemy 60 / 90")
+        alchemy.row.scripts.OnClick(alchemy.row)
+        click("Follow")
+        cooking = rowWith(planRows(), "Cooking 20 / 75")
+        cooking.row.scripts.OnClick(cooking.row)
+        t.truthy(rowWith(planRows(), "Level Cooking 20 to 60"), "Cooking's steps, though you follow Alchemy's")
+        t.truthy(rowWith(planRows(), "Cooking 20 / 75: to 60: .*no recipe you know or have seen gives a point past 60"),
+            "planned as far as it goes, saying where it stops")
+        -- Follow here switches to Cooking's plan (not Stop: Alchemy's is the one followed).
+        click("Follow")
+        local followed
+        for _, st in ipairs(ns.CharState().run.steps) do
+            followed = followed or st.skillLine
+        end
+        t.eq(followed, 185)
     end)
 end

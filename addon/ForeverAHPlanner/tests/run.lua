@@ -91,6 +91,7 @@ function t.fresh()
     loadAddonFile("Planner/Scan.lua", ns)
     loadAddonFile("Planner/Run.lua", ns)
     loadAddonFile("Planner/Holdings.lua", ns)
+    loadAddonFile("Planner/Leveling.lua", ns)
     FAHP_Data = nil
     dofile("tests/fixtures/ForeverAHData.lua")
     return ns, FAHP_Data
