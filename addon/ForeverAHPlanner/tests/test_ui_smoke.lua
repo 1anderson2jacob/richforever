@@ -29,6 +29,10 @@ return function(t)
         frames[#frames + 1] = o
         local methods = {
             SetScript = function(self, name, fn) self.scripts[name] = fn end,
+            HookScript = function(self, name, fn)
+                local before = self.scripts[name]
+                self.scripts[name] = before and function(...) before(...) fn(...) end or fn
+            end,
             RegisterEvent = function(self, e) self.events[e] = true end,
             UnregisterEvent = function(self, e) self.events[e] = nil end,
             Show = function(self)
@@ -243,6 +247,15 @@ return function(t)
                 function root.CreateDivider() end
                 generate(owner, root)
                 world.menu = root
+                local menu = { shown = true }
+                function menu.ClearAllPoints() root.anchor = nil end
+                function menu.SetPoint(_, point, relativeTo, relativePoint)
+                    root.anchor = { point, relativeTo, relativePoint }
+                end
+                function menu.IsShown(self) return self.shown end
+                function menu.Hide(self) self.shown = false end
+                root.frame = menu
+                return menu
             end,
         }
         C_Timer = { After = function(_, fn) fn() end }
@@ -488,6 +501,35 @@ return function(t)
             t.truthy(e.radio, "radio buttons")
         end
         t.eq(labels, { "low", "medium", "high" })
+        local a = world.menu.anchor
+        t.truthy(a and a[1] == "TOPLEFT" and a[2] == risk and a[3] == "BOTTOMLEFT",
+            "under the button, left edges aligned")
+        local opened = world.menu
+        risk.scripts.OnClick(risk)
+        t.eq({ world.menu == opened, opened.frame.shown }, { true, false }, "a second click closes it")
+        risk.scripts.OnClick(risk)
+        t.truthy(world.menu ~= opened, "a third opens it again")
+        -- In game the press closes the menu before the button sees it, every time. A frame
+        -- passes between presses: run the parentless OnUpdate (Compat's menu watcher).
+        local function nextFrame()
+            for _, f in ipairs(frames) do
+                if rawget(f, "parent") == nil and f.scripts.OnUpdate then
+                    f.scripts.OnUpdate(f)
+                end
+            end
+        end
+        for round = 1, 2 do
+            nextFrame()
+            opened = world.menu
+            opened.frame:Hide()
+            risk.scripts.OnMouseDown(risk)
+            risk.scripts.OnClick(risk)
+            t.truthy(world.menu == opened, "a press that closed it doesn't reopen it, round " .. round)
+            nextFrame()
+            risk.scripts.OnMouseDown(risk)
+            risk.scripts.OnClick(risk)
+            t.truthy(world.menu ~= opened, "the next press opens it, round " .. round)
+        end
         t.eq({ world.menu.entries[1].isSelected(), world.menu.entries[3].isSelected() }, { false, true },
             "the current level is the filled one")
         world.menu.entries[2].onClick()

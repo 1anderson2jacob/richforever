@@ -594,9 +594,10 @@ local function setRisk(level)
     PlanWindow.Refresh()
 end
 
---- The Max risk menu at `owner`: one radio button per level (the game's own, the current one
---- filled; a "> " mark looked cheap, the user, 6 Dec 2026). Without a menu API a click moves to
---- the next level instead.
+--- The Max risk menu under `owner`, left edges aligned (at the cursor it sat off to the side,
+--- the user, 7 Dec 2026), a second click closing it: one radio button per level (the game's own, the current one filled;
+--- a "> " mark looked cheap, the user, 6 Dec 2026). Without a menu API a click moves to the
+--- next level instead.
 function PlanWindow.RiskMenu(owner)
     local levels = ns.Plans.RISK_LEVELS
     local current = ns.GetRiskCap(selected)
@@ -605,7 +606,7 @@ function PlanWindow.RiskMenu(owner)
         items[#items + 1] = { text = Style.RiskTag(level) .. gray("  " .. RISK_HELP[level]), radio = true,
             selected = level == current, onClick = function() setRisk(level) end }
     end
-    if not Compat.ContextMenu(owner, items) then
+    if not Compat.ContextMenu(owner, items, true) then
         for i, level in ipairs(levels) do
             if level == current then
                 setRisk(levels[i % #levels + 1])

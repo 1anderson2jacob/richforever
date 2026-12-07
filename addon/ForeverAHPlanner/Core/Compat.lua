@@ -553,14 +553,58 @@ function Compat.CommodityPurchase()
     return dialog.itemID, dialog.quantity
 end
 
+-- The last menu opened for a button (`below`): owner, frame, whether it was open as of the last
+-- frame, and whether it was open as the owner's current press began. The game closes an open
+-- menu on any press outside it before the button's OnMouseDown runs, so the press reads the
+-- last frame's state, kept by an OnUpdate while the menu is open. (Hooking the menu's OnHide
+-- worked once only, 7 Dec 2026: the game reuses menu frames, likely resetting their scripts.)
+local buttonMenu = {}
+local hookedOwners = {}
+local watcher
+
+local function buttonMenuShown()
+    return buttonMenu.menu ~= nil and buttonMenu.menu:IsShown()
+end
+
+local function watchButtonMenu()
+    watcher = watcher or CreateFrame("Frame")
+    buttonMenu.shownLastFrame = true
+    watcher:SetScript("OnUpdate", function(self)
+        buttonMenu.shownLastFrame = buttonMenuShown()
+        if not buttonMenu.shownLastFrame then
+            self:SetScript("OnUpdate", nil)
+        end
+    end)
+end
+
+local function closeMenu(menu)
+    local manager = Menu and Menu.GetManager and Menu.GetManager()
+    if manager and manager.CloseMenus then
+        manager:CloseMenus()
+    elseif menu.Close then
+        menu:Close()
+    else
+        menu:Hide()
+    end
+end
+
 --- Open a dropdown menu at `owner` (Blizzard's MenuUtil, 11.0+). items: { text, onClick,
 --- enabled (false greys it out), radio (a radio button, the game's own dot; `selected` fills it) }
---- or { divider = true }. Returns false when the client has no MenuUtil.
-function Compat.ContextMenu(owner, items)
+--- or { divider = true }. `below` makes it a button's menu: under `owner`, left edges aligned,
+--- instead of at the cursor, and a click on `owner` while it's open closes it. Returns false
+--- when the client has no MenuUtil.
+function Compat.ContextMenu(owner, items, below)
     if not (MenuUtil and MenuUtil.CreateContextMenu) then
         return false
     end
-    MenuUtil.CreateContextMenu(owner, function(_, root)
+    if below and buttonMenu.owner == owner and (buttonMenu.openAtPress or buttonMenuShown()) then
+        buttonMenu.openAtPress = false
+        if buttonMenuShown() then
+            closeMenu(buttonMenu.menu)
+        end
+        return true
+    end
+    local menu = MenuUtil.CreateContextMenu(owner, function(_, root)
         for _, item in ipairs(items) do
             if item.divider then
                 root:CreateDivider()
@@ -575,6 +619,21 @@ function Compat.ContextMenu(owner, items)
             end
         end
     end)
+    buttonMenu = {}
+    if not (below and menu and menu.ClearAllPoints) then
+        return true
+    end
+    menu:ClearAllPoints()
+    menu:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", 0, -2)
+    buttonMenu = { owner = owner, menu = menu }
+    watchButtonMenu()
+    if not hookedOwners[owner] then
+        hookedOwners[owner] = true
+        owner:HookScript("OnMouseDown", function(self)
+            buttonMenu.openAtPress = buttonMenu.owner == self
+                and (buttonMenuShown() or buttonMenu.shownLastFrame == true)
+        end)
+    end
     return true
 end
 

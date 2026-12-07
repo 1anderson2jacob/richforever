@@ -53,6 +53,7 @@ read_globals = {
   "GameTooltip",
   "GetServerTime",
   "IsShiftKeyDown",
+  "Menu",
   "MenuUtil",
   "Minimap",
   "ReloadUI",
