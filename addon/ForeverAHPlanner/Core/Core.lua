@@ -18,7 +18,7 @@ local function defaults()
         settings = {
             changeProfessions = "no", -- "no" | "alts" | "any"
             -- One play session a day: how often a short cooldown is cast, and Deadline's play
-            -- time (this times the window's days).
+            -- time today (you Replan next session).
             timeBudgetMinutes = 60,
             -- The removed low-risk plan's capital cap (6 Dec 2026). Unused: it comes back as one
             -- "most gold to tie up" setting on the settings tab, for Quickest and Deadline.

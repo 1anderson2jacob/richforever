@@ -140,15 +140,15 @@ return function(t)
         t.eq(most.steps[5].depends, { 3 })
     end)
 
-    t.it("Deadline fits your play time over its window; no plan is cut at a number of actions", function()
+    t.it("Deadline fits today's session; no plan is cut at a number of actions", function()
         local ns, data = t.fresh()
         local most = ns.Plans.BuildAll(env(ns, data)).most
-        t.eq(most.playMinutes, 180, "a 60 min session a day for 3 days")
-        t.truthy(most.minutes <= 180)
-        -- One minute a day: the Blackwater trip (8 min) no longer fits, nor does much else.
-        local tight = ns.Plans.BuildAll(env(ns, data, { sessionMinutes = 1 })).most
+        t.eq(most.playMinutes, 60, "one 60 min session: you Replan next time")
+        t.truthy(most.todayMinutes <= 60)
+        -- Three minutes: the Blackwater trip (8 min) no longer fits, nor does much else.
+        local tight = ns.Plans.BuildAll(env(ns, data, { sessionMinutes = 3 })).most
         t.eq(tight.playMinutes, 3)
-        t.truthy(tight.minutes <= 3, tight.minutes)
+        t.truthy(tight.todayMinutes <= 3, tight.todayMinutes)
         t.truthy(#tight.actions >= 1 and #tight.actions < #most.actions, #tight.actions)
         for _, c in ipairs(tight.actions) do
             t.truthy(c.sink ~= "neutral", c.key)

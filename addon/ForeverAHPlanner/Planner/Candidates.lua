@@ -622,6 +622,20 @@ function Candidates.EvaluateCraft(ctx, spellId, sink, maxCrafts, state)
     -- A cooldown recipe is cast at separate times: the window is opened for each cast.
     c.minutes = Candidates.CRAFT_SETUP_MINUTES * (cooldown and n or 1) + Candidates.CRAFT_MINUTES * n
         + Candidates.BUY_MINUTES * (ahBuys + vendorBuys) + c.sellMinutes
+    -- Of those, the minutes on later days: casts that aren't ready within today's session, each
+    -- with its post (Deadline budgets today's session only; the user, 7 Dec 2026).
+    if cooldown then
+        local session = (ctx.sessionMinutes or Candidates.SESSION_MINUTES) * 60
+        local later = 0
+        for k = 0, n - 1 do
+            if Candidates.CastAt(cooldown, wait, k, ctx.sessionMinutes) >= session then
+                later = later + 1
+            end
+        end
+        local each = Candidates.CRAFT_SETUP_MINUTES + Candidates.CRAFT_MINUTES
+            + (sink == "vendor" and Candidates.VENDOR_MINUTES or Candidates.POST_MINUTES)
+        c.laterMinutes = math.min(later * each, c.minutes)
+    end
     if sink ~= "vendor" then
         -- Break-even per unit: reagents bought plus held reagents at their value, after the cut;
         -- and never below the vendor price.

@@ -65,6 +65,11 @@ function Plans.WithinRisk(c, env, cap)
     return (RISK_RANK[level] or 3) <= (RISK_RANK[cap] or 3)
 end
 
+--- An action's play time today: all of it but cooldown casts on later days.
+function Plans.TodayMinutes(c)
+    return c.minutes - (c.laterMinutes or 0)
+end
+
 --- A candidate evaluated again against what is still free (`state`), at most `maxQty` units
 --- (casts for a craft); nil when it no longer pays.
 local function reevaluate(ctx, c, maxQty, state)
@@ -120,9 +125,10 @@ local function pick(ctx, cands, score, limits)
         state.pool[key] = { all = p.all, sell = p.sell }
     end
     local cooldowns = {}
-    -- days: the slowest sale (risk, "slow sellers"); goldDays: when all the gold is in hand.
-    local plan = { actions = {}, profit = 0, risk = 0, capital = 0, minutes = 0, days = 0, goldDays = 0,
-        neutral = false }
+    -- days: the slowest sale (risk, "slow sellers"); goldDays: when all the gold is in hand;
+    -- minutes: all your play time, todayMinutes: today's (not cooldown casts on later days).
+    local plan = { actions = {}, profit = 0, risk = 0, capital = 0, minutes = 0, todayMinutes = 0, days = 0,
+        goldDays = 0, neutral = false }
     local buys, sells = {}, {}
     for _, entry in ipairs(order) do
         ns.Market.Pause()
@@ -162,12 +168,13 @@ local function pick(ctx, cands, score, limits)
             end
             local travel = (c and c.neutral and not plan.neutral) and limits.travel or 0
             if c and c.capital <= room and (not limits.allow or limits.allow(c))
-                and plan.minutes + c.minutes + travel <= (limits.minutes or math.huge) then
+                and plan.todayMinutes + Plans.TodayMinutes(c) + travel <= (limits.minutes or math.huge) then
                 plan.actions[#plan.actions + 1] = c
                 plan.profit = plan.profit + c.profit
                 plan.risk = plan.risk + c.risk
                 plan.capital = plan.capital + c.capital
                 plan.minutes = plan.minutes + c.minutes + travel
+                plan.todayMinutes = plan.todayMinutes + Plans.TodayMinutes(c) + travel
                 plan.days = math.max(plan.days, c.days)
                 plan.goldDays = math.max(plan.goldDays, c.goldDays)
                 plan.neutral = plan.neutral or c.neutral
@@ -207,7 +214,7 @@ end
 --- where held units are: bags first, then the mailbox, then the bank. A craft with a cooldown
 --- that isn't ready yet waits for it (`readyAt`, from `now`); one cast more than once is a step
 --- per cast (`castNo` of `casts`), each with its own post.
-local function layoutSteps(plan, held, now)
+local function layoutSteps(plan, held, now, sessionMinutes)
     local steps = {}
     local function add(step)
         steps[#steps + 1] = step
@@ -280,13 +287,15 @@ local function layoutSteps(plan, held, now)
     end
 
     local buyStep, craftStep = {}, {}
-    -- A cooldown recipe cast several times: cast 1 goes with the other crafts, the later ones
-    -- (k = 2..n, days away) at the end of the plan in time order, each followed by its post
-    -- (the user, 7 Dec 2026: cast 2 in 47 h listed next to cast 1 made no sense in an ordered plan).
-    local laterCasts, castCount = {}, {}
+    -- Casts that wait for a cooldown (a later cast of a recipe cast several times, or a first
+    -- cast not ready yet) go in a final section, `later`, in time order, each followed by its
+    -- post; the plan window puts a "Later" heading over it (the user, 7 Dec 2026: casts days
+    -- away listed in sequence read as steps done in that order). A ready cast goes with the
+    -- other crafts.
+    local laterCasts, castCount, firstLater = {}, {}, {}
     --- The post after cast `k` of craft `c` (castCount[c] of them): its share of the units, gold and risk.
-    local function castPost(c, k)
-        local n = castCount[c]
+    local function castPost(c, k, later)
+        local n = castCount[c] or 1
         local per = math.floor(c.qty / n)
         local units = k < n and per or c.qty - per * (n - 1)
         local share = units / c.qty
@@ -294,7 +303,8 @@ local function layoutSteps(plan, held, now)
             amount = math.floor((c.riskInfo.amount or 0) * share) }
         add({ type = "post", where = c.sink, action = c, key = c.key, itemId = c.itemId, qty = units,
             price = c.sellPrice, minPrice = c.minSell, value = c.value, hours = c.postHours,
-            gold = math.floor((c.profit + c.cost) * share), depends = { craftStep[c][k] }, risk = risk })
+            gold = math.floor((c.profit + c.cost) * share), depends = { craftStep[c][k] }, risk = risk,
+            later = later })
     end
     local function buy(c)
         buyStep[c] = add({ type = "buy", where = c.src, action = c, key = c.key, itemId = c.itemId, qty = c.qty,
@@ -302,7 +312,9 @@ local function layoutSteps(plan, held, now)
     end
     local function sell(c)
         local depends
-        if c.kind == "craft" and castCount[c] then
+        if c.kind == "craft" and firstLater[c] then
+            return -- its post comes with the cast, in the later section
+        elseif c.kind == "craft" and castCount[c] then
             castPost(c, 1) -- the later casts' posts come with them, at the end (laterCasts)
             return
         elseif c.kind == "craft" then
@@ -435,8 +447,10 @@ local function layoutSteps(plan, held, now)
         end
         -- A recipe with a cooldown cast several times in the window is a step per cast (the user,
         -- 7 Dec 2026: "Craft 3 x Arcanite Bar" read as a batch, and only one cast fits each
-        -- cooldown): cast k waits for cast k - 1 and, as planned, for k - 1 cooldowns more; the
-        -- cast itself sets when the next is ready (Run.Cast).
+        -- cooldown): cast k waits for cast k - 1 and, as planned, until Candidates.CastAt has it
+        -- (each time it's ready for a cooldown of a day or more; for a shorter one, within your
+        -- session a day: the user, 7 Dec 2026, Iron to Gold's 6 casts in 3 days showed as hourly,
+        -- five hours of waiting); the cast itself sets when the next is ready (Run.Cast).
         local casts = (c.cooldown and c.crafts > 1) and c.crafts or 1
         castCount[c] = casts > 1 and casts or nil
         craftStep[c] = {}
@@ -449,16 +463,19 @@ local function layoutSteps(plan, held, now)
                         bought = math.ceil(g.bought / casts) }
                 end
             end
-            local wait = (c.readyIn or 0) + (k - 1) * (c.cooldown or 0)
+            local wait = c.cooldown and ns.Candidates.CastAt(c.cooldown, c.readyIn, k - 1, sessionMinutes)
+                or (c.readyIn or 0)
             local step = { type = "craft", where = "any", action = c, key = c.key, itemId = c.itemId,
                 spellId = c.spellId, qty = casts > 1 and 1 or c.crafts, perCraft = c.perCraft,
                 makes = casts > 1 and c.perCraft or c.qty, cooldown = c.cooldown,
                 castNo = casts > 1 and k or nil, casts = casts > 1 and casts or nil,
                 readyAt = wait > 0 and (now or 0) + wait or nil, reagents = castReagents, gold = 0,
                 depends = k == 1 and deps or nil, risk = c.riskInfo }
-            if k == 1 then
+            if k == 1 and wait <= 0 then
                 craftStep[c][1] = add(step)
             else
+                firstLater[c] = firstLater[c] or k == 1
+                step.later = true
                 laterCasts[#laterCasts + 1] = { c = c, k = k, wait = wait, step = step }
             end
         end
@@ -490,9 +507,11 @@ local function layoutSteps(plan, held, now)
         return a.k < b.k
     end)
     for _, e in ipairs(laterCasts) do
-        e.step.depends = { craftStep[e.c][e.k - 1] }
+        if e.k > 1 then
+            e.step.depends = { craftStep[e.c][e.k - 1] }
+        end
         craftStep[e.c][e.k] = add(e.step)
-        castPost(e.c, e.k)
+        castPost(e.c, e.k, true)
     end
     return steps
 end
@@ -982,7 +1001,7 @@ local function finish(kind, plan, env, extra)
         return plan
     end
     plan.riskCap = Plans.RISK_CAPPED[kind] and (env.riskCap and env.riskCap[kind] or "high") or nil
-    plan.steps = layoutSteps(plan, env.held, env.now)
+    plan.steps = layoutSteps(plan, env.held, env.now, env.sessionMinutes)
     plan.riskLevel = riskLevel(plan)
     plan.strengths, plan.mainRisk = describe(kind, plan, env)
     for k, v in pairs(extra or {}) do
@@ -991,16 +1010,16 @@ local function finish(kind, plan, env, extra)
     return plan
 end
 
---- Deadline's play time: a session a day (env.sessionMinutes, /fahp set session) for each day
---- of its window (/fahp set window), in minutes.
+--- Deadline's play time today: one session (env.sessionMinutes, /fahp set session), in minutes.
+--- Selling still runs over the whole window; you Replan next session with newer data.
 function Plans.PlayMinutes(env)
-    return (env.sessionMinutes or ns.Candidates.SESSION_MINUTES) * (env.windowDays or 1)
+    return env.sessionMinutes or ns.Candidates.SESSION_MINUTES
 end
 
 --- Build all the plans (Plans.ORDER).
 --- env = { data, own, neutral (house tables), gold, goldTarget, windowDays,
 ---         riskCap ({ quickest, most } = "low" | "medium" | "high": the highest risk a step
----         may have; nil = high), sessionMinutes (cooldown casts; Deadline's play time a day),
+---         may have; nil = high), sessionMinutes (cooldown casts; Deadline's play time today),
 ---         travelMinutes, historyDays,
 ---         learningDays, learning, stale,
 ---         skip = { ["key@own|neutral"] = true } (buys not to plan),
@@ -1059,11 +1078,13 @@ function Plans.BuildAll(env)
     end
     plans.quickest = finish("quickest", quickest, env, { target = env.goldTarget })
 
-    -- Most gold by X time: most profit over the window within your gold and your play time in
-    -- it (a session a day, Plans.PlayMinutes). Ranked by profit after risk per share of both used:
-    -- profit / (capital / gold + minutes / play time) (the user, 7 Dec 2026). Per gold alone,
-    -- selling what you hold ties up next to nothing, so small held sales filled the plan and a
-    -- 10g Arcanite transmute never got in.
+    -- Most gold by X time: most profit over the window within your gold and today's session
+    -- (Plans.PlayMinutes; cooldown casts on later days don't use it, Plans.TodayMinutes); you
+    -- Replan next session. Ranked by profit after risk per share of both used: profit /
+    -- (capital / gold + minutes / session), all its minutes, later casts too: they're still
+    -- your time (the user, 7 Dec 2026). Per gold alone, small held sales filled the plan and a
+    -- 10g Arcanite transmute never got in; without later casts' minutes, two 1 h transmutes
+    -- worth 20s and 30s filled the Later section with 22 steps.
     -- It may also learn a recipe from the AH whose crafts pay it back within the window (2d part 2).
     local ctx, list = candidatesFor(env.windowDays)
     local withLearning = {}
@@ -1076,7 +1097,8 @@ function Plans.BuildAll(env)
     local play = Plans.PlayMinutes(env)
     plans.most = finish("most", pick(ctx, withLearning, function(c)
         return adjusted(c) / math.max(c.capital / math.max(gold, 1) + c.minutes / play, 1e-9)
-    end, limits("most", { capital = gold, minutes = play })), env, { windowDays = env.windowDays, playMinutes = play })
+    end, limits("most", { capital = gold, minutes = play })), env,
+        { windowDays = env.windowDays, playMinutes = play })
 
     plans.invest = Plans.Investments(env)
     plans.level = Plans.Leveling(env)

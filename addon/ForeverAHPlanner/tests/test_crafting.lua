@@ -196,6 +196,67 @@ return function(t)
         t.truthy(heldSale.qty + craft.qty <= ns.Market.SellCap(dst, 3, ctx.capScale))
     end)
 
+    t.it("a short cooldown's casts are planned within your session a day, not back to back", function()
+        local ns, data = t.fresh()
+        data.recipes["17187"][7] = 3600 -- the transmute as a 1 h cooldown, like Iron to Gold
+        data.houses["normal-alliance"].items["12360"][4] = 30 -- sales a day: room for every cast
+        local held = holdings(ns, {}, {})
+        local most = ns.Plans.BuildAll(env(data, { held = held, known = { [17187] = true }, now = 1000 })).most
+        local casts = {}
+        for _, s in ipairs(most.steps) do
+            if s.type == "craft" and s.spellId == 17187 then
+                casts[#casts + 1] = s
+            end
+        end
+        -- A 60 min session a day: casts at its start and an hour in, each of 3 days (the user,
+        -- 7 Dec 2026: six casts showed as one an hour, five hours of waiting).
+        t.eq(#casts, 6)
+        local want = { nil, 1000 + 3600, 1000 + 86400, 1000 + 86400 + 3600, 1000 + 2 * 86400, 1000 + 2 * 86400 + 3600 }
+        for i, s in ipairs(casts) do
+            t.eq(s.readyAt, want[i], "cast " .. i)
+            t.eq(s.later, i > 1 or nil, "only the ready cast is in sequence, cast " .. i)
+        end
+        -- Today's minutes leave out the casts on later days (2 to 6 start at or after the session's end).
+        local c
+        for _, a in ipairs(most.actions) do
+            if a.spellId == 17187 then
+                c = a
+            end
+        end
+        local each = ns.Candidates.CRAFT_SETUP_MINUTES + ns.Candidates.CRAFT_MINUTES + ns.Candidates.POST_MINUTES
+        t.eq(c.laterMinutes, 5 * each)
+        t.eq(ns.Plans.TodayMinutes(c), c.minutes - 5 * each)
+    end)
+
+    t.it("a cast not ready yet goes in the Later section with its post, under a heading", function()
+        local ns, data = t.fresh()
+        local held = holdings(ns, {}, {})
+        local most = ns.Plans.BuildAll(env(data, { held = held, known = { [17187] = true }, now = 1000,
+            readyAt = { [17187] = 1000 + 35 * 3600 } })).most
+        local first
+        for _, s in ipairs(most.steps) do
+            if s.type == "craft" and s.spellId == 17187 then
+                first = first or s
+            end
+        end
+        t.truthy(first and first.later, "the first cast, 35 h away, is later")
+        t.eq(first.readyAt, 1000 + 35 * 3600)
+        -- Everything after it is later too: its post, and any later casts with theirs.
+        for i = first.index, #most.steps do
+            t.truthy(most.steps[i].later, "step " .. i)
+            t.truthy(most.steps[i].type == "craft" or most.steps[i].type == "post", most.steps[i].type)
+        end
+        for i = 1, first.index - 1 do
+            t.truthy(not most.steps[i].later, "step " .. i)
+        end
+        local post = most.steps[first.index + 1]
+        t.eq({ post.type, post.key, post.depends }, { "post", "12360", { first.index } })
+        local lines = ns.PlanWindow and ns.PlanWindow.StepLines(most) or nil
+        if lines then
+            t.eq(lines[first.index], ns.PlanWindow.LATER .. ":")
+        end
+    end)
+
     t.it("plans craft from held herbs instead of selling them, and sell held goods before buying more", function()
         local ns, data = t.fresh()
         local held = holdings(ns, { ["2447"] = entry(30), ["4338"] = entry(40) }, { ["765"] = entry(20) })

@@ -51,12 +51,21 @@ local function hoursText(days)
     return string.format("%.1f days", days)
 end
 
---- One line per step, numbered, action words colored (UI/Style.lua). `travelMinutes` is the
---- planned Blackwater round trip. Used for /fahp plans chat.
+-- Over the plan's last steps, the casts that wait for a cooldown (and their posts): they're done
+-- as each comes ready, not in sequence after the rest (the user, 7 Dec 2026).
+PlanWindow.LATER = "Later, as each cooldown is ready (chat reminds you)"
+
+--- One line per step, numbered, action words colored (UI/Style.lua), with the Later heading.
+--- `travelMinutes` is the planned Blackwater round trip. Used for /fahp plans chat.
 function PlanWindow.StepLines(plan, travelMinutes)
     local lines = {}
+    local later = false
     for i, s in ipairs(plan.steps) do
-        lines[i] = string.format("%d. %s", i, Style.StepText(s, { travelMinutes = travelMinutes }))
+        if s.later and not later then
+            later = true
+            lines[#lines + 1] = PlanWindow.LATER .. ":"
+        end
+        lines[#lines + 1] = string.format("%d. %s", i, Style.StepText(s, { travelMinutes = travelMinutes }))
     end
     return lines
 end
@@ -101,7 +110,8 @@ local function stats(plan)
         { "RISK  |c" .. (RISK_COLORS[plan.riskLevel] or "ffffffff") .. string.upper(plan.riskLevel) .. "|r",
             coins(plan.risk) },
         { "CAPITAL", coins(plan.capital) },
-        { "YOUR TIME", string.format("%d min", math.ceil(plan.minutes)) },
+        -- Today's: cooldown casts on later days are a minute or so each, when chat reminds you.
+        { "YOUR TIME", string.format("%d min", math.ceil(plan.todayMinutes or plan.minutes)) },
         { "GOLD IN", hoursText(plan.goldDays or plan.days) }, -- sold, and AH gold through the mail
     }
 end
@@ -221,7 +231,12 @@ local function rowsFor(steps, professions)
     if professions and #professions > 0 and #steps > 0 then
         fixed[#fixed + 1] = { heading = "The way there" }
     end
+    local later = false
     for _, s in ipairs(steps) do
+        if s.later and not later then
+            later = true
+            rows[#rows + 1] = { heading = PlanWindow.LATER }
+        end
         rows[#rows + 1] = { step = s }
     end
     return fixed, rows

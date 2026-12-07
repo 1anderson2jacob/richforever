@@ -1747,6 +1747,17 @@ return function(t)
         t.eq(ns.Run.Current(run, now), posts[2], "then the second bar's post")
         click("Done")
         t.eq(posts[2].status, "done")
+        -- The second cast, 47 h away, sits under a Later heading in the plan window.
+        t.eq({ casts[1].later, casts[2].later }, { nil, true })
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        local rows, at = planRows(), nil
+        for i, r in ipairs(rows) do
+            if r.text == string.upper(ns.PlanWindow.LATER) then
+                at = i
+            end
+        end
+        t.truthy(at, "a Later heading")
+        t.truthy(rows[at + 1].text:find("^" .. casts[2].index .. " Craft"), rows[at + 1].text)
     end)
     t.it("investments: the tab, buying a recipe, learning it, then crafting with it", function()
         local ns, chat = setup(100 * 10000)
