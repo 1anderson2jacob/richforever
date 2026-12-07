@@ -1,6 +1,6 @@
 # Handoff: phase 2 in progress
 
-Updated 7 Dec 2026: **the settings tab is built** (see "Settings tab" below; awaiting the in-game check and a VM rebuild for data minor 3). Next: "open to changing professions" and new professions. Earlier: phase 2 through **2d part 2's leveling is built and checked in game**. Done: 2a, 2b, 2s, per-item risk, 2c, 2d part 1 (scheduling, recurring cooldowns, learning cap; in use, no checklist report), and 2d part 2's AH recipes (data minor 2, deployed), trainer recording and leveling (with the Leveling tab). **Profession ranks in leveling (the last piece of 2d) are built and checked in game** (checklist items 1-3 and 6; 4 and 5 wait for Triage and a trainer offering a next rank). **Next: a settings tab** (a new milestone, where "open to changing professions" / new professions will go). Farming is deferred. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the **[impl]** notes for 2a, 2b, 2s, 2c and 2d part 1; "Investments" has 2d part 2's: AH recipes, trainer recording, leveling). It is a snapshot; the spec is the source of truth.
+Updated 7 Dec 2026: **the settings tab is built and checked in game** (see "Settings tab" below; the workstation switch waits for the VM rebuild that publishes data minor 3). Next: "open to changing professions" and new professions. Earlier: phase 2 through **2d part 2's leveling is built and checked in game**. Done: 2a, 2b, 2s, per-item risk, 2c, 2d part 1 (scheduling, recurring cooldowns, learning cap; in use, no checklist report), and 2d part 2's AH recipes (data minor 2, deployed), trainer recording and leveling (with the Leveling tab). **Profession ranks in leveling (the last piece of 2d) are built and checked in game** (checklist items 1-3 and 6; 4 and 5 wait for Triage and a trainer offering a next rank). **Next: a settings tab** (a new milestone, where "open to changing professions" / new professions will go). Farming is deferred. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the **[impl]** notes for 2a, 2b, 2s, 2c and 2d part 1; "Investments" has 2d part 2's: AH recipes, trainer recording, leveling). It is a snapshot; the spec is the source of truth.
 
 ## Where things stand
 
@@ -217,12 +217,14 @@ Check in game: Replan; profits are higher across the board; watch for plans now 
 
 Arcanite's cooldown confirmed 47 h in game by the user (7 Dec 2026), as the client tables say.
 
-## Settings tab: built 7 Dec 2026, awaiting the in-game check
+## Settings tab: built and checked in game 7 Dec 2026 (the user: "this all works")
 
 Spec: "Settings tab [impl]" under Addon, and data file "Minor 3". 141 Lua tests, Vitest green. The user added five settings to the handoff's list and answered: minimum profit is **per step after risk, default 5s** (replaces `MIN_PROFIT`); the workstation switch leaves out **any** workstation but Anvil / Forge / Cooking Fire; Forever has **no warband bank or mailbox** today (grouped with bank / bags anyway); "open to changing professions" is the **next** piece, not this one.
 
 - **Data minor 3**: recipe field `station` (SpellFocusObject id) from `SpellCastingRequirements` in the wago snapshot (re-run at the same build; nothing else changed). **Needs the VM rebuilt** (`cd ~/richforever && git pull && cd deploy && docker compose build collector && docker compose up -d`); until a minor-3 file syncs, "Craft at workstations" off changes nothing (no station data).
 - **Addon**: the fifth tab, Settings: Play session, Most gold to tie up, Minimum profit per step; Travel to a Blackwater AH, Blackwater round trip; Craft at workstations, Use items in your bank, Use items in your bags. `/fahp set capital|minprofit <n>` and `/fahp set blackwater|stations|bank|bags on|off`.
+
+The gear tab is the game damage meter's settings button, placed from the user's screenshot (looks right in game). Only item 8 (workstations) still needs a minor-3 file; if the VM hasn't been rebuilt, remind the user.
 
 **In-game checklist** (copy the addon over, `/reload`):
 
