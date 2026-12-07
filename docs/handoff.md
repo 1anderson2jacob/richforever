@@ -161,7 +161,7 @@ Spec: "[impl] 2d part 2, profession ranks" (research, rules, planning, step). Ad
 
 Open: whether Triage really allows level 35 (one guide says the quest is level 45); costs of Journeyman / Expert / Artisan training on Forever.
 
-## Max risk in place of the Low risk and Gold / hour plans: built 6 Dec 2026, awaiting the in-game check
+## Max risk in place of the Low risk and Gold / hour plans: built 6 Dec 2026, verified in game 7 Dec 2026
 
 The user's request after 2d: remove the Low risk and Gold / hour tabs, and give Quickest and Deadline each a **Max risk** dropdown. Decided with the user: the cap is per step (no step above the level), default High (plans as before), and the low-risk plan's capital cap moves to the settings tab (`settings.maxCapitalCopper` is kept but unused; `/fahp set capital` is gone). Spec: "Max risk [impl]" under Planning engine. 126 Lua tests. On the real data, Medium cut Quickest's risk from 31g to 2g at half the after-risk profit. **Fixed after the user's first try:** Low dropped every low-risk row and left only vendor sales, because it also applied the old low-risk plan's steady-seller filter, which the risk column doesn't show; Low now means the column's level only (Quickest at low: 6 low-risk AH sales plus vendor sales, 9g 41s).
 
@@ -169,11 +169,11 @@ The user's request after 2d: remove the Low risk and Gold / hour tabs, and give 
 
 1. `/fahp plans`: four tabs (Quickest, Deadline, Investments, Leveling), wider than before, filling the row.
 2. On Deadline and Quickest, the header line shows a **Max risk: high** button left of the Window / Profit goal box (on Investments and Leveling it's hidden). Check it doesn't overlap the plan's name, also while following a plan ("following: 0 of 8 done").
-3. Click it: a menu of low / medium / high with a line each, the current one marked "> ". Pick medium: the button reads "Max risk: medium" (yellow), the plan rebuilds, and every row's risk column is medium, low or none. The other plan keeps its own setting.
+3. Click it: a menu of low / medium / high with a line each, the current one's radio button filled. Pick medium: the button reads "Max risk: medium" (yellow), the plan rebuilds, and every row's risk column is medium, low or none. The other plan keeps its own setting.
 4. Pick low: rows marked low stay, alongside vendor sales (none); nothing medium or high. The main risk line says "... at low risk or lower" when the goal is missed.
 5. `/fahp set risk quickest high` and `/fahp set` (lists the risk line last).
 
-## Scan takes over the step panel: built 6 Dec 2026, awaiting the in-game check
+## Scan takes over the step panel: built 6 Dec 2026, verified in game 7 Dec 2026 (both windows)
 
 The user's request: a scan takes the step panel over until it ends, then the step from before comes back. Spec: "Scan takes over the step panel [impl]". 127 Lua tests.
 
@@ -184,7 +184,7 @@ The user's request: a scan takes the step panel over until it ends, then the ste
 3. Close the panel (its X), wait out the 15 minutes, `/fahp scan`: the panel opens for the scan and closes when it's done.
 4. Closing the auction window mid-scan: "Scan stopped", and the step comes back.
 
-## Replan without freezing: built 6 Dec 2026, awaiting the in-game check
+## Replan without freezing: built 6 Dec 2026, verified in game 7 Dec 2026 (no freeze)
 
 Replan held the game about 0.5 s. The user wanted it faster and non-blocking (chunked), if the code stays simple and plans don't change. Done: the item shortlist is kept while the market data is the same and `Market.View` lost its per-call closure (Replan's build about half as long, plans identical), and plans now build a slice per frame (a coroutine, `Market.Pause` in 10 loops, 8 ms a frame) behind Blizzard's spinner. Spec: "Replan speed" and "Building over frames". 130 Lua tests.
 
@@ -195,11 +195,11 @@ Replan held the game about 0.5 s. The user wanted it faster and non-blocking (ch
 3. Follow a plan, Menu > Replan: the step panel dims its step and shows a spinner with "Planning..." (the same word as the plan window), Done / Skip / < > grey out, the entry is greyed; then "Plan updated" and the new step.
 4. Change the Profit goal or Max risk: same spinner, then the new plan.
 
-## Leveling tab: steps scroll on their own: built 6 Dec 2026, awaiting the in-game check
+## Leveling tab: steps scroll on their own: built 6 Dec 2026, verified in game 7 Dec 2026
 
 The user's request: on the Leveling tab only the steps scroll; the profession rows and "The way there" heading stay put above them. Check: `/fahp plans` → Leveling, scroll the steps (mouse wheel and the scroll bar): the professions stay; clicking a profession still plans it; other tabs scroll as before; the "Planning..." dimming covers the professions too.
 
-## Cooldown casts, held + crafted sales, thin-margin risk: built 7 Dec 2026, awaiting the in-game check
+## Cooldown casts, held + crafted sales, thin-margin risk: built 7 Dec 2026, cast steps and their order verified in game 7 Dec 2026
 
 From the user's screenshot (Quickest: "Craft 3 x Arcanite Bar", "Post 3 x Arcanite Bar" high risk with "steady prices and regular sales", and the bar in their bags ignored). Spec: "Step per cast" (Recurring cooldowns), "Thin margins" (Per-item risk), the Selection exception. 131 Lua tests. On the 7 Dec data the transmute costs about 33g in reagents for about 6g profit (risk 38% of it), so "high" is right; only the reason was missing.
 
@@ -209,13 +209,13 @@ From the user's screenshot (Quickest: "Craft 3 x Arcanite Bar", "Post 3 x Arcani
 2. With an Arcanite Bar in your bags: a separate "Post 1 x Arcanite Bar" for it, early in the plan (no craft needed).
 3. Follow it, cast the transmute: "Crafted 1 of 1", the plan moves on; the next cast step says when it's ready, and chat reminds you after 47 h.
 
-## Sale model: relists on the post's length, unsold units kept: built 7 Dec 2026, awaiting the in-game check
+## Sale model: relists on the post's length, unsold units kept: built 7 Dec 2026, looks right in game (the user, 7 Dec 2026)
 
 The user's question: why an Arcanite transmute showed about 6g profit (2g 83s a cast) when the market gives ~12g. Two assumptions cost ~7g a cast: relists ran on a 24 h clock, at most 3 (P(sold) capped at 73% for Arcanite despite ~108 sales a day), and an unsold unit counted at its vendor price (5s). The user chose both fixes. Now: relists on the post's own length, up to a week of 8 h posts; an unsold unit is kept at another window's chance x its value after the cut, less price risk. A transmute is now 9g 81s a cast on the 7 Dec data. Every plan changes (flips buy a little more, e.g. the fixture's Mageweave 20 -> 23 units at up to 10s 14c). Spec: "P(sold)" under Planning engine. 132 Lua tests.
 
 Check in game: Replan; profits are higher across the board; watch for plans now full of slow Blackwater items (they should still read high risk, and Max risk can drop them).
 
-Open: the user mentioned a 27 h Arcanite cooldown; the client tables (build 71139) say 47 h (other transmutes 23 h) and the saved cooldown fits 47 h. Ask if the in-game tooltip really says 27 h.
+Arcanite's cooldown confirmed 47 h in game by the user (7 Dec 2026), as the client tables say.
 
 ## Next: a settings tab, then phase 3
 
