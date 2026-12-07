@@ -1,6 +1,6 @@
 # Handoff: phase 2 in progress
 
-Updated 3 Dec 2026: 2a, 2b, 2s, per-item risk and **2c (detection + crafting) done and verified in game; 2d part 1 (scheduling, recurring cooldowns, learning cap) committed, awaiting the in-game check; 2d part 2's first piece (recipes from the AH, data minor 2) deployed and checked in game 4 Dec 2026; second piece (trainer recording) built and checked in game 4 Dec 2026; third piece (leveling) built 4 Dec 2026, awaiting the in-game check**. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the **[impl]** notes for 2a, 2b, 2s and 2c). It is a snapshot; the spec is the source of truth.
+Updated 6 Dec 2026: phase 2 through **2d part 2's leveling is built and checked in game**. Done: 2a, 2b, 2s, per-item risk, 2c, 2d part 1 (scheduling, recurring cooldowns, learning cap; in use, no checklist report), and 2d part 2's AH recipes (data minor 2, deployed), trainer recording and leveling (with the Leveling tab). **Profession ranks in leveling (the last piece of 2d) are built and checked in game** (checklist items 1-3 and 6; 4 and 5 wait for Triage and a trainer offering a next rank). **Next: a settings tab** (a new milestone, where "open to changing professions" / new professions will go). Farming is deferred. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the **[impl]** notes for 2a, 2b, 2s, 2c and 2d part 1; "Investments" has 2d part 2's: AH recipes, trainer recording, leveling). It is a snapshot; the spec is the source of truth.
 
 ## Where things stand
 
@@ -146,18 +146,34 @@ The user asked to look up skill-up chances online rather than test them first; f
 4. After some crafting, `/fahp skillups`: predicted vs observed skill-up rates per tenth. Report these; they tell us whether the formula holds on Forever.
 5. **Leveling tab** (added 6 Dec 2026 at the user's request): `/fahp plans` → Leveling. Rows per profession on top (click one to plan it); "Level to" box; COST / UP FRONT / CASTS / SKILL / YOUR TIME; Follow. Check the six tabs fit (95 px each; "Most by deadline" is now "Deadline").
 
-## Next: rest of 2d part 2 (new professions, rank training in leveling) and farming
+## 2d part 2, last piece (profession ranks): built 6 Dec 2026, checked in game 6 Dec 2026 (items 1-3, 6)
 
-Spec: "Investments", step types Level profession / Learn recipe / Farm. The original split (scheduling + cooldowns is done):
+Spec: "[impl] 2d part 2, profession ranks" (research, rules, planning, step). Addon only (no collector or data-file change). 126 Lua tests. Leveling and Investments now plan past a profession's maximum: a **Rank** step (Train / Read / Quest) where the path reaches the old maximum. Rules live in `Planner/Ranks.lua` (crafting professions train every rank, Artisan at a named trainer; Cooking and First Aid: Expert from a book, Artisan from a quest). **Training costs are in no source**: a trainer's is recorded when you see it (a service named after the profession, or the "step" one), else counted as nothing and said so. Character level gates ranks (`UnitLevel`).
 
-- **Scheduling + recurring cooldowns** (uses data already in hand): order ready steps by the spec's rules (start clocks first, critical path, unlock gold early, batch by place); Wait / checkpoint steps; repeat casts of a cooldown recipe within the plan window (today a plan casts each recipe once: Iron to Gold has a 1 h cooldown and could repeat hourly) and reminders when a cooldown is ready (Arcanite 47 h).
-- **Investments**: leveling a profession (the data file has each recipe's yellow and gray skill levels; the orange level and skill-up odds are not in any data: verify the classic rule in game), learning recipes (trainer costs and recipe sources aren't in any data: the spec plans to record trainer and merchant windows the addon sees), payback periods, the "open to changing professions" setting.
-- **Farm steps** for herbs (Herbalism 225): need the seed farming rates still open in the spec, refined by logged sessions.
+**In-game checklist** (copy the addon over, `/reload`, open each profession window once). **Items 1, 2, 3 and 6 checked by the user 6 Dec 2026; 4 and 5 not yet** (they need doing Triage, and a trainer that offers a next rank):
 
-Findings from 2c to carry into 2d:
+1. `/fahp plans` → Leveling: First Aid's row reads "to 300: about N casts, costs X; Artisan at 225 (quest)" (it was "at its maximum"). Click it: after the AH trip and vendor reagents comes "Quest Triage for Artisan First Aid (Doctor Gustaf VanHowzen, Theramore Isle (Dustwallow Marsh); level 35; up to 300)", then Level / Learn steps. Hover it: the note and "Raises your First Aid maximum from 225 to 300."
+2. `/fahp level cooking 300`: chat lists "at 225: Artisan Cooking from the quest Clamlette Surprise (Dirge Quikcleave, Gadgetzan inn (Tanaris)), about 2g", and the Leveling tab's steps buy 12 Giant Egg, 10 Zesty Clam Meat, 20 Alterac Swiss on the AH trip.
+3. Follow it (`/fahp level first aid 300 follow`): the panel shows "Quest Artisan First Aid" with COST / MAXIMUM "225 to 300" / LEVEL 35. For Cooking's quest, the items appear as rows with how many you hold.
+4. After doing Triage and training Artisan First Aid at the doctor: chat "Step N done: Artisan First Aid can now reach 300." (it watches the skill list's maximum). **Report**: whether the doctor charged for Artisan (and how much); if he's a trainer window, whether chat said "and the rank Artisan for ..." (with `/fahp debug`, whether the service was matched; it records only when some recipe there also matches).
+5. Any profession trainer that lists a next rank (an alt, or a new profession): chat "Recorded the X trainer: ..., and the rank Journeyman for 5s". Report the cost and the rank's name / subtext as shown (the step index may be nil on Forever; the addon also takes a service named after the profession).
+6. Investments may now show a Cooking bundle through Artisan (on 6 Dec data: to 250, then a recipe, 13 days' payback).
 
-- **Transmutes** (3 Dec 2026, the user asked why none were planned): Arcanite was on cooldown; Mithril to Truesilver loses money; Iron to Gold nets about 5s after risk on Alliance (Gold Bar sell-through 41%), at the 5s minimum, so bigger actions crowd it out of a plan's 20. Repeat casts (above) would change that.
-- **Plans buy and craft in bulk on thin data**: the user's quickest plan bought 180–200 of several reagents for crafts (capped at 200 casts per craft, sized by the output's sell cap, 25% of estimated daily sales). With 1 day of history those estimates are shaky; the user was offered a lower cap and hasn't answered.
+Open: whether Triage really allows level 35 (one guide says the quest is level 45); costs of Journeyman / Expert / Artisan training on Forever.
+
+## Next: a settings tab, then phase 3
+
+Decided with the user 6 Dec 2026:
+
+- **Settings tab: the milestone after 2d.** The plan window gets a settings tab; the "open to changing professions" setting and new-profession suggestions (Investments) move there. Don't build new professions before it.
+- **Farming: deferred** (no seed farming rates; the user isn't sure how it should work).
+
+Findings to carry forward:
+
+- **Skill-up formula confirmed** (6 Dec 2026): `/fahp skillups` matched the linear formula from 30% up (spec, "leveling"). The 20-29% bucket was polluted by crafts at First Aid's maximum (now excluded); suggest `/fahp skillups reset` if the user hasn't.
+- **Transmutes**: Iron to Gold now repeats (14 casts over a 7-day window); the quickest plan rarely takes it since its gold arrives over days (gold-in-hand timing).
+- **Investments on 4-6 Dec data**: the Alchemy bundle (level 280 to 290, then a 32g 49s recipe, about 5 days' payback) was the only entry under the 14-day limit; profit-per-day estimates swing a lot while sale history is short (Elixir of Minor Agility went from 23s to 97c a day between two files).
+- **Quickest plan design** (suggested to the user 3 Dec, not decided): rank by profit inside each selling window and leave speed to the window search, instead of profit per day (which needed the 8 h floor). Compare on real data before switching.
 - Held reagents for an unfinished craft still in the mail aren't seen by Replan until the mailbox is opened.
 - `packages/shared` Vitest failed once without output during `pnpm check` and passed on rerun (likely the large-file constant-limit test's timing). Watch for it.
 

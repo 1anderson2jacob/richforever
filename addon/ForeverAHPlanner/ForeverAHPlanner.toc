@@ -18,6 +18,7 @@ Planner\Live.lua
 Planner\Scan.lua
 Planner\Run.lua
 Planner\Holdings.lua
+Planner\Ranks.lua
 Planner\Leveling.lua
 UI\Style.lua
 UI\PlanWindow.lua

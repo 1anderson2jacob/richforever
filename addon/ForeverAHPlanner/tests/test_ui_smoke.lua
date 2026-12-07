@@ -1,7 +1,7 @@
 -- Smoke test for the WoW-facing files (Compat, Core, UI): loads the whole addon in .toc order
 -- against stubbed WoW globals, fires the login events and runs the slash commands. It catches
 -- runtime errors (nil fields, typos) offline; layout and real API behavior still need the game.
--- luacheck: globals CreateFrame UIParent UISpecialFrames DEFAULT_CHAT_FRAME UnitFactionGroup UnitName
+-- luacheck: globals CreateFrame UIParent UISpecialFrames DEFAULT_CHAT_FRAME UnitFactionGroup UnitName UnitLevel
 -- luacheck: globals GetRealmName GetServerTime GetMoney C_GameRules C_Item C_Timer Enum SlashCmdList
 -- luacheck: globals ForeverAHPlannerDB SLASH_FOREVERAHPLANNER1 UnitExists C_AuctionHouse AuctionHouseFrame MenuUtil
 -- luacheck: globals GameTooltip C_UI Minimap GetCursorPosition AuctionHouseFrameDisplayMode ChatFrameUtil
@@ -100,6 +100,7 @@ return function(t)
         end
         UnitExists = function(unit) return unit == "npc" and world.npc ~= nil end
         UnitName = function() return "Tester" end
+        UnitLevel = function() return world.level or 60 end
         GetRealmName = function() return "" end
         GetServerTime = function() return FAHP_Data.generatedAt + 600 end
         GetMoney = function() return money end
@@ -249,7 +250,7 @@ return function(t)
         GetTrainerServiceInfo = function(i)
             local sv = service(i)
             if sv then
-                return sv.name, sv.type, 134400, 0, "", ""
+                return sv.name, sv.type, 134400, sv.charLevel or 0, sv.subtext or "", ""
             end
         end
         GetTrainerServiceCost = function(i) return service(i) and service(i).cost or 0, false end
@@ -1604,11 +1605,11 @@ return function(t)
                 { name = "Artisan Alchemy", type = "available", cost = 500000, skill = "Alchemy", level = 225 },
             } }
         fire("TRAINER_SHOW")
-        t.truthy(chatHas(chat, "Recorded the Alchemy trainer: 2 recipes with their cost and skill%. Tick 'Unavailable'"),
-            chat[#chat])
+        t.truthy(chatHas(chat, "Recorded the Alchemy trainer: 2 recipes with their cost and skill, and the rank Artisan"
+            .. " for 50g%. Tick 'Unavailable'"), chat[#chat])
         local saved = ForeverAHPlannerDB.trainers[171]
         t.eq(saved.recipes[2330], { cost = 100, level = 1 })
-        t.eq(saved.rank.name, "Artisan Alchemy")
+        t.eq(saved.ranks[4].cost, 500000, "the step service: Artisan")
         fire("TRAINER_SERVICE_INFO_NAME_UPDATE") -- names settling: said once per visit
         local said = 0
         for _, line in ipairs(chat) do
@@ -1640,9 +1641,17 @@ return function(t)
         fire("SKILL_LINES_CHANGED")
         world.trade = { skillLine = 171, name = "Alchemy", rank = 60, max = 150, recipes = { [2330] = true } }
         fire("TRADE_SKILL_SHOW")
+        world.level = 15
         SlashCmdList.FOREVERAHPLANNER("level alchemy 200")
-        t.truthy(chatHas(chat, "Alchemy stops at 150 until you train the next rank"), "capped at your maximum")
+        t.truthy(chatHas(chat, "Alchemy stops at 150 %(Expert needs level 20%); planning to 150%."), chat[#chat - 1])
         t.truthy(chatHas(chat, "No recipe you know or have seen can give Alchemy points at 95"), chat[#chat])
+        world.level = 60
+        SlashCmdList.FOREVERAHPLANNER("level alchemy 200")
+        local stops = 0
+        for _, line in ipairs(chat) do
+            stops = stops + (plain(line):find("Alchemy stops at") and 1 or 0)
+        end
+        t.eq(stops, 1, "at level 60 Expert can be trained: planned past 150 (stuck at 95 all the same)")
         SlashCmdList.FOREVERAHPLANNER("level alchemy 90")
         t.truthy(chatHas(chat, "Alchemy 60 to 90: about %d+ casts, "), chat[#chat - 2])
         t.truthy(chatHas(chat, "60%-90: .*about %d+ casts"))
@@ -1705,6 +1714,39 @@ return function(t)
         -- Plans opens the window on the Leveling tab, the plan you follow.
         click("Plans")
         t.truthy(rowWith(planRows(), "Level Alchemy 60 to 90"), "the followed leveling plan's rows")
+    end)
+
+    t.it("levels past the maximum: a Rank step, done when the maximum rises", function()
+        local ns, chat = setup(100 * 10000)
+        world.professions = { indices = { 1 }, { "Alchemy", 70, 75, 171 } }
+        fire("SKILL_LINES_CHANGED")
+        world.trade = { skillLine = 171, name = "Alchemy", rank = 70, max = 75, recipes = { [2330] = true } }
+        fire("TRADE_SKILL_SHOW")
+        SlashCmdList.FOREVERAHPLANNER("level alchemy 90")
+        t.truthy(chatHas(chat, "at 75: Journeyman Alchemy at your trainer, cost not seen yet"), chat[#chat])
+        t.truthy(rowWith(planRows(), "Alchemy 70 / 75: to 90: about %d+ casts, %a+ .*; Journeyman at 75 %(trainer%)"),
+            "the profession's line names the rank")
+        t.truthy(rowWith(planRows(), "Train Journeyman Alchemy to 150"), "the Rank row")
+        SlashCmdList.FOREVERAHPLANNER("level alchemy 90 follow")
+        local run = ns.CharState().run
+        local rank
+        for _, s in ipairs(run.steps) do
+            rank = rank or (s.type == "rank" and s)
+        end
+        t.truthy(rank, "a Rank step")
+        local guard = 0
+        while ns.Run.Current(run, GetServerTime()) ~= rank and guard < 10 do
+            click("Done")
+            guard = guard + 1
+        end
+        t.truthy(panelText():find("Train Journeyman Alchemy"), panelText())
+        t.truthy(panelText():find("Talk to your Alchemy trainer and train Journeyman Alchemy%."), panelText())
+        t.truthy(panelText():find("MAXIMUM"), panelText())
+        world.professions[1][2], world.professions[1][3] = 75, 150
+        fire("SKILL_LINES_CHANGED")
+        fire("SKILL_LINES_CHANGED")
+        t.eq(rank.status, "done")
+        t.truthy(chatHas(chat, "Step %d+ done: Journeyman Alchemy can now reach 150%."))
     end)
 
     t.it("Leveling tab: clicking another profession plans that one", function()

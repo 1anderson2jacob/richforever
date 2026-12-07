@@ -61,6 +61,7 @@ read_globals = {
   "UnitExists",
   "UnitFactionGroup",
   "UnitName",
+  "UnitLevel",
   "time",
 }
 

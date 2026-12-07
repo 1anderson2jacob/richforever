@@ -76,24 +76,32 @@ local function currentStep()
     return ns.Run.Current(run, Compat.Now()), run
 end
 
---- Your skill in profession `skillLine` from the skill list Detect keeps, or nil.
+--- Your skill in profession `skillLine` from the skill list Detect keeps, and its maximum; nil
+--- when the list doesn't have it.
 local function skillIn(state, skillLine)
     for _, p in ipairs(state.professions and state.professions.list or {}) do
         if tonumber(p.skillLine) == skillLine then
-            return tonumber(p.rank)
+            return tonumber(p.rank), tonumber(p.max)
         end
     end
     return nil
 end
 
 --- Level steps follow your real skill: points gained count, and the step is done at its target.
---- Returns the steps it finished.
+--- Rank steps are done once the profession's maximum reaches theirs. Returns the steps it finished.
 function StepPanel.SyncSkill(run, state)
     local finished = {}
     for _, s in ipairs(run.steps) do
         if s.type == "level" and s.status == "todo" then
             local rank = skillIn(state, s.skillLine)
             if rank and ns.Run.Progress(run, s, rank - s.from) then
+                finished[#finished + 1] = s
+            end
+        elseif s.type == "rank" and s.status == "todo" then
+            local _, max = skillIn(state, s.skillLine)
+            if max and max >= s.to then
+                s.done = 1
+                ns.Run.Complete(run, s)
                 finished[#finished + 1] = s
             end
         end
@@ -575,6 +583,35 @@ local function messageLines(run, step, current)
                 Style.RecipeName(sg.spellId, sg.itemId)), right = Style.Gray(sg.casts .. " casts") }
         end
         lines[#lines + 1] = Style.Gray("The step follows your real skill; luck changes how many casts it takes.")
+    elseif step.type == "rank" then
+        local where, rule = Style.RankWhere(step)
+        local name = Style.RankName(step)
+        if step.how == "trainer" then
+            lines[#lines + 1] = string.format("Talk to %s and train %s.",
+                where or ("your " .. Style.ProfessionName(step.skillLine) .. " trainer"), name)
+        elseif step.how == "book" and step.where == "bags" then
+            lines[#lines + 1] = "Take the book from your mailbox, then right-click it in your bags."
+        elseif step.how == "book" then
+            lines[#lines + 1] = string.format("Buy %s from %s, then right-click it in your bags.",
+                Style.ItemText(step.itemId, true), where or "its vendor")
+        else
+            lines[#lines + 1] = string.format("Take the quest %s from %s (level %d).", rule.quest or "?", where or "?",
+                step.level or 0)
+            if #(step.items or {}) > 0 then
+                list = { title = "Hand in, from your bags:", rows = {} }
+                for _, it in ipairs(step.items) do
+                    local n = Compat.ItemCount(it.itemId)
+                    list.rows[#list.rows + 1] = { itemId = it.itemId, text = Style.ItemText(it.itemId),
+                        right = string.format("%s%d/%d|r", n < it.qty and "|cffffcc00" or "|cff20ff20",
+                            math.min(n, it.qty), it.qty) }
+                end
+            end
+        end
+        if rule.note then
+            lines[#lines + 1] = Style.Gray(rule.note .. ".")
+        end
+        lines[#lines + 1] = Style.Gray(string.format("Done when your %s maximum reaches %d.",
+            Style.ProfessionName(step.skillLine), step.to))
     elseif step.type == "train" then
         lines[#lines + 1] = string.format("Talk to your %s trainer and train it.", Style.ProfessionName(step.skillLine))
         if step.perDay then
@@ -665,6 +702,12 @@ local function figuresFor(step)
             { "CRAFT", seg and Style.RecipeName(seg.spellId, seg.itemId) or "-" },
             { "CHANCE", chance and string.format("%d%%", math.floor(chance * 100 + 0.5)) or "-" },
         }
+    elseif step.type == "rank" then
+        return {
+            { "COST", step.costKnown == false and Style.Gray("not seen") or money(step.price or 0) },
+            { "MAXIMUM", string.format("%d to %d", step.from or 0, step.to) },
+            { "LEVEL", tostring(step.level or "-") },
+        }
     elseif step.type == "train" then
         return {
             { "COST", money(step.price or 0) },
@@ -716,6 +759,12 @@ local function planView()
         view.icon = seg and seg.itemId or ICON_ADDON
         view.head = string.format("%s %s to %d", Style.Action("level"), Style.ProfessionName(step.skillLine), step.to)
         view.sub = SUBS.craft
+    elseif step.type == "rank" then
+        local where = Style.RankWhere(step)
+        view.icon = step.itemId or (step.items and step.items[1] and step.items[1].itemId) or ICON_ADDON
+        view.head = Style.RankAction(step) .. " " .. Style.RankName(step)
+        view.sub = step.where == "bags" and "Your bags" or where
+            or ("Your " .. Style.ProfessionName(step.skillLine) .. " trainer")
     elseif step.type == "learn" or step.type == "train" then
         view.icon = step.itemId
         view.head = Style.Action(step.type) .. " " .. Style.RecipeName(step.spellId, step.type == "learn" and step.itemId or nil)
@@ -1524,7 +1573,11 @@ function handlers.SKILL_LINES_CHANGED()
         end
         local done = StepPanel.SyncSkill(run, ns.CharState())
         for _, s in ipairs(done) do
-            Compat.Print(string.format("Step %d done: %s is at %d.", s.index, Style.ProfessionName(s.skillLine), s.to))
+            if s.type == "rank" then
+                Compat.Print(string.format("Step %d done: %s can now reach %d.", s.index, Style.RankName(s), s.to))
+            else
+                Compat.Print(string.format("Step %d done: %s is at %d.", s.index, Style.ProfessionName(s.skillLine), s.to))
+            end
         end
         if #done > 0 then
             advanced()

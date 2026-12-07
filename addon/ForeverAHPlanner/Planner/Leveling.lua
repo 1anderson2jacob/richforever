@@ -143,18 +143,47 @@ local function greedy(opts, from, to, allowed)
     return per, total
 end
 
+--- The highest skill profession `skillLine` can be leveled to: its maximum (ctx.professionMax),
+--- raised by each next rank you can gain (Planner/Ranks.lua), and why it stops there (nil at
+--- the top, or when the maximum isn't known: then nil and no limit is applied).
+function Leveling.Reach(ctx, skillLine)
+    local max = ctx.professionMax and ctx.professionMax[skillLine]
+    if not max then
+        return nil
+    end
+    local reach, _, why = ns.Ranks.Reach(ctx, skillLine, max)
+    return reach, why
+end
+
 --- The cheapest path from skill `from` to `to` in profession `skillLine`. ctx is a
---- Candidates.Context (known, trainers, houses, data). Recipes to learn are kept only when the
---- points they cover save more than they cost. Returns { from, to, cost (copper: expected
---- crafting cost net of resale, plus recipes), casts, segments = { { spellId, from, to, casts,
---- cost } }, learn = { { spellId, price, level, trainer, key, itemId, at (skill first used) } },
---- reagents = { [key] = { units, price, vendor } }, spend (gold paid out: reagents and
---- recipes, before any resale), minutes }, or nil and the skill no recipe can pass.
+--- Candidates.Context (known, trainers, houses, data, professionMax). Recipes to learn are kept
+--- only when the points they cover save more than they cost. Past the profession's maximum the
+--- path gains the next ranks (Planner/Ranks.lua) when it reaches each old maximum. Returns
+--- { from, to, cost (copper: expected crafting cost net of resale, plus recipes and ranks),
+--- casts, segments = { { spellId, from, to, casts, cost } }, learn = { { spellId, price, level,
+--- trainer, key, itemId, at (skill first used) } }, ranks = { Ranks.Next entries, at = the old
+--- maximum }, reagents = { [key] = { units, price, vendor } } (a rank quest's items included),
+--- spend (gold paid out: reagents, recipes and ranks, before any resale), minutes }, or nil and
+--- the skill no recipe can pass, or nil, the highest maximum reachable and why (a rank you
+--- can't gain).
 function Leveling.Path(ctx, skillLine, from, to)
     to = math.min(to, from + Leveling.MAX_POINTS)
     if to <= from then
         return { skillLine = skillLine, from = from, to = from, cost = 0, casts = 0, segments = {}, learn = {},
-            reagents = {}, spend = 0, minutes = 0 }
+            ranks = {}, reagents = {}, spend = 0, minutes = 0 }
+    end
+    local ranks = {}
+    local max = ctx.professionMax and ctx.professionMax[skillLine]
+    if max and to > max then
+        local reach, list, why = ns.Ranks.Reach(ctx, skillLine, max)
+        if to > reach then
+            return nil, reach, why
+        end
+        for _, r in ipairs(list) do
+            if r.at < to then
+                ranks[#ranks + 1] = r
+            end
+        end
     end
     local opts = options(ctx, skillLine)
     local allowed = {}
@@ -202,7 +231,7 @@ function Leveling.Path(ctx, skillLine, from, to)
     end
 
     local path = { skillLine = skillLine, from = from, to = to, cost = 0, casts = 0, segments = {}, learn = {},
-        reagents = {}, spend = 0 }
+        ranks = ranks, reagents = {}, spend = 0 }
     local seg
     for skill = from, to - 1 do
         local p = per[skill]
@@ -237,17 +266,33 @@ function Leveling.Path(ctx, skillLine, from, to)
         end
         s.e = nil
     end
+    -- Ranks: their cost; a quest's items are bought with the reagents.
+    local rankMinutes = 0
+    for _, r in ipairs(ranks) do
+        path.cost = path.cost + r.price
+        rankMinutes = rankMinutes + (r.minutes or 0)
+        if r.items then
+            for key, it in pairs(r.items) do
+                local acc = path.reagents[key] or { units = 0, price = it.price, vendor = it.vendor }
+                acc.units = acc.units + it.units
+                path.reagents[key] = acc
+            end
+        else
+            path.spend = path.spend + r.price
+        end
+    end
     for _, u in pairs(path.reagents) do
         path.spend = path.spend + u.units * u.price
     end
     local C = ns.Candidates
-    path.minutes = #path.segments * C.CRAFT_SETUP_MINUTES + path.casts * C.CRAFT_MINUTES
+    path.minutes = #path.segments * C.CRAFT_SETUP_MINUTES + path.casts * C.CRAFT_MINUTES + rankMinutes
     return path
 end
 
---- What leveling unlocks (2d part 2): for each profession whose recipes were read and that is
---- below its maximum, the recipe above your skill (from a trainer you've seen or the AH, at
---- most your maximum) whose craft repays leveling to it plus its price soonest. Each is a craft
+--- What leveling unlocks (2d part 2): for each profession whose recipes were read, the recipe
+--- above your skill (from a trainer you've seen or the AH, up to the highest skill the next
+--- ranks open: Leveling.Reach) whose craft repays leveling to it, the ranks on the way and
+--- its price soonest. Each is a craft
 --- candidate (Candidates.EvaluateLearn at its best sink, over ctx's window) with `leveling` =
 --- the path (Leveling.Path), and c.learn.payback, c.learn.total (net cost: leveling, at least 0,
 --- plus the recipe) and c.learn.spend (gold paid out first) set for the whole bundle.
@@ -255,7 +300,14 @@ function Leveling.Unlocks(ctx)
     local C = ns.Candidates
     local out = {}
     local byLine = {}
-    for _, recipe in ipairs(C.Learnable(ctx, function(sl) return ctx.professionMax[sl] end)) do
+    local reach = {}
+    local function reachOf(sl)
+        if reach[sl] == nil then
+            reach[sl] = Leveling.Reach(ctx, sl) or false
+        end
+        return reach[sl] or nil
+    end
+    for _, recipe in ipairs(C.Learnable(ctx, reachOf)) do
         local rank = ctx.professions[recipe.skillLine]
         if rank and recipe.level > rank then
             byLine[recipe.skillLine] = byLine[recipe.skillLine] or {}

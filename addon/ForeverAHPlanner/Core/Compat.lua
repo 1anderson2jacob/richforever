@@ -19,6 +19,11 @@ function Compat.PlayerFaction()
     return (UnitFactionGroup("player"))
 end
 
+--- The character's level, or nil.
+function Compat.PlayerLevel()
+    return UnitLevel and tonumber((UnitLevel("player"))) or nil
+end
+
 --- The character's ruleset flags: hardcore, rp, pvp (booleans), or nothing when the client
 --- lacks the game-rule API. Rulesets replace realms on Forever; GetRealmName() is empty there.
 function Compat.RulesetFlags()
@@ -260,7 +265,8 @@ end
 --- The open trainer's services as its window lists them (its type filters decide which):
 --- { tradeskill (a profession trainer), filters = { available, unavailable, used = shown? },
 ---   services = { { name, type ("available" | "unavailable" | "used"), cost (copper), skill
----   (profession name, or nil), level (skill needed), step (the profession's next rank) } } },
+---   (profession name, or nil), level (skill needed), step (the profession's next rank),
+---   charLevel (character level needed, or nil), subtext (e.g. "Artisan", or nil) } } },
 --- or nil and why. Trainer services carry no spell id: Planner/Holdings matches them by name.
 function Compat.TrainerServices()
     if not (GetNumTrainerServices and GetTrainerServiceInfo) then
@@ -277,7 +283,7 @@ function Compat.TrainerServices()
     local services = {}
     local ok, err = pcall(function()
         for i = 1, GetNumTrainerServices() do
-            local name, kind = GetTrainerServiceInfo(i)
+            local name, kind, _, charLevel, subtext = GetTrainerServiceInfo(i)
             if name and name ~= "" and kind ~= "header" then
                 local cost = GetTrainerServiceCost and GetTrainerServiceCost(i) or 0
                 local skill, level
@@ -285,7 +291,8 @@ function Compat.TrainerServices()
                     skill, level = GetTrainerServiceSkillReq(i)
                 end
                 services[#services + 1] = { name = name, type = kind, cost = tonumber(cost) or 0, skill = skill,
-                    level = tonumber(level) or 0, step = (i == stepIndex) or nil }
+                    level = tonumber(level) or 0, step = (i == stepIndex) or nil, charLevel = tonumber(charLevel),
+                    subtext = type(subtext) == "string" and subtext ~= "" and subtext or nil }
             end
         end
     end)

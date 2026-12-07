@@ -462,6 +462,117 @@ return function(t)
         t.eq({ plan.steps[5].to, plan.steps[7].from, plan.steps[7].to }, { 90, 90, 120 })
     end)
 
+    --- An item on the Alliance AH at `price` (mv, min, p10, p25, mvMed all that), 100 listed.
+    local function listItem(data, key, price)
+        data.houses["normal-alliance"].items[key] = { price, price, 100, 50, 0.5, 0, 0.1, 0.8, price, price, price }
+        data.static[key] = data.static[key] or { vendorSell = 1, vendorBuy = 0, stackable = true }
+    end
+
+    t.it("ranks: trained, read from a book or earned by a quest, with the level each needs", function()
+        local ns, data = t.fresh()
+        local R = ns.Ranks
+        local ctx = levelingCtx(ns, data, { playerLevel = 30, faction = "Alliance" })
+        -- Alchemy at 150: Expert at any trainer, its cost not seen yet; Artisan needs level 35.
+        local expert = R.Next(ctx, 171, 150)
+        t.eq({ expert.tier, expert.name, expert.to, expert.how, expert.price, expert.known, expert.where },
+            { 3, "Expert", 225, "trainer", 0, false, nil })
+        local artisan, why = R.Next(ctx, 171, 225)
+        t.eq({ artisan, why }, { nil, "Artisan needs level 35" })
+        t.eq({ R.Reach(ctx, 171, 75) }, { 225, { R.Next(ctx, 171, 75), expert }, "Artisan needs level 35" })
+        t.eq({ R.Next(ctx, 171, 300) }, { nil, "at the top rank" })
+        t.eq({ R.Next(ctx, 182, 150) }, { nil, "no rank rules for this profession" }, "Herbalism isn't planned")
+        -- Recorded at a trainer: its cost counts; Artisan's trainer is named.
+        ctx = levelingCtx(ns, data, { playerLevel = 40, faction = "Alliance", rankCosts = { [171] = { [4] = 50000 } } })
+        artisan = R.Next(ctx, 171, 225)
+        t.eq({ artisan.price, artisan.known, artisan.where }, { 50000, true, "Kylanna Windwhisper, Feathermoon Stronghold (Feralas)" })
+        -- Expert Cooking's book: from its vendor (1g) unless the AH sells it for at most twice that.
+        local book = R.Next(ctx, 185, 150)
+        t.eq({ book.how, book.itemId, book.price, book.fromAH, book.where }, { "book", 16072, 10000, nil,
+            "Shandrina, Mystral Lake (Ashenvale)" })
+        listItem(data, "16072", 13800)
+        book = R.Next(levelingCtx(ns, data), 185, 150)
+        t.eq({ book.price, book.fromAH, book.key }, { 13800, true, "16072" })
+        listItem(data, "16072", 25000)
+        t.eq(R.Next(levelingCtx(ns, data), 185, 150).fromAH, nil, "over twice the vendor's price: the vendor")
+        -- Artisan Cooking's quest: its items priced on the AH; one not on it stops the rank.
+        local _, missing = R.Next(levelingCtx(ns, data, { playerLevel = 60 }), 185, 225)
+        t.eq(missing, "Artisan's quest wants item 7974, which has no price", "the first by id")
+        listItem(data, "12207", 500)
+        listItem(data, "7974", 100)
+        listItem(data, "8932", 1500)
+        local quest = R.Next(levelingCtx(ns, data, { playerLevel = 60 }), 185, 225)
+        t.eq({ quest.how, quest.quest, quest.price, quest.items["8932"].units },
+            { "quest", "Clamlette Surprise", 12 * 500 + 10 * 100 + 20 * 1500, 20 })
+        t.eq(R.HowText(quest, "Cooking"), "Artisan Cooking from the quest Clamlette Surprise (Dirge Quikcleave, Gadgetzan"
+            .. " inn (Tanaris))")
+    end)
+
+    t.it("leveling past the maximum gains the next rank there, then levels on", function()
+        local ns, data = t.fresh()
+        local L = ns.Leveling
+        -- Alchemy 60 of 75: to 120 needs Journeyman at 75 (recorded at 5s).
+        local ctx = levelingCtx(ns, data, { professionMax = { [171] = 75 }, playerLevel = 60,
+            rankCosts = { [171] = { [2] = 500 } } })
+        t.eq({ L.Reach(ctx, 171) }, { 300 })
+        local path = L.Path(ctx, 171, 60, 120)
+        local same = L.Path(levelingCtx(ns, data), 171, 60, 120) -- maximum 150: no rank on the way
+        t.eq(#path.ranks, 1)
+        t.eq({ path.ranks[1].tier, path.ranks[1].at, path.ranks[1].to, path.ranks[1].price }, { 2, 75, 150, 500 })
+        t.eq(path.cost, same.cost + 500)
+        t.eq(path.spend, same.spend + 500)
+        t.eq(path.minutes, same.minutes + ns.Ranks.MINUTES.trainer)
+        t.eq(#same.ranks, 0)
+        -- Too low a level for the rank: no path past 75, and why.
+        local low = levelingCtx(ns, data, { professionMax = { [171] = 75 }, playerLevel = 5 })
+        t.eq({ L.Path(low, 171, 60, 120) }, { nil, 75, "Journeyman needs level 10" })
+        t.eq({ L.Reach(low, 171) }, { 75, "Journeyman needs level 10" })
+        -- The plan: level to 75, train Journeyman (paid there), level to 90, train the recipe, on to 120.
+        local plan = ns.Plans.LevelPlan(path, "Level Alchemy to 120")
+        local kinds = {}
+        for _, s in ipairs(plan.steps) do
+            kinds[#kinds + 1] = s.type .. (s.type == "level" and (":" .. s.from .. "-" .. s.to) or "")
+        end
+        t.eq(kinds, { "travel", "buy", "buy", "vendorbuy", "level:60-75", "rank", "level:75-90", "train",
+            "level:90-120" })
+        local rank = plan.steps[6]
+        t.eq({ rank.where, rank.how, rank.tier, rank.from, rank.to, rank.price, rank.gold, rank.costKnown, rank.depends },
+            { "trainer", "trainer", 2, 75, 150, 500, -500, true, { 5 } })
+        t.eq(plan.steps[7].depends[1], 6, "leveling on waits for the rank")
+        -- At the maximum already (First Aid 225 of 225 is the user's case): the rank comes first.
+        local atMax = L.Path(levelingCtx(ns, data, { professions = { [171] = 75 }, professionMax = { [171] = 75 },
+            playerLevel = 60 }), 171, 75, 90)
+        local steps = ns.Plans.LevelPlan(atMax, "x").steps
+        t.eq({ steps[#steps - 1].type, steps[#steps].type }, { "rank", "level" })
+        t.truthy(ns.Plans.LevelPlan(atMax, "x").mainRisk:find("Journeyman's training cost isn't known yet"),
+            "a cost not seen yet is said")
+    end)
+
+    t.it("a rank's book bought on the AH and a quest's items join the trip to the AH", function()
+        local ns, data = t.fresh()
+        -- A made-up Cooking recipe that levels from 1 to 300 on Peacebloom alone.
+        data.recipes["900030"] = { 118, 1, { ["2447"] = 1 }, 185, 299, 300, 0, 0 }
+        listItem(data, "16072", 13800)
+        listItem(data, "12207", 500)
+        listItem(data, "7974", 100)
+        listItem(data, "8932", 1500)
+        local ctx = levelingCtx(ns, data, { known = { [900030] = true }, professions = { [185] = 140 },
+            professionMax = { [185] = 150 }, playerLevel = 60 })
+        local path = ns.Leveling.Path(ctx, 185, 140, 240)
+        t.eq(#path.ranks, 2, "Expert from the book at 150, Artisan from the quest at 225")
+        t.eq(path.reagents["8932"].units, 20, "the quest's cheese bought with the reagents")
+        local plan = ns.Plans.LevelPlan(path, "Level Cooking to 240")
+        local kinds = {}
+        for _, s in ipairs(plan.steps) do
+            kinds[#kinds + 1] = s.type .. ((s.key and (":" .. s.key)) or (s.how and (":" .. s.how)) or "")
+        end
+        t.eq(kinds, { "travel", "buy:16072", "buy:12207", "buy:2447", "buy:7974", "buy:8932", "level", "rank:book",
+            "level", "rank:quest", "level" })
+        local read, quest = plan.steps[8], plan.steps[10]
+        t.eq({ read.where, read.gold, read.depends }, { "bags", 0, { 7, 2 } }, "read the book bought at step 2")
+        t.eq({ quest.where, quest.gold, quest.items }, { "quest", 0,
+            { { itemId = 7974, qty = 10 }, { itemId = 8932, qty = 20 }, { itemId = 12207, qty = 12 } } })
+    end)
+
     t.it("two transmutes in one cooldown category never share a plan", function()
         local ns, data = t.fresh()
         data.recipes["17559"] = { 12360, 1, { ["12359"] = 2 }, 171, 275, 290, 82800, 310 } -- a made-up second one

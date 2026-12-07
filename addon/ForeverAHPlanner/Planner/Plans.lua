@@ -610,19 +610,54 @@ local function learnStepFor(l, buyIndex, after)
         level = l.level, gold = 0, depends = depends }
 end
 
---- Level steps for `path` (Leveling.Path): one per stretch between recipes learned on the way,
---- each followed by learning the next. `buyOf[spellId]` is the step buying a recipe item;
---- `needs` the reagent buy steps. Returns the last step's index.
-local function addLevelSteps(add, path, buyOf, needs, after)
-    local learns = {}
-    for _, l in ipairs(path.learn) do
-        learns[#learns + 1] = l
+--- The key of the step buying a rank's book (`buyOf`).
+local function rankKey(r)
+    return "rank:" .. r.skillLine .. ":" .. r.tier
+end
+
+--- A Rank step (a Leveling.Path `ranks` entry), after `after`: train it (paid at the trainer),
+--- read its book (bought on the AH, `buyIndex`, or from its vendor, paid there), or do its
+--- quest (its items bought with the reagents). Done when the profession's maximum reaches `to`.
+local function rankStepFor(r, buyIndex, after)
+    local depends = { after }
+    depends[#depends + 1] = buyIndex
+    local items
+    if r.items then
+        items = {}
+        for key, it in pairs(r.items) do
+            items[#items + 1] = { itemId = tonumber(key), qty = it.units }
+        end
+        table.sort(items, function(a, b) return a.itemId < b.itemId end)
     end
-    table.sort(learns, function(a, b) return a.at < b.at end)
+    local where = r.how == "trainer" and "trainer" or r.how == "quest" and "quest" or r.fromAH and "bags" or "vendor"
+    local paidThere = r.how == "trainer" or (r.how == "book" and not r.fromAH)
+    return { type = "rank", where = where, how = r.how, skillLine = r.skillLine, tier = r.tier, from = r.at,
+        to = r.to, qty = 1, itemId = r.itemId, price = r.price, costKnown = r.known, level = r.level, items = items,
+        gold = paidThere and -r.price or 0, depends = depends }
+end
+
+--- Level steps for `path` (Leveling.Path): one per stretch between recipes learned and ranks
+--- gained on the way, each followed by learning the next recipe or gaining the next rank (a
+--- rank first when both fall at one skill). `buyOf[spellId]` is the step buying a recipe item,
+--- `buyOf[rankKey(r)]` a rank's book; `needs` the reagent buy steps. Returns the last step's index.
+local function addLevelSteps(add, path, buyOf, needs, after)
+    local events = {}
+    for _, r in ipairs(path.ranks or {}) do
+        events[#events + 1] = { at = r.at, rank = r, order = r.tier }
+    end
+    for _, l in ipairs(path.learn) do
+        events[#events + 1] = { at = l.at, learn = l, order = 10 + l.spellId }
+    end
+    table.sort(events, function(a, b)
+        if a.at ~= b.at then
+            return a.at < b.at
+        end
+        return a.order < b.order
+    end)
     local bounds = { path.from }
-    for _, l in ipairs(learns) do
-        if l.at > bounds[#bounds] then
-            bounds[#bounds + 1] = l.at
+    for _, e in ipairs(events) do
+        if e.at > bounds[#bounds] then
+            bounds[#bounds + 1] = e.at
         end
     end
     bounds[#bounds + 1] = path.to
@@ -630,8 +665,13 @@ local function addLevelSteps(add, path, buyOf, needs, after)
     local li = 1
     for b = 1, #bounds - 1 do
         local from, to = bounds[b], bounds[b + 1]
-        while learns[li] and learns[li].at <= from do
-            last = add(learnStepFor(learns[li], buyOf[learns[li].spellId], last))
+        while events[li] and events[li].at <= from do
+            local e = events[li]
+            if e.rank then
+                last = add(rankStepFor(e.rank, buyOf[rankKey(e.rank)], last))
+            else
+                last = add(learnStepFor(e.learn, buyOf[e.learn.spellId], last))
+            end
             li = li + 1
         end
         local segments = {}
@@ -674,11 +714,16 @@ local function investSteps(plan)
         end
     end
     -- What the AH must sell: recipes (simple and leveling ones) and leveling reagents.
-    local recipeBuys, reagents, reagentOrder, vendorItems, vendorOrder = {}, {}, {}, {}, {}
+    local recipeBuys, reagents, reagentOrder, vendorItems, vendorOrder, rankBuys = {}, {}, {}, {}, {}, {}
     for _, c in ipairs(fromAH) do
         recipeBuys[#recipeBuys + 1] = c.learn
     end
     for _, c in ipairs(bundles) do
+        for _, r in ipairs(c.leveling.ranks or {}) do
+            if r.fromAH then
+                rankBuys[#rankBuys + 1] = r
+            end
+        end
         for _, l in ipairs(c.leveling.learn) do
             if not l.trainer then
                 recipeBuys[#recipeBuys + 1] = l
@@ -707,8 +752,14 @@ local function investSteps(plan)
     end
     local buyOf, reagentSteps = {}, {}
     local after
-    if #recipeBuys > 0 or #reagentOrder > 0 then
+    if #recipeBuys > 0 or #reagentOrder > 0 or #rankBuys > 0 then
         after = add({ type = "travel", where = "own", start = true, gold = 0 })
+        -- A rank's book: worth up to the AH stretch over its vendor's price (else the vendor).
+        for _, r in ipairs(rankBuys) do
+            buyOf[rankKey(r)] = add({ type = "buy", where = "own", key = r.key, itemId = r.itemId, qty = 1,
+                price = math.max(r.price, ns.Ranks.BOOK_AH_STRETCH * (r.vendorPrice or r.price)), avgBuy = r.price,
+                gold = -r.price, rank = r.tier })
+        end
         for _, l in ipairs(recipeBuys) do
             buyOf[l.spellId] = add({ type = "buy", where = "own", key = l.key, itemId = l.itemId, qty = 1,
                 price = l.maxBuy or math.floor(ns.Candidates.RECIPE_STRETCH * l.price), avgBuy = l.price, gold = -l.price,
@@ -755,6 +806,13 @@ function Plans.LevelPlan(path, title)
         riskLevel = "none" }
     plan.steps = investSteps({ actions = { { leveling = path } } })
     plan.mainRisk = "Skill-up chances are the community's formula, not Blizzard's"
+    for _, r in ipairs(path.ranks or {}) do
+        if not r.known then
+            plan.mainRisk = string.format("%s's training cost isn't known yet (counted as nothing): the trainer shows"
+                .. " it", r.name)
+            break
+        end
+    end
     return plan
 end
 
@@ -906,11 +964,30 @@ function Plans.BuildAll(env)
     return plans
 end
 
+--- The skill a profession is leveled to by default: its maximum, or once there, the next
+--- rank's maximum (at most `reach`, Leveling.Reach).
+function Plans.DefaultLevelTarget(rank, max, reach)
+    if rank < max then
+        return max
+    end
+    return math.min(reach, max + ns.Ranks.POINTS)
+end
+
+--- "; Artisan at 225 (quest)": the ranks a path gains, for one-line summaries.
+function Plans.RankNote(path)
+    local parts = {}
+    for _, r in ipairs(path.ranks or {}) do
+        parts[#parts + 1] = string.format("%s at %d (%s)", r.name, r.at, r.how)
+    end
+    return #parts > 0 and ("; " .. table.concat(parts, ", ")) or ""
+end
+
 --- The Leveling tab's plan: a line per crafting profession (`professions`: { skillLine, name,
 --- rank, max, path summary or why not }) and the path for the selected one (env.levelSkillLine,
---- else the first that can still level) to env.levelTarget (0 or more than the maximum: the
---- maximum), laid out like /fahp level's (Plans.LevelPlan). Its steps are empty, with mainRisk
---- saying why, when nothing can be planned.
+--- else the first that can still level) to env.levelTarget (0: Plans.DefaultLevelTarget; more
+--- than the next ranks reach: as far as they do), laid out like /fahp level's
+--- (Plans.LevelPlan), gaining ranks on the way. Its steps are empty, with mainRisk saying why,
+--- when nothing can be planned.
 function Plans.Leveling(env)
     local ctx = ns.Candidates.Context(env.data, env.own, env.neutral, Plans.INVEST_DAYS, env)
     local money = ns.DataFile.FormatMoneyShort
@@ -920,15 +997,18 @@ function Plans.Leveling(env)
         local rank = env.professions and env.professions[sl]
         local max = env.professionMax and env.professionMax[sl] or p.max
         local line = { skillLine = sl, name = p.name, rank = rank or p.rank, max = max }
+        local reach, why = ns.Leveling.Reach(ctx, sl)
+        reach = reach or max
         if not rank then
             line.text = "open its window once so plans know your recipes"
-        elseif rank >= max then
-            line.text = string.format("at its maximum (%d): train the next rank to go on", max)
+        elseif rank >= reach then
+            line.text = rank >= ns.Ranks.TOP and string.format("at the top (%d)", rank)
+                or string.format("at its maximum (%d): %s", max, why or "no next rank known")
         else
             local selected = sl == env.levelSkillLine
-            local to = max
+            local to = Plans.DefaultLevelTarget(rank, max, reach)
             if selected and (env.levelTarget or 0) > rank then
-                to = math.min(env.levelTarget, max)
+                to = math.min(env.levelTarget, reach)
             end
             local path, stuck = ns.Leveling.Path(ctx, sl, rank, to)
             local short
@@ -939,8 +1019,8 @@ function Plans.Leveling(env)
             end
             line.path, line.to = path, to
             if path then
-                line.text = string.format("to %d: about %d casts, %s %s%s", to, path.casts,
-                    path.cost >= 0 and "costs" or "makes", money(math.abs(path.cost)),
+                line.text = string.format("to %d: about %d casts, %s %s%s%s", to, path.casts,
+                    path.cost >= 0 and "costs" or "makes", money(math.abs(path.cost)), Plans.RankNote(path),
                     short and string.format(" (no recipe you know or have seen gives a point past %d)", short) or "")
                 firstLine = firstLine or line
             else
@@ -964,6 +1044,9 @@ function Plans.Leveling(env)
                 or ("Comes out about " .. money(-chosen.path.cost) .. " ahead"),
             learned > 0 and string.format("Learns %d recipe%s on the way", learned, learned == 1 and "" or "s") or nil,
         }
+        for _, r in ipairs(chosen.path.ranks or {}) do
+            table.insert(plan.strengths, #plan.strengths + 1, string.format("Gains %s at %d", r.name, r.at))
+        end
         plan.path = chosen.path
     else
         plan = { actions = {}, steps = {}, profit = 0, risk = 0, capital = 0, minutes = 0, days = 0, goldDays = 0,

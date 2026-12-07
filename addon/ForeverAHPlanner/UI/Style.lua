@@ -18,6 +18,7 @@ Style.ACTION_COLORS = {
     learn = "ffffd100", -- gold: an investment
     train = "ffffd100",
     level = "ff40e0d0", -- turquoise, like Craft
+    rank = "ffffd100", -- gold: an investment, like Learn and Train
 }
 Style.ACTION_WORDS = { buy = "Buy", vendorbuy = "Buy", post = "Post", vendor = "Sell", travel = "Go", craft = "Craft",
     collect = "Get", learn = "Learn", train = "Train", level = "Level" } -- "Collect" didn't fit the plan window's action column
@@ -202,6 +203,56 @@ function Style.PaybackText(step)
         DataFile.FormatMoneyShort(step.perDay or 0), days and ("; pays for itself in " .. days) or "")
 end
 
+-- A Rank step's action word, by how the rank is gained.
+local RANK_WORDS = { trainer = "Train", book = "Read", quest = "Quest" }
+
+--- A Rank step's action word ("Train", "Read", "Quest") in the action's color.
+function Style.RankAction(step)
+    return Style.Action("rank", RANK_WORDS[step.how] or "Rank")
+end
+
+--- "Artisan Cooking": the rank a Rank step gains.
+function Style.RankName(step)
+    return (ns.Ranks.NAMES[step.tier] or "Next rank") .. " " .. Style.ProfessionName(step.skillLine)
+end
+
+--- Where a Rank step is done, for your faction (nil: any trainer of the profession), and its
+--- rule (Ranks.RULES: quest, note, item).
+function Style.RankWhere(step)
+    local rule = ns.Ranks.RULES[step.skillLine] and ns.Ranks.RULES[step.skillLine][step.tier]
+    return ns.Ranks.Where(rule, Compat.PlayerFaction()), rule or {}
+end
+
+--- A Rank step's cost: its coins, or "cost not seen yet" (a trainer not visited).
+function Style.RankCost(step)
+    if step.costKnown == false then
+        return "cost not seen yet"
+    end
+    return money(step.price or 0)
+end
+
+--- One Rank step as text (opts.links: item links).
+local function rankText(step, opts)
+    local where, rule = Style.RankWhere(step)
+    local name = Style.RankName(step)
+    if step.how == "trainer" then
+        return string.format("%s %s at %s  %s", Style.RankAction(step), name,
+            where or ("your " .. Style.ProfessionName(step.skillLine) .. " trainer"),
+            Style.Gray(string.format("(%s; up to %d)", Style.RankCost(step), step.to)))
+    elseif step.how == "book" then
+        local book = Style.ItemText(step.itemId, opts.links)
+        if step.where == "bags" then
+            return string.format("%s %s for %s  %s", Style.RankAction(step), book, name,
+                Style.Gray("(right-click it in your bags; up to " .. step.to .. ")"))
+        end
+        return string.format("%s %s for %s  %s", Style.RankAction(step), book, name,
+            Style.Gray(string.format("(buy it from %s for %s; up to %d)", where or "its vendor",
+                plainMoney(step.price or 0), step.to)))
+    end
+    return string.format("%s %s for %s  %s", Style.RankAction(step), rule.quest or "the rank's quest", name,
+        Style.Gray(string.format("(%s; level %d; up to %d)", where or "?", step.level or 0, step.to)))
+end
+
 --- One step as text, its action word colored. opts.links: item links instead of names (chat
 --- and the step panel); opts.travelMinutes: the planned round trip, shown on the trip step.
 function Style.StepText(step, opts)
@@ -216,6 +267,8 @@ function Style.StepText(step, opts)
         return string.format("%s %s from %d to %d  %s", Style.Action("level"), Style.ProfessionName(step.skillLine),
             step.from, step.to, Style.Gray(string.format("(about %d casts%s)", casts,
                 first and (", starting with " .. Style.RecipeName(first.spellId, first.itemId)) or "")))
+    elseif step.type == "rank" then
+        return rankText(step, opts)
     elseif step.type == "train" then
         return string.format("%s %s at your %s trainer for %s", Style.Action("train"), Style.RecipeName(step.spellId),
             Style.ProfessionName(step.skillLine), money(step.price or 0))

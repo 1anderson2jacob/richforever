@@ -31,7 +31,8 @@ local function defaults()
         -- scan requested (the AH allows one per 15 minutes).
         scans = {},
         -- Profession trainers seen (2d part 2), account-wide, per skill line: { name, at,
-        -- recipes = { [spellId] = { cost, level } }, rank = { name, cost, level } }.
+        -- recipes = { [spellId] = { cost, level } }, ranks = { [tier] = { cost, skill, level } } }
+        -- (readings before 6 Dec 2026 may have one `rank` = { name, cost, level } instead).
         trainers = {},
     }
 end
@@ -478,7 +479,7 @@ function ns.BuildPlans(force)
         tostring(ownAt), tostring(neutralAt),
         table.concat(skipKeys, ","), tostring(ns.Detect.version), table.concat(reserveKeys, ","),
         table.concat(readyKeys, ","),
-        Compat.PlayerMoney(), settings.goldTargetCopper, settings.windowDays, settings.maxCapitalCopper,
+        Compat.PlayerMoney(), tostring(Compat.PlayerLevel()), settings.goldTargetCopper, settings.windowDays, settings.maxCapitalCopper,
         settings.timeBudgetMinutes, settings.travelMinutes, settings.paybackDays, settings.levelSkillLine,
         settings.levelTarget }, "|")
     if not force and key == lastKey and lastResult then
@@ -507,6 +508,9 @@ function ns.BuildPlans(force)
         professions = ns.Holdings.ProfessionRanks(state),
         professionMax = select(2, ns.Holdings.ProfessionRanks(state)),
         trainers = ns.Holdings.TrainerRecipes(ForeverAHPlannerDB.trainers),
+        rankCosts = ns.Holdings.RankCosts(ForeverAHPlannerDB.trainers),
+        playerLevel = Compat.PlayerLevel(),
+        faction = Compat.PlayerFaction(),
         professionList = craftingProfessions(state, data),
         levelSkillLine = settings.levelSkillLine,
         levelTarget = settings.levelTarget,
@@ -673,16 +677,20 @@ local function levelCommand(arg)
         return
     end
     local rank, max = env.professions[sl], env.professionMax[sl] or prof.max
-    target = target or max
-    if target > max then
-        Compat.Print(string.format("%s stops at %d until you train the next rank; planning to %d.", prof.name, max, max))
-        target = max
+    local ctx = ns.Candidates.Context(env.data, env.own, env.neutral, ns.Plans.INVEST_DAYS, env)
+    local reach, why = ns.Leveling.Reach(ctx, sl)
+    reach = reach or max
+    target = target or ns.Plans.DefaultLevelTarget(rank, max, reach)
+    if target > reach then
+        Compat.Print(string.format("%s stops at %d (%s); planning to %d.", prof.name, reach,
+            why or "no next rank known", reach))
+        target = reach
     end
     if target <= rank then
-        Compat.Print(string.format("%s is already at %d.", prof.name, rank))
+        Compat.Print(string.format("%s is already at %d%s.", prof.name, rank,
+            rank >= reach and why and (" (" .. why .. ")") or ""))
         return
     end
-    local ctx = ns.Candidates.Context(env.data, env.own, env.neutral, ns.Plans.INVEST_DAYS, env)
     local path, stuck = ns.Leveling.Path(ctx, sl, rank, target)
     if not path then
         Compat.Print(string.format("No recipe you know or have seen can give %s points at %d. Visit its trainer"
@@ -700,6 +708,10 @@ local function levelCommand(arg)
     for _, l in ipairs(path.learn) do
         Compat.Print(string.format("  learn %s at %d (%s, %s)", ns.Style.RecipeName(l.spellId, l.itemId), l.at,
             l.trainer and "trainer" or "AH", money(l.price)))
+    end
+    for _, r in ipairs(path.ranks or {}) do
+        Compat.Print(string.format("  at %d: %s, %s", r.at, ns.Ranks.HowText(r, prof.name, r.itemId
+            and Compat.ItemName(r.itemId)), r.known and money(r.price) or "cost not seen yet"))
     end
     -- The Leveling tab shows the same path (with Follow); Replan there rebuilds it.
     ns.SelectLevelProfession(sl)

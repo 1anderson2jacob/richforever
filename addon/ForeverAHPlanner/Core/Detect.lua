@@ -158,10 +158,16 @@ function Detect.ReadTrainer()
         if reading.filters.unavailable == false then
             note = " Tick 'Unavailable' in the trainer's filter to record the recipes you can't learn yet too."
         end
-        Compat.Print(string.format("Recorded the %s trainer: %d recipes with their cost and skill%s.%s",
+        local ranks = {}
+        for _, r in ipairs(saved.ranks or {}) do
+            ranks[#ranks + 1] = string.format("%s for %s", ns.Ranks.NAMES[r.tier] or "a rank",
+                ns.DataFile.FormatMoneyShort(r.cost))
+        end
+        Compat.Print(string.format("Recorded the %s trainer: %d recipes with their cost and skill%s%s.%s",
             tostring(saved.name or "profession"), saved.matched,
             #saved.unmatched + #saved.unclear > 0
-                and string.format(" (%d not matched)", #saved.unmatched + #saved.unclear) or "", note))
+                and string.format(" (%d not matched)", #saved.unmatched + #saved.unclear) or "",
+            #ranks > 0 and (", and the rank " .. table.concat(ranks, ", ")) or "", note))
     end
     return true
 end

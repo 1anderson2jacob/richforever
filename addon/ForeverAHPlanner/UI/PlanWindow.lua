@@ -156,6 +156,19 @@ local function detailLines(step, travelMinutes)
                 Style.RecipeName(sg.spellId, sg.itemId), sg.casts))
         end
         lines[#lines + 1] = gray("Casts are expected counts: luck changes them. The step follows your real skill.")
+    elseif step.type == "rank" then
+        local _, rule = Style.RankWhere(step)
+        if rule.note then
+            lines[#lines + 1] = gray(rule.note .. ".")
+        end
+        for _, it in ipairs(step.items or {}) do
+            lines[#lines + 1] = gray(it.qty .. " x " .. Style.ItemText(it.itemId))
+        end
+        if step.costKnown == false then
+            lines[#lines + 1] = gray("Its cost isn't known until you see it at the trainer; counted as nothing.")
+        end
+        lines[#lines + 1] = gray(string.format("Raises your %s maximum from %d to %d. Done when it has.",
+            Style.ProfessionName(step.skillLine), step.from or 0, step.to))
     elseif step.type == "train" then
         lines[#lines + 1] = gray(Style.PaybackText(step))
         lines[#lines + 1] = gray("Your " .. Style.ProfessionName(step.skillLine) .. " trainer teaches it (cost as recorded"
@@ -270,8 +283,10 @@ local function fillRow(row, entry, run, current)
         row.heading:SetText(Style.TravelText(s) .. (s.status == "skipped" and gray("  skipped") or ""))
         return
     end
-    row.action:SetText(Style.Action(s.type))
-    if s.type == "level" then
+    row.action:SetText(s.type == "rank" and Style.RankAction(s) or Style.Action(s.type))
+    if s.type == "rank" then
+        row.item:SetText(string.format("%s %s", Style.RankName(s), gray("to " .. s.to)))
+    elseif s.type == "level" then
         row.item:SetText(string.format("%s %d to %d", Style.ProfessionName(s.skillLine), s.from, s.to))
     elseif s.type == "learn" or s.type == "train" then
         row.item:SetText(Style.RecipeName(s.spellId, s.type == "learn" and s.itemId or nil))
@@ -284,7 +299,9 @@ local function fillRow(row, entry, run, current)
     else
         row.item:SetText(string.format("%d x %s", s.qty, Style.ItemText(s.itemId)))
     end
-    if s.price then
+    if s.type == "rank" and s.costKnown == false then
+        row.price:SetText(gray("not seen"))
+    elseif s.price then
         row.price:SetText(Style.Money(s.price))
     end
     if s.risk then
@@ -300,6 +317,8 @@ local function fillRow(row, entry, run, current)
         row.extra:SetText(gray((s.hours or 24) .. " h"))
     elseif s.type == "vendorbuy" then
         row.extra:SetText(gray("vendor"))
+    elseif s.type == "rank" then
+        row.extra:SetText(gray(s.how == "book" and s.where == "vendor" and "vendor" or s.how))
     elseif s.type == "vendor" then
         row.extra:SetText(gray("each"))
     elseif s.type == "level" then

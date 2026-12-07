@@ -125,11 +125,18 @@ return function(t)
             { name = "Transmute: Arcanite", type = "unavailable", cost = 50000, skill = "Alchemy", level = 275 },
             { name = "Artisan Alchemy", type = "available", cost = 500000, skill = "Alchemy", level = 225, step = true },
             { name = "Elixir of Something New", type = "available", cost = 300, skill = "Alchemy", level = 40 },
+            -- A rank listed among the services: named after the profession, as rank spells are.
+            { name = "Alchemy", type = "used", cost = 10000, skill = "Alchemy", level = 125, charLevel = 20 },
         } }
         local saved = H.SaveTrainer(trainers, data, reading, index, 1000)
         t.eq({ saved.skillLine, saved.name, saved.matched, saved.unmatched }, { 171, "Alchemy", 2, { "Elixir of Something New" } })
         t.eq(trainers[171].recipes, { [2330] = { cost = 100, level = 1 }, [17187] = { cost = 50000, level = 275 } })
-        t.eq(trainers[171].rank, { name = "Artisan Alchemy", cost = 500000, level = 225 })
+        t.eq(trainers[171].ranks, { [4] = { cost = 500000, skill = 225 }, [3] = { cost = 10000, skill = 125, level = 20 } })
+        t.eq(saved.ranks, { { tier = 4, cost = 500000 }, { tier = 3, cost = 10000 } })
+        t.eq(H.RankCosts(trainers), { [171] = { [3] = 10000, [4] = 500000 } })
+        t.eq(H.RankCosts({ [185] = { recipes = {}, rank = { name = "Cooking", cost = 700, level = 50 } } }),
+            { [185] = { [2] = 700 } }, "a reading from before ranks were kept per tier")
+        t.eq(ns.Ranks.TierOfService({ subtext = "Journeyman", level = 0 }), 2, "the subtext names the rank")
         -- Another visit adds to it; a class trainer (nothing matches) records nothing.
         H.SaveTrainer(trainers, data, { services = { { name = "Coarse Dynamite", cost = 60, level = 90 } } }, index, 2000)
         t.eq(trainers[202].recipes[3931], { cost = 60, level = 90 })

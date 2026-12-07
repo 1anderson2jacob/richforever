@@ -77,7 +77,8 @@ end
 --- held (Holdings.Merge), reserve ({ [key] = units the followed plan already sells }), known
 --- (recipe spell ids), ready ({ [spellId] = false } for recipes on cooldown, wait unknown),
 --- professions ({ [skillLine] = rank } for professions whose known recipes were read: 2d part 2),
---- trainers ({ [spellId] = { cost, level } } recorded at trainers: 2d part 2),
+--- trainers ({ [spellId] = { cost, level } } recorded at trainers: 2d part 2), rankCosts
+--- ({ [skillLine] = { [tier] = copper } } recorded at trainers), playerLevel and faction (ranks),
 --- readyAt ({ [spellId] = time } for recipes on cooldown) with now, sessionMinutes (cooldown
 --- casts), historyDays and learningDays (the sell cap shrinks while learning), skip (buys left
 --- out).
@@ -111,6 +112,9 @@ function Candidates.Context(data, own, neutral, days, opts)
         professions = opts.professions or {},
         professionMax = opts.professionMax or {},
         trainers = opts.trainers or {},
+        rankCosts = opts.rankCosts or {},
+        playerLevel = opts.playerLevel,
+        faction = opts.faction,
         capScale = ns.Market.LearningScale(opts.historyDays, opts.learningDays),
         skip = opts.skip or {},
     }

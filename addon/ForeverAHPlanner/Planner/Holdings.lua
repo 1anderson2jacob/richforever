@@ -288,10 +288,12 @@ end
 --- Record a trainer's services (Compat.TrainerServices) in `trainers` (account-wide, keyed by
 --- skill line). The profession is the one most of the matched recipes belong to; a name shared
 --- by recipes of several professions takes that one. A reading adds to what earlier visits saw
---- (another city's trainer may list more). The profession's next rank (the "step" service) is
---- kept as `rank` { name, cost, level }. `known` ({ [spellId] = true }, optional) settles names
+--- (another city's trainer may list more). A profession rank (the "step" service, or a service
+--- named after the profession it needs, as rank spells are) is kept per rank in `ranks`
+--- ({ [tier] = { cost, skill, level (character) } }, Ranks.TierOfService) and listed in the
+--- result's `ranks`. `known` ({ [spellId] = true }, optional) settles names
 --- two recipes share. Returns { skillLine, name, matched, unmatched = { names }, unclear =
---- { names } }, or nil when nothing matched (a class trainer, a profession without recipes in the
+--- { names }, ranks = { { tier, cost } } }, or nil when nothing matched (a class trainer, a profession without recipes in the
 --- data file).
 function Holdings.SaveTrainer(trainers, data, reading, index, now, known)
     local votes, best, bestVotes = {}, nil, 0
@@ -312,22 +314,45 @@ function Holdings.SaveTrainer(trainers, data, reading, index, now, known)
     local t = trainers[best] or { recipes = {} }
     trainers[best] = t
     t.at = now
-    local matched, unmatched, unclear = 0, {}, {}
+    local matched, unmatched, unclear, ranks = 0, {}, {}, {}
     for _, sv in ipairs(reading.services) do
         local spellId, isUnclear = serviceSpell(data, index, best, sv, known)
         if spellId then
             t.recipes[spellId] = { cost = sv.cost, level = sv.level }
             matched = matched + 1
             t.name = t.name or sv.skill
-        elseif sv.step then
-            t.rank = { name = sv.name, cost = sv.cost, level = sv.level }
+        elseif sv.step or (sv.skill and sv.name == sv.skill) then
+            local tier = ns.Ranks.TierOfService(sv)
+            t.ranks = t.ranks or {}
+            t.ranks[tier] = { cost = sv.cost, skill = sv.level, level = sv.charLevel }
+            ranks[#ranks + 1] = { tier = tier, cost = sv.cost }
         elseif isUnclear then
             unclear[#unclear + 1] = sv.name
         else
             unmatched[#unmatched + 1] = sv.name
         end
     end
-    return { skillLine = best, name = t.name, matched = matched, unmatched = unmatched, unclear = unclear }
+    return { skillLine = best, name = t.name, matched = matched, unmatched = unmatched, unclear = unclear,
+        ranks = ranks }
+end
+
+--- Rank costs recorded at trainers: { [skillLine] = { [tier] = copper } }. Readings from before
+--- ranks were kept per tier (`rank` = { name, cost, level }) count by the skill they need.
+function Holdings.RankCosts(trainers)
+    local out = {}
+    for skillLine, t in pairs(trainers or {}) do
+        local costs = {}
+        if t.rank and t.rank.cost then
+            costs[ns.Ranks.TierOfService({ level = t.rank.level })] = t.rank.cost
+        end
+        for tier, e in pairs(t.ranks or {}) do
+            costs[tier] = e.cost
+        end
+        if next(costs) then
+            out[tonumber(skillLine) or skillLine] = costs
+        end
+    end
+    return out
 end
 
 --- Every recipe recorded at a trainer: { [spellId] = { cost, level } } (the cheapest, when two
