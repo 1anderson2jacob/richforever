@@ -9,6 +9,7 @@
 -- luacheck: globals GetInboxItemLink GetProfessions GetProfessionInfo
 -- luacheck: globals GetNumTrainerServices GetTrainerServiceInfo GetTrainerServiceCost GetTrainerServiceSkillReq
 -- luacheck: globals GetTrainerServiceTypeFilter GetTrainerServiceStepIndex IsTradeskillTrainer debugprofilestop
+-- luacheck: globals C_Map C_AddOns ShortestPathForever
 
 return function(t)
     local function readToc()
@@ -83,7 +84,9 @@ return function(t)
     -- What the stubbed client shows: bag counts, the auctioneer's faction, loaded listings.
     local world
 
-    local function setup(money)
+    --- opts.noTravel: Shortest Path Forever isn't installed.
+    local function setup(money, opts)
+        opts = opts or {}
         frames = {}
         local chat = {}
         world = { bags = {}, npc = nil, results = {}, replicate = {}, loaded = {},
@@ -266,6 +269,24 @@ return function(t)
         -- flaky "a Later heading" failure, 7 Dec 2026). The slicing test forces slices itself.
         debugprofilestop = function() return 0 end
         C_UI = { Reload = function() world.reloaded = true end }
+        -- Location-aware planning: world.pos = { map, x, y } where you stand (nil: unknown, so
+        -- nothing is recorded), world.mapNames[map]; Shortest Path Forever (unless
+        -- opts.noTravel) answers world.seconds(fromMap, fromX, fromY, toMap, toX, toY), else 300.
+        C_Map = {
+            GetBestMapForUnit = function() return world.pos and world.pos.map end,
+            GetPlayerMapPosition = function()
+                return world.pos and { GetXY = function() return world.pos.x, world.pos.y end }
+            end,
+            GetMapInfo = function(map) return { name = world.mapNames and world.mapNames[map] or ("Map " .. map) } end,
+        }
+        C_AddOns = { GetAddOnMetadata = function(_, field) return field == "Version" and "1.54.2" or nil end }
+        ShortestPathForever = not opts.noTravel and { API = { version = 2, minor = 16, Estimate = function(...)
+            world.estimates = (world.estimates or 0) + 1
+            if world.seconds then
+                return world.seconds(...)
+            end
+            return 300
+        end } } or nil
         -- The open trainer (2d part 2): world.trainer = { tradeskill, filters = { [type] = shown },
         -- services = { { name, type, cost, skill, level } }, step = index }.
         local function service(i)
@@ -1148,6 +1169,92 @@ return function(t)
         clickSettings()
         t.eq(control("Travel to a Blackwater AH").checked, true)
         t.eq(control("Most gold to tie up").text, "25")
+    end)
+
+    --- The Settings tab's Travel times row: its status text and its link box.
+    local function travelRow()
+        local fs = find("FontString", function(f) return f.text == "Travel times" end)
+        t.truthy(fs, "the Travel times row")
+        local text = find("FontString", function(f) return f.parent == fs.parent and f ~= fs end)
+        local link = find("EditBox", function(f) return f.parent == fs.parent end)
+        return plain(text.text or ""), link
+    end
+
+    t.it("without Shortest Path Forever, says once where to get it, and shows the link in Settings", function()
+        local ns, chat = setup(100 * 10000, { noTravel = true })
+        t.eq(#chat, 1)
+        t.truthy(chat[1]:find("Shortest Path Forever") and chat[1]:find("curseforge.com", 1, true), chat[1])
+        fire("PLAYER_LOGIN") -- a relog: not again
+        t.eq(#chat, 1)
+        SlashCmdList.FOREVERAHPLANNER("status")
+        t.truthy(chatHas(chat, "isn't installed"))
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        clickSettings()
+        local text, link = travelRow()
+        t.truthy(text:find("Not installed"), text)
+        t.eq({ link.shown ~= false, link.text }, { true, ns.Compat.TRAVEL_URL })
+        -- Typing in the box puts the link back (it's there to copy).
+        link.text = "oops"
+        link.scripts.OnTextChanged(link, true)
+        t.eq(link.text, ns.Compat.TRAVEL_URL)
+        -- Plans count the settings' round trip.
+        local most = ns.BuildPlans().plans.most
+        for _, s in ipairs(most.steps) do
+            t.truthy(not s.estimated, "no estimates without it")
+        end
+    end)
+
+    t.it("records each auction house as it opens, and plans time trips from where you stand", function()
+        local ns, chat = setup(100 * 10000)
+        t.eq(#chat, 0)
+        world.mapNames = { [1453] = "Stormwind City", [1446] = "Tanaris" }
+        -- Seconds by destination map: Stormwind 15 min from you, Gadgetzan 1, 10 between them.
+        world.seconds = function(fromMap, _, _, toMap)
+            if fromMap == "player" then
+                return toMap == 1453 and 900 or 60
+            end
+            return 600
+        end
+        world.pos = { map = 1446, x = 0.52, y = 0.28 }
+        world.npc = "goblin"
+        fire("AUCTION_HOUSE_SHOW")
+        t.truthy(chatHas(chat, "Recorded the Blackwater AH in Tanaris, for travel times"), chat[#chat])
+        fire("AUCTION_HOUSE_CLOSED")
+        world.pos = { map = 1453, x = 0.61, y = 0.70 }
+        world.npc = "Alliance"
+        fire("AUCTION_HOUSE_SHOW")
+        t.truthy(chatHas(chat, "Recorded the Alliance AH in Stormwind City"))
+        fire("AUCTION_HOUSE_CLOSED")
+        local said = #chat
+        fire("AUCTION_HOUSE_SHOW") -- the same one again: nothing new
+        t.eq(#chat, said)
+        fire("AUCTION_HOUSE_CLOSED")
+        t.eq(#ForeverAHPlannerDB.places.ah, 2)
+        -- The fixture's Deadline buys at home to sell at Blackwater: Stormwind, then Gadgetzan.
+        world.pos = { map = 1446, x = 0.5, y = 0.3 }
+        local most = ns.BuildPlans(true).plans.most
+        local trips = {}
+        for _, s in ipairs(most.steps) do
+            if s.type == "travel" then
+                trips[#trips + 1] = string.format("%s %s %d", s.where, s.place, s.minutes)
+                t.eq(s.estimated, true)
+            end
+        end
+        t.eq(trips, { "own Stormwind City 15", "neutral Tanaris 10" })
+        SlashCmdList.FOREVERAHPLANNER("plans chat")
+        t.truthy(chatHas(chat, "Go to the Alliance AH in Stormwind City  %(about 15 min%)"))
+        t.truthy(chatHas(chat, "Go to the Blackwater AH in Tanaris  %(about 10 min%)"))
+        -- Between the two AHs it's asked once; a rebuild asks only from where you stand.
+        local asked = world.estimates
+        ns.BuildPlans(true)
+        t.eq(world.estimates - asked, 2)
+        SlashCmdList.FOREVERAHPLANNER("status")
+        t.truthy(chatHas(chat, "AHs recorded: Tanaris %(Blackwater%), Stormwind City %(Alliance%)"))
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        clickSettings()
+        local text, link = travelRow()
+        t.truthy(text:find("Shortest Path Forever 1.54.2"), text)
+        t.eq(link.shown, false)
     end)
 
     t.it("every button in both windows has a hover description, except the self-explanatory ones", function()

@@ -699,4 +699,73 @@ function Compat.Print(msg)
     DEFAULT_CHAT_FRAME:AddMessage("|cff33ff99Forever AH Planner|r: " .. tostring(msg))
 end
 
+-- Location ------------------------------------------------------------------------------------
+
+--- Where you stand: { map (uiMapID), x, y (0-1 on that map), name (the map's) }, or nil (in an
+--- instance, on a loading screen, or a client without C_Map).
+function Compat.PlayerPosition()
+    if not (C_Map and C_Map.GetBestMapForUnit and C_Map.GetPlayerMapPosition) then
+        return nil
+    end
+    local map = C_Map.GetBestMapForUnit("player")
+    local pos = map and C_Map.GetPlayerMapPosition(map, "player")
+    if not pos then
+        return nil
+    end
+    local x, y = pos:GetXY()
+    if not x or not y or (x == 0 and y == 0) then
+        return nil
+    end
+    local info = C_Map.GetMapInfo and C_Map.GetMapInfo(map)
+    return { map = map, x = x, y = y, name = info and info.name or nil }
+end
+
+Compat.TRAVEL_ADDON = "ShortestPathForever"
+Compat.TRAVEL_URL = "https://www.curseforge.com/wow/addons/shortest-path-forever"
+
+--- Shortest Path Forever's API (an optional dependency: travel times), when a version we know
+--- (1 or 2) is loaded; else nil. Its code and data stay its own (GPL): we only call it.
+local function travelApi()
+    local spf = ShortestPathForever
+    local api = type(spf) == "table" and spf.API
+    if type(api) == "table" and (api.version == 1 or api.version == 2) and type(api.Estimate) == "function" then
+        return api
+    end
+    return nil
+end
+
+--- Whether Shortest Path Forever can give travel times, and its version ("1.54.2") when loaded.
+function Compat.TravelAvailable()
+    if not travelApi() then
+        return false
+    end
+    local version = C_AddOns and C_AddOns.GetAddOnMetadata
+        and C_AddOns.GetAddOnMetadata(Compat.TRAVEL_ADDON, "Version")
+    return true, version
+end
+
+--- Seconds to travel from `from` ({ map, x, y }; nil: where you stand, counting your hearthstone
+--- and portals) to `to`, by Shortest Path Forever. Nil and why when it can't say: "missing" (not
+--- installed), "combat", "loading" (try again), "unreachable", "invalid", "unavailable" (you're
+--- in an instance or on a taxi), "error".
+function Compat.TravelSeconds(from, to)
+    local api = travelApi()
+    if not api then
+        return nil, "missing"
+    end
+    local ok, seconds, why
+    if from then
+        ok, seconds, why = pcall(api.Estimate, from.map, from.x, from.y, to.map, to.x, to.y)
+    else
+        ok, seconds, why = pcall(api.Estimate, "player", nil, nil, to.map, to.x, to.y)
+    end
+    if not ok then
+        return nil, "error"
+    end
+    if type(seconds) ~= "number" then
+        return nil, why or "unreachable"
+    end
+    return seconds
+end
+
 return Compat

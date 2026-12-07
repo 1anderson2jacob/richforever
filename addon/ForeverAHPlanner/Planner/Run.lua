@@ -9,6 +9,7 @@ local Run = {}
 ns.Run = Run
 
 local COPY = { "type", "where", "key", "itemId", "qty", "price", "minPrice", "value", "avgBuy", "hours", "start",
+    "back", "place", "minutes", "estimated",
     "risk", "spellId", "perCraft", "makes", "cooldown", "reagents", "items", "reagent", "recurring", "readyAt",
     "teaches", "level", "perDay", "payback", "skillLine", "from", "to", "segments", "tier", "how", "costKnown", "rank",
     "castNo", "casts", "later" }
@@ -301,9 +302,9 @@ end
 
 --- Replace the followed plan with `plan`, rebuilt from current gold and data, keeping what you
 --- hold. A buy you started counts as bought (its sell steps shrink to what you got). Sell
---- steps (post, vendor) for items already bought carry over: those at your faction house and
---- vendor sales go first, Blackwater posts right after the new plan's trip there (a trip is
---- added when the new plan has none). Finished steps are dropped. Returns the new run and how
+--- steps (post, vendor) for items already bought carry over: each house's posts right after
+--- the new plan's first trip there (a trip is added at the end when it has none), vendor sales
+--- after its first trip. Finished steps are dropped. Returns the new run and how
 --- many steps carried over.
 function Run.Replan(old, plan, now)
     for _, s in ipairs(old.steps) do
@@ -313,7 +314,8 @@ function Run.Replan(old, plan, now)
             Run.Complete(old, s)
         end
     end
-    local home, away = {}, {}
+    -- Carried sales by where they happen: posts at each house, and vendor sales (anywhere).
+    local carried = { own = {}, neutral = {}, vendor = {} }
     for _, s in ipairs(old.steps) do
         if (s.type == "post" or s.type == "vendor") and s.status == "todo" and not Run.Blocker(old, s)
             and Run.Sellable(old, s) > s.done then
@@ -323,45 +325,48 @@ function Run.Replan(old, plan, now)
             end
             c.qty = Run.Sellable(old, s)
             c.depends, c.carried = {}, true -- its buy belongs to the old plan
-            if s.type == "post" and s.where == "neutral" then
-                away[#away + 1] = c
-            else
-                home[#home + 1] = c
-            end
+            local list = s.type == "vendor" and carried.vendor or (s.where == "neutral" and carried.neutral)
+                or carried.own
+            list[#list + 1] = c
         end
     end
     local new = Run.New(plan, now)
     local steps = {}
-    local first = 1
-    -- Up to and including the trip to your faction's AH (collecting from the bank or mailbox
-    -- may come first), then sell what you hold there.
-    for i, s in ipairs(new.steps) do
-        if s.start then
-            for j = 1, i do
-                steps[j] = new.steps[j]
-            end
-            first = i + 1
-            break
-        end
-    end
-    for _, c in ipairs(home) do
-        steps[#steps + 1] = c
-    end
-    local placed = #away == 0
-    for i = first, #new.steps do
-        local s = new.steps[i]
-        steps[#steps + 1] = s
-        if not placed and s.type == "travel" and s.where == "neutral" then
-            for _, c in ipairs(away) do
-                steps[#steps + 1] = c
-            end
-            placed = true
-        end
-    end
-    if not placed then
-        steps[#steps + 1] = { type = "travel", where = "neutral", status = "todo", done = 0, depends = {} }
-        for _, c in ipairs(away) do
+    local function put(list)
+        for _, c in ipairs(list) do
             steps[#steps + 1] = c
+        end
+    end
+    -- Each house's carried posts go right after the new plan's first trip there, vendor sales
+    -- after its first trip (any stop has a vendor nearby); before any step when it has no trip.
+    -- A house the new plan doesn't visit gets a trip at the end.
+    local placed = { own = #carried.own == 0, neutral = #carried.neutral == 0, vendor = #carried.vendor == 0 }
+    local trips = false
+    for _, s in ipairs(new.steps) do
+        trips = trips or s.type == "travel"
+    end
+    if not trips then
+        put(carried.own)
+        put(carried.vendor)
+        placed.vendor, placed.own = true, true
+    end
+    for _, s in ipairs(new.steps) do
+        steps[#steps + 1] = s
+        if s.type == "travel" then
+            if not placed[s.where] then
+                put(carried[s.where])
+                placed[s.where] = true
+            end
+            if not placed.vendor then
+                put(carried.vendor)
+                placed.vendor = true
+            end
+        end
+    end
+    for _, side in ipairs({ "own", "neutral" }) do
+        if not placed[side] then
+            steps[#steps + 1] = { type = "travel", where = side, status = "todo", done = 0, depends = {} }
+            put(carried[side])
         end
     end
     -- Renumber: the new plan's depends name its own step numbers; map them to the final ones.
@@ -378,7 +383,7 @@ function Run.Replan(old, plan, now)
         s.index = i
     end
     new.steps = steps
-    return new, #home + #away
+    return new, #carried.own + #carried.neutral + #carried.vendor
 end
 
 Run.MORE_GOLD = { share = 0.2, min = 10000 } -- "more gold than when it was made": +20% and +1g

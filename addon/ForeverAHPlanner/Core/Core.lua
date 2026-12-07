@@ -45,6 +45,12 @@ local function defaults()
         -- recipes = { [spellId] = { cost, level } }, ranks = { [tier] = { cost, skill, level } } }
         -- (readings before 6 Dec 2026 may have one `rank` = { name, cost, level } instead).
         trainers = {},
+        -- Places recorded where you stood as they opened (location-aware planning,
+        -- Planner/Travel.lua): ah = { { faction ("Alliance", "Horde", "Blackwater"), map, x, y,
+        -- name, at } }, bank = { ... } (no faction).
+        places = {},
+        -- One-time chat notices shown: { spf = true } (Shortest Path Forever not installed).
+        notices = {},
     }
 end
 
@@ -124,6 +130,7 @@ local function printStatus()
     if #scans > 0 then
         Compat.Print("AH scans in use: " .. table.concat(scans, "; ") .. ".")
     end
+    Compat.Print(ns.TravelStatus())
 end
 
 --- The house a scan at the open auction house belongs to: its key ("rp-alliance",
@@ -437,6 +444,84 @@ local lastKey, lastResult -- the last plans built, reused while nothing they dep
 --- { plans, env, own, footer } or { error = text }. Reuses the last plans while the data file,
 --- house, gold and settings are unchanged (opening the window must not rebuild); `force`
 --- (Replan) always rebuilds.
+--- One line on where travel times come from, and the auction houses recorded so far.
+function ns.TravelStatus()
+    local ok, version = Compat.TravelAvailable()
+    local names = {}
+    for _, p in ipairs(ForeverAHPlannerDB.places and ForeverAHPlannerDB.places.ah or {}) do
+        names[#names + 1] = string.format("%s (%s)", p.name or "?", p.faction or "?")
+    end
+    local recorded = #names > 0 and ("AHs recorded: " .. table.concat(names, ", ") .. ".")
+        or "No AH recorded yet: open each auctioneer once."
+    if ok then
+        return string.format("Travel times: Shortest Path Forever%s. %s", version and (" " .. version) or "", recorded)
+    end
+    return string.format("Travel times: Shortest Path Forever isn't installed, so a Blackwater trip counts the"
+        .. " settings tab's round trip. Get it at %s. %s", Compat.TRAVEL_URL, recorded)
+end
+
+-- Travel times (location-aware planning, Planner/Travel.lua) from Shortest Path Forever: from
+-- where you stand to each AH you've recorded, measured each build, and between your faction's
+-- AHs and the Blackwater ones, kept TRAVEL_KEEP seconds (they barely change). An estimate it
+-- hasn't cached may take a few milliseconds, so a sliced build gives the frame back after each
+-- (its author asks callers for at most one a frame).
+local TRAVEL_KEEP = 600
+local betweenKept = {} -- "map:x:y>map:x:y" -> { at, minutes }
+
+local function breathe()
+    local s = ns.slice
+    if s and coroutine.running() == s.co then
+        coroutine.yield()
+    end
+end
+
+--- env.travel (Planner/Travel.lua), or nil without Shortest Path Forever. `retry` is true when
+--- it was still loading: the plans are then built again next time.
+local function travelTable()
+    if not Compat.TravelAvailable() then
+        return nil, false
+    end
+    local places = ns.Travel.AuctionPlaces(ForeverAHPlannerDB.places, Compat.PlayerFaction())
+    local t = { source = "spf", places = places, here = {}, between = {} }
+    local retry = false
+    for _, p in ipairs(places) do
+        local seconds, why = Compat.TravelSeconds(nil, p)
+        t.here[p.id] = seconds and seconds / 60 or nil
+        retry = retry or why == "loading"
+        breathe()
+    end
+    local now = Compat.Now()
+    for _, a in ipairs(places) do
+        t.between[a.id] = {}
+        for _, b in ipairs(places) do
+            if a.side ~= b.side then
+                local key = string.format("%s:%.3f:%.3f>%s:%.3f:%.3f", a.map, a.x, a.y, b.map, b.x, b.y)
+                local kept = betweenKept[key]
+                if not kept or now - kept.at > TRAVEL_KEEP then
+                    local seconds, why = Compat.TravelSeconds(a, b)
+                    kept = { at = now, minutes = seconds and seconds / 60 or nil }
+                    if seconds then
+                        betweenKept[key] = kept
+                    end
+                    retry = retry or why == "loading"
+                    breathe()
+                end
+                t.between[a.id][b.id] = kept.minutes
+            end
+        end
+    end
+    return t, retry
+end
+
+--- Where you stand, coarsely (a twentieth of the map): plans are rebuilt when you've moved.
+local function positionKey()
+    local pos = Compat.PlayerPosition()
+    if not pos then
+        return "?"
+    end
+    return string.format("%s:%d:%d", tostring(pos.map), math.floor(pos.x * 20), math.floor(pos.y * 20))
+end
+
 function ns.BuildPlans(force)
     local own, neutral, check, err, ownAt, neutralAt = plannedHouses()
     if not check.ok then
@@ -494,10 +579,13 @@ function ns.BuildPlans(force)
         tostring(settings.riskQuickest), tostring(settings.riskMost),
         settings.timeBudgetMinutes, settings.travelMinutes, settings.paybackDays, settings.levelSkillLine,
         settings.levelTarget, settings.maxCapitalCopper, settings.minProfitCopper, tostring(settings.blackwater),
-        tostring(settings.stations), tostring(settings.useBank), tostring(settings.useBags) }, "|")
+        tostring(settings.stations), tostring(settings.useBank), tostring(settings.useBags),
+        tostring(Compat.TravelAvailable()), #(ForeverAHPlannerDB.places and ForeverAHPlannerDB.places.ah or {}),
+        positionKey() }, "|")
     if not force and key == lastKey and lastResult then
         return lastResult
     end
+    local travel, travelRetry = travelTable()
     local env = {
         data = data,
         own = own,
@@ -509,6 +597,7 @@ function ns.BuildPlans(force)
         riskCap = { quickest = settings.riskQuickest or "high", most = settings.riskMost or "high" },
         sessionMinutes = settings.timeBudgetMinutes,
         travelMinutes = settings.travelMinutes,
+        travel = travel,
         historyDays = data.historyDays or 0,
         learningDays = DataFile.LEARNING_DAYS,
         learning = check.learning,
@@ -545,7 +634,8 @@ function ns.BuildPlans(force)
     end
     parts[#parts + 1] = "gold " .. DataFile.FormatMoneyShort(env.gold)
     local footer = table.concat(parts, "  |  ")
-    lastKey = key
+    -- Shortest Path Forever still loading: build again next time rather than keep these.
+    lastKey = not travelRetry and key or nil
     lastResult = { plans = ns.Plans.BuildAll(env), env = env, own = own, footer = footer }
     return lastResult
 end
@@ -977,6 +1067,8 @@ frame:SetScript("OnEvent", function(self, event, arg1)
         end
         ForeverAHPlannerDB.scans = ForeverAHPlannerDB.scans or {} -- added with 2s
         ForeverAHPlannerDB.trainers = ForeverAHPlannerDB.trainers or {} -- added with 2d part 2
+        ForeverAHPlannerDB.places = ForeverAHPlannerDB.places or {} -- added with location-aware planning
+        ForeverAHPlannerDB.notices = ForeverAHPlannerDB.notices or {}
         -- Settings added since the saved copy was made.
         local saved = ForeverAHPlannerDB.settings
         for k, v in pairs(defaults().settings) do
@@ -1001,6 +1093,17 @@ frame:SetScript("OnEvent", function(self, event, arg1)
         elseif check.stale then
             Compat.Print("Data is " .. DataFile.FormatAge(check.age) .. " old. Is fahp-sync running?")
         end
+        -- Once: travel times need Shortest Path Forever (the user wants the addon to point to it).
+        -- Asked a few seconds after login: it publishes its API from its own PLAYER_LOGIN
+        -- handling, which may run after ours (7 Dec 2026: the notice showed with it installed).
+        Compat.After(5, function()
+            if not Compat.TravelAvailable() and not ForeverAHPlannerDB.notices.spf then
+                ForeverAHPlannerDB.notices.spf = true
+                Compat.Print("Plans can count real travel times and start at the auction house nearest you with"
+                    .. " the Shortest Path Forever addon: " .. Compat.TRAVEL_URL .. " (the link is also on the"
+                    .. " plan window's Settings tab).")
+            end
+        end)
     elseif event == "LOADING_SCREEN_DISABLED" then
         ns.PlanWindow.Reopen()
     end

@@ -206,8 +206,34 @@ end
 handlers.PLAYER_MONEY = Detect.ReadGold
 handlers.SKILL_LINES_CHANGED = Detect.ReadProfessions
 
+--- Record where an auction house (`kind` "ah") or your bank ("bank") is: where you stand as it
+--- opens (location-aware planning; Planner/Travel.lua). Chat says so for a new AH. Returns true
+--- for a new place (plans may now be timed from it).
+function Detect.RecordPlace(kind)
+    local faction
+    if kind == "ah" then
+        local side = Compat.AuctionHouseSide()
+        if not side then
+            return false
+        end
+        faction = side == "own" and Compat.PlayerFaction() or "Blackwater"
+    end
+    ForeverAHPlannerDB.places = ForeverAHPlannerDB.places or {}
+    local place, new = ns.Travel.Record(ForeverAHPlannerDB.places, kind, faction, Compat.PlayerPosition(), Compat.Now())
+    if new and kind == "ah" then
+        Compat.Print(string.format("Recorded the %s AH%s, for travel times.", faction,
+            place.name and (" in " .. place.name) or ""))
+    end
+    return new
+end
+
+function handlers.AUCTION_HOUSE_SHOW()
+    return Detect.RecordPlace("ah")
+end
+
 function handlers.BANKFRAME_OPENED()
     bankOpen = true
+    Detect.RecordPlace("bank")
     Detect.ReadBank()
 end
 

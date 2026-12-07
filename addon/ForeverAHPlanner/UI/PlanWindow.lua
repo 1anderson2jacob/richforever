@@ -53,10 +53,13 @@ local SETTING_ROWS = {
     { number = "minprofit", label = "Minimum profit per step", unit = "s",
         note = "After risk. Steps that make less are left out." },
     { heading = "Travel" },
+    -- Where travel times come from (location-aware planning): Shortest Path Forever, or a link
+    -- to get it (the user, 7 Dec 2026: point people to install it; chat can't open links).
+    { status = "travel", label = "Travel times" },
     { toggle = "blackwater", label = "Travel to a Blackwater AH",
         note = "Off: buy and sell on your faction's AH only." },
     { number = "travel", label = "Blackwater round trip", unit = "min", needs = "blackwater",
-        note = "From where you trade, there and back." },
+        note = "There and back, for a trip Shortest Path Forever can't time." },
     { heading = "Crafting and what you hold" },
     { toggle = "stations", label = "Craft at workstations",
         note = "Recipes needing a workstation other than an anvil, forge or cooking fire (Tanning Rack, Fermenter, ...)." },
@@ -234,9 +237,15 @@ local function detailLines(step, travelMinutes)
             lines[#lines + 1] = gray(string.format("Cast once each time its %s cooldown ends; chat reminds you."
                 .. " Its post opens as each cast makes something.", Style.Hours(step.cooldown)))
         end
-    elseif step.type == "travel" and step.where == "neutral" then
-        lines[#lines + 1] = gray(string.format("Booty Bay, Gadgetzan or Everlook. Round trip planned at %d min"
-            .. " (/fahp set travel).", travelMinutes or 0))
+    elseif step.type == "travel" then
+        if step.estimated then
+            lines[#lines + 1] = gray(string.format("%s, by Shortest Path Forever from %s when the plan was made."
+                .. " Replan to time it from where you are.", Style.TravelTime(step),
+                step.start and "where you stood" or "the stop before"))
+        elseif step.where == "neutral" then
+            lines[#lines + 1] = gray(string.format("%s. Round trip planned at %d min (/fahp set travel).",
+                step.place or "Booty Bay, Gadgetzan or Everlook", travelMinutes or 0))
+        end
     end
     if step.risk then
         lines[#lines + 1] = Style.RiskLine(step.risk)
@@ -329,7 +338,9 @@ local function fillRow(row, entry, run, current)
     row.num:SetText(gray(tostring(s.index)))
     if s.type == "travel" then
         row.heading:SetPoint("LEFT", row, "LEFT", 46, 0)
-        row.heading:SetText(Style.TravelText(s) .. (s.status == "skipped" and gray("  skipped") or ""))
+        local time = s.estimated and Style.TravelTime(s)
+        row.heading:SetText(Style.TravelText(s) .. (time and gray("  " .. time) or "")
+            .. (s.status == "skipped" and gray("  skipped") or ""))
         return
     end
     row.action:SetText(s.type == "rank" and Style.RankAction(s) or Style.Action(s.type))
@@ -614,7 +625,18 @@ local function drawSettings()
     frame.header:SetText(gold("Settings") .. gray("  |  new plans use them; Replan the plan you follow"))
     for _, w in ipairs(frame.settings.widgets) do
         local spec = w.spec
-        if spec.number and not w.input:HasFocus() then
+        if spec.status then
+            local ok, version = Compat.TravelAvailable()
+            if ok then
+                w.text:SetText(gray(string.format("Shortest Path Forever%s: plans start at the AH nearest you.",
+                    version and (" " .. version) or "")))
+                w.link:Hide()
+            else
+                w.text:SetText(gray("Not installed. Get Shortest Path Forever:"))
+                w.link:SetText(Compat.TRAVEL_URL)
+                w.link:Show()
+            end
+        elseif spec.number and not w.input:HasFocus() then
             w.input:SetText(tostring(ns.GetSetting(spec.number)))
         elseif spec.toggle then
             w.check:SetChecked(ns.GetToggle(spec.toggle))
@@ -782,7 +804,32 @@ function PlanWindow.CreateSettings(f)
             label:SetText(spec.label)
             local w = { spec = spec, row = row }
             local control
-            if spec.number then
+            if spec.status then
+                -- Status text, and while it isn't installed a box holding the link to copy.
+                local text = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                text:SetPoint("LEFT", row, "LEFT", 210, 0)
+                text:SetJustifyH("LEFT")
+                text:SetText("")
+                local link = CreateFrame("EditBox", nil, row, "InputBoxTemplate")
+                link:SetSize(WIDTH - 28 - 420 - 8, 20)
+                link:SetPoint("LEFT", row, "LEFT", 420, 0)
+                link:SetAutoFocus(false)
+                local function keep(self)
+                    self:SetText(Compat.TRAVEL_URL)
+                    self:HighlightText()
+                end
+                link:SetScript("OnTextChanged", function(self, typed)
+                    if typed then
+                        keep(self)
+                    end
+                end)
+                link:SetScript("OnEditFocusGained", keep)
+                link:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+                link:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+                Style.Tooltip(link, "Shortest Path Forever", "Click, then Ctrl+C to copy the link. With it"
+                    .. " installed, plans count real travel times and start at the auction house nearest you.")
+                w.text, w.link = text, link
+            elseif spec.number then
                 control = settingInput(row, spec.number)
                 control:SetPoint("LEFT", row, "LEFT", 210, 0)
                 local unit = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -803,11 +850,13 @@ function PlanWindow.CreateSettings(f)
                 local _, def = ns.GetToggle(spec.toggle)
                 Style.Tooltip(control, spec.label, "On: " .. def.help .. ".")
             end
-            local note = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            note:SetPoint("LEFT", row, "LEFT", 300, 0)
-            note:SetWidth(WIDTH - 28 - 300 - 8)
-            note:SetJustifyH("LEFT")
-            note:SetText(gray(spec.note))
+            if spec.note then
+                local note = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                note:SetPoint("LEFT", row, "LEFT", 300, 0)
+                note:SetWidth(WIDTH - 28 - 300 - 8)
+                note:SetJustifyH("LEFT")
+                note:SetText(gray(spec.note))
+            end
             panel.widgets[#panel.widgets + 1] = w
             y = y + SETTING_ROW_HEIGHT
         end

@@ -32,9 +32,9 @@ Plans.INVEST_MAX = 10
 -- short of its goal). Quickest stops at its goal, Deadline when your play time over its window
 -- is used. This only guards against a broken data file making a plan of thousands of steps.
 Plans.MAX_ACTIONS = 200
--- Default round trip to a Blackwater AH (about 8 min from Stormwind to Booty Bay and back, per the user). It
--- depends on where you are and which neutral AH is closest, so env.travelMinutes overrides it
--- (/fahp set travel).
+-- Default round trip to a Blackwater AH (about 8 min from Stormwind to Booty Bay and back, per the user),
+-- env.travelMinutes (the settings tab). Used for a trip Shortest Path Forever can't estimate (not
+-- installed, or the AH not recorded yet; Planner/Travel.lua).
 Plans.TRAVEL_MINUTES = 8
 Plans.QUICKEST_WINDOWS = { 1, 2, 3, 5, 7 } -- days tried, shortest first
 -- The quickest plan scores profit per day until the gold is in hand (c.goldDays: the last cast,
@@ -127,8 +127,15 @@ local function pick(ctx, cands, score, limits)
     local cooldowns = {}
     -- days: the slowest sale (risk, "slow sellers"); goldDays: when all the gold is in hand;
     -- minutes: all your play time, todayMinutes: today's (not cooldown casts on later days).
-    local plan = { actions = {}, profit = 0, risk = 0, capital = 0, minutes = 0, todayMinutes = 0, days = 0,
-        goldDays = 0, neutral = false }
+    -- On a route (limits.route, Travel.Route), its travel counts from the start, and only
+    -- actions that fit its order are taken.
+    local route = limits.route
+    local travel = route and route.minutes or 0
+    local plan = { actions = {}, profit = 0, risk = 0, capital = 0, minutes = travel, todayMinutes = travel,
+        days = 0, goldDays = 0, neutral = false }
+    local function onRoute(c)
+        return not route or ns.Travel.Fits(route.sides, c)
+    end
     local buys, sells = {}, {}
     for _, entry in ipairs(order) do
         ns.Market.Pause()
@@ -148,7 +155,7 @@ local function pick(ctx, cands, score, limits)
         local shares = c.kind == "held" or c.kind == "craft"
         local joining = sold and c.sink ~= "vendor" and shares and not sold.kinds[c.kind] and not sold.kinds.flip
         if not buys[buyKey] and (c.sink == "vendor" or not sold or joining) and not (cd and cooldowns[cd])
-            and not (c.src == "own" and state.taken[c.key]) and not holding then
+            and not (c.src == "own" and state.taken[c.key]) and not holding and onRoute(c) then
             local maxQty
             if joining then
                 -- What that market still takes: units for a held sale, casts for a craft.
@@ -166,15 +173,16 @@ local function pick(ctx, cands, score, limits)
                 local per = c.capital / (c.crafts or c.qty)
                 c = reevaluate(ctx, c, math.floor(room / per), state)
             end
-            local travel = (c and c.neutral and not plan.neutral) and limits.travel or 0
-            if c and c.capital <= room and (not limits.allow or limits.allow(c))
-                and plan.todayMinutes + Plans.TodayMinutes(c) + travel <= (limits.minutes or math.huge) then
+            -- A craft evaluated again may buy reagents it didn't (held ones taken by an earlier
+            -- pick): check its route again.
+            if c and c.capital <= room and (not limits.allow or limits.allow(c)) and onRoute(c)
+                and plan.todayMinutes + Plans.TodayMinutes(c) <= (limits.minutes or math.huge) then
                 plan.actions[#plan.actions + 1] = c
                 plan.profit = plan.profit + c.profit
                 plan.risk = plan.risk + c.risk
                 plan.capital = plan.capital + c.capital
-                plan.minutes = plan.minutes + c.minutes + travel
-                plan.todayMinutes = plan.todayMinutes + Plans.TodayMinutes(c) + travel
+                plan.minutes = plan.minutes + c.minutes
+                plan.todayMinutes = plan.todayMinutes + Plans.TodayMinutes(c)
                 plan.days = math.max(plan.days, c.days)
                 plan.goldDays = math.max(plan.goldDays, c.goldDays)
                 plan.neutral = plan.neutral or c.neutral
@@ -207,10 +215,10 @@ local function pick(ctx, cands, score, limits)
 end
 
 --- Steps in the order you'd walk them: collect what the plan uses from your bank and mailbox;
---- at your faction AH post what you hold first (its sell clock starts), then buy everything
---- (flips and reagents), post what sells there and vendor what goes to a vendor; buy vendor
---- reagents; craft; post and vendor what you crafted; then at Blackwater post what you brought,
---- buy, post and vendor; back home, post what you bought there. `held` (Holdings.Merge) says
+--- then at each stop of the plan's route (plan.route, Travel.Route) post what you bring first
+--- (its sell clock starts), then buy everything (flips and reagents), post what sells there and
+--- vendor what goes to a vendor; buy vendor reagents; craft; post and vendor what you crafted.
+--- Today's usual route is your faction's AH, then Blackwater, then back. `held` (Holdings.Merge) says
 --- where held units are: bags first, then the mailbox, then the bank. A craft with a cooldown
 --- that isn't ready yet waits for it (`readyAt`, from `now`); one cast more than once is a step
 --- per cast (`castNo` of `casts`), each with its own post.
@@ -339,98 +347,59 @@ local function layoutSteps(plan, held, now, sessionMinutes)
     local function isHeld(c)
         return c.kind == "held"
     end
-    local function atOwn(c)
-        return c.src == "own" or ((isCraft(c) or isHeld(c)) and c.sink == "own")
-    end
-
-    -- Step 1 takes you to your faction's AH when the plan starts there (a trip step like the
-    -- Blackwater one: it finishes when you open an auctioneer there).
-    local reagentBuys = {}
-    each(isCraft, function(c)
-        for _, g in ipairs(c.reagents) do
-            if g.ah > 0 then
-                reagentBuys[#reagentBuys + 1] = true
-            end
-        end
-    end)
+    -- The plan's route (Travel.Route on the shape its actions fit): a trip step per stop, the
+    -- first `start`, then what's done there. Each action's stops (Travel.Assign): where it buys,
+    -- where it sells, and where a craft is cast (where its reagents are bought, else where it
+    -- sells, else the first stop). Without stops (nothing needs an AH) the steps go in one block.
+    local route = plan.route or { sides = {}, stops = {} }
+    local buyAt, sellAt, castAt = {}, {}, {}
     for _, c in ipairs(plan.actions) do
-        if atOwn(c) or #reagentBuys > 0 or (c.learn and not c.learn.trainer) then
-            add({ type = "travel", where = "own", start = true, gold = 0 })
-            break
+        local b, s = ns.Travel.Assign(route.sides, c)
+        if b == false then -- not on this route (can't happen: the route was chosen to fit)
+            b, s = nil, nil
         end
+        buyAt[c], sellAt[c] = b, s
+        castAt[c] = b or s or 1
     end
-    -- Start clocks first: what you hold is posted before anything is bought. Bought items
-    -- arrive by mail on Forever, so their posts come after all the buys (one mailbox trip).
-    each(function(c) return isHeld(c) and c.sink == "own" end, sell)
-    each(function(c) return c.src == "own" end, buy)
-    -- Recipes to learn (2d part 2): bought with the rest, learned once out of the mailbox.
-    local recipeBuy = {}
-    each(function(c) return c.learn ~= nil and not c.learn.trainer end, function(c)
-        local l = c.learn
-        recipeBuy[c] = add({ type = "buy", where = "own", key = l.key, itemId = l.itemId, qty = 1, price = l.maxBuy,
-            avgBuy = l.price, gold = -l.price, teaches = l.spellId, level = l.level, perDay = l.perDay,
-            payback = l.payback, risk = c.riskInfo })
-    end)
-    -- Reagents for every craft, one buy step per item at the strictest max price.
-    local merged, order = {}, {}
-    each(isCraft, function(c)
-        for _, g in ipairs(c.reagents) do
-            if g.ah > 0 then
-                local m = merged[g.key]
-                if not m then
-                    m = { key = g.key, itemId = g.itemId, qty = 0, cost = 0, maxBuy = g.maxBuy }
-                    merged[g.key] = m
-                    order[#order + 1] = m
+    local recipeBuy, learnStep, vendorStep, reagentStep = {}, {}, {}, {}
+    --- Reagents of the crafts cast at stop `v`: AH ones merged into one buy per item at the
+    --- strictest max price; vendor ones (vials and the like) one step per item.
+    local function reagentsAt(v)
+        local merged, order, vendorItems, vendorOrder = {}, {}, {}, {}
+        each(function(c) return isCraft(c) and castAt[c] == v end, function(c)
+            for _, g in ipairs(c.reagents) do
+                if g.ah > 0 then
+                    local m = merged[g.key]
+                    if not m then
+                        m = { key = g.key, itemId = g.itemId, qty = 0, cost = 0, maxBuy = g.maxBuy }
+                        merged[g.key] = m
+                        order[#order + 1] = m
+                    end
+                    m.qty, m.cost = m.qty + g.ah, m.cost + g.ahCost
+                    m.maxBuy = math.min(m.maxBuy, g.maxBuy)
+                    -- A reagent's risk is its craft's (the riskiest one, when several use it).
+                    if c.riskInfo and (not m.risk or (c.riskInfo.amount or 0) > (m.risk.amount or 0)) then
+                        m.risk = c.riskInfo
+                    end
                 end
-                m.qty, m.cost = m.qty + g.ah, m.cost + g.ahCost
-                m.maxBuy = math.min(m.maxBuy, g.maxBuy)
-                -- A reagent's risk is its craft's (the riskiest one, when several use it).
-                if c.riskInfo and (not m.risk or (c.riskInfo.amount or 0) > (m.risk.amount or 0)) then
-                    m.risk = c.riskInfo
+                if g.vendor > 0 then
+                    local vi = vendorItems[g.key]
+                    if not vi then
+                        vi = { key = g.key, itemId = g.itemId, qty = 0, price = g.vendorBuy }
+                        vendorItems[g.key] = vi
+                        vendorOrder[#vendorOrder + 1] = vi
+                    end
+                    vi.qty = vi.qty + g.vendor
+                    if c.riskInfo and (not vi.risk or (c.riskInfo.amount or 0) > (vi.risk.amount or 0)) then
+                        vi.risk = c.riskInfo
+                    end
                 end
             end
-        end
-    end)
-    local reagentStep = {}
-    for _, m in ipairs(order) do
-        reagentStep[m.key] = add({ type = "buy", where = "own", key = m.key, itemId = m.itemId, qty = m.qty,
-            price = m.maxBuy, avgBuy = m.cost / m.qty, gold = -m.cost, reagent = true, risk = m.risk })
+        end)
+        return order, vendorOrder
     end
-    each(function(c) return c.src == "own" and c.sink ~= "neutral" end, sell)
-    each(function(c) return isHeld(c) and c.sink == "vendor" end, sell)
-    -- Vendor reagents (vials and the like), one step per item.
-    local vendorItems, vendorOrder = {}, {}
-    each(isCraft, function(c)
-        for _, g in ipairs(c.reagents) do
-            if g.vendor > 0 then
-                local v = vendorItems[g.key]
-                if not v then
-                    v = { key = g.key, itemId = g.itemId, qty = 0, price = g.vendorBuy }
-                    vendorItems[g.key] = v
-                    vendorOrder[#vendorOrder + 1] = v
-                end
-                v.qty = v.qty + g.vendor
-                if c.riskInfo and (not v.risk or (c.riskInfo.amount or 0) > (v.risk.amount or 0)) then
-                    v.risk = c.riskInfo
-                end
-            end
-        end
-    end)
-    local learnStep = {}
-    each(function(c) return c.learn ~= nil end, function(c)
-        if c.learn.trainer then
-            learnStep[c] = add(Plans.TrainStep(c))
-        else
-            learnStep[c] = add({ type = "learn", where = "bags", key = c.learn.key, itemId = c.learn.itemId, qty = 1,
-                spellId = c.learn.spellId, level = c.learn.level, gold = 0, depends = { recipeBuy[c] } })
-        end
-    end)
-    local vendorStep = {}
-    for _, v in ipairs(vendorOrder) do
-        vendorStep[v.key] = add({ type = "vendorbuy", where = "vendor", key = v.key, itemId = v.itemId, qty = v.qty,
-            price = v.price, gold = -v.qty * v.price, risk = v.risk })
-    end
-    each(isCraft, function(c)
+    --- Craft step(s) for `c`, after its reagent buys, vendor buys, collect steps and learning.
+    local function craft(c)
         local deps = heldDepends(c)
         local reagents = {}
         for _, g in ipairs(c.reagents) do
@@ -479,23 +448,69 @@ local function layoutSteps(plan, held, now, sessionMinutes)
                 laterCasts[#laterCasts + 1] = { c = c, k = k, wait = wait, step = step }
             end
         end
-    end)
-    each(function(c) return isCraft(c) and c.sink ~= "neutral" end, sell)
-    if plan.neutral then
-        add({ type = "travel", where = "neutral", gold = 0 })
-        each(function(c) return c.src == "neutral" end, buy)
-        each(function(c) return c.sink == "neutral" end, sell)
-        each(function(c) return c.src == "neutral" and c.sink == "vendor" end, sell)
-        local back = false
-        for _, c in ipairs(plan.actions) do
-            if c.src == "neutral" and c.sink == "own" then
-                back = true
+    end
+
+    local visited = {}
+    for v = 1, math.max(1, #route.stops) do
+        local stop = route.stops[v]
+        local side = stop and stop.side
+        local function here(c)
+            return castAt[c] == v
+        end
+        if stop then
+            -- A trip step: it finishes when you open an auctioneer of that side (at once if you
+            -- Follow or Replan at one).
+            add({ type = "travel", where = side, start = v == 1 or nil, back = visited[side], place = stop.name,
+                minutes = stop.minutes, estimated = stop.estimated or nil, gold = 0 })
+            visited[side] = true
+        end
+        -- Start clocks first: what you bring (held, or bought or crafted at an earlier stop) is
+        -- posted before anything is bought.
+        each(function(c)
+            if not side or c.sink ~= side or sellAt[c] ~= v then
+                return false
+            elseif isHeld(c) then
+                return true
+            elseif isCraft(c) then
+                return castAt[c] < v
             end
+            return (buyAt[c] or v) < v
+        end, sell)
+        -- Bought items arrive by mail on Forever, so their posts come after all the buys (one
+        -- mailbox trip).
+        each(function(c) return side and c.src == side and buyAt[c] == v end, buy)
+        -- Recipes to learn (2d part 2): bought with the rest, learned once out of the mailbox.
+        each(function(c) return c.learn ~= nil and not c.learn.trainer and here(c) end, function(c)
+            local l = c.learn
+            recipeBuy[c] = add({ type = "buy", where = "own", key = l.key, itemId = l.itemId, qty = 1,
+                price = l.maxBuy, avgBuy = l.price, gold = -l.price, teaches = l.spellId, level = l.level,
+                perDay = l.perDay, payback = l.payback, risk = c.riskInfo })
+        end)
+        local ahReagents, vendorReagents = reagentsAt(v)
+        for _, m in ipairs(ahReagents) do
+            reagentStep[m.key] = add({ type = "buy", where = "own", key = m.key, itemId = m.itemId, qty = m.qty,
+                price = m.maxBuy, avgBuy = m.cost / m.qty, gold = -m.cost, reagent = true, risk = m.risk })
         end
-        if back then
-            add({ type = "travel", where = "own", gold = 0 })
-            each(function(c) return c.src == "neutral" and c.sink == "own" end, sell)
+        each(function(c)
+            return side and c.src == side and buyAt[c] == v and (c.sink == "vendor" or sellAt[c] == v)
+        end, sell)
+        if v == 1 then
+            each(function(c) return isHeld(c) and c.sink == "vendor" end, sell)
         end
+        each(function(c) return c.learn ~= nil and here(c) end, function(c)
+            if c.learn.trainer then
+                learnStep[c] = add(Plans.TrainStep(c))
+            else
+                learnStep[c] = add({ type = "learn", where = "bags", key = c.learn.key, itemId = c.learn.itemId,
+                    qty = 1, spellId = c.learn.spellId, level = c.learn.level, gold = 0, depends = { recipeBuy[c] } })
+            end
+        end)
+        for _, vi in ipairs(vendorReagents) do
+            vendorStep[vi.key] = add({ type = "vendorbuy", where = "vendor", key = vi.key, itemId = vi.itemId,
+                qty = vi.qty, price = vi.price, gold = -vi.qty * vi.price, risk = vi.risk })
+        end
+        each(function(c) return isCraft(c) and here(c) end, craft)
+        each(function(c) return isCraft(c) and here(c) and (c.sink == "vendor" or sellAt[c] == v) end, sell)
     end
     -- Later casts of cooldown recipes, soonest first, each after the cast before it, then its post.
     table.sort(laterCasts, function(a, b)
@@ -1010,6 +1025,12 @@ local function finish(kind, plan, env, extra)
         return plan
     end
     plan.riskCap = Plans.RISK_CAPPED[kind] and (env.riskCap and env.riskCap[kind] or "high") or nil
+    if plan.route then
+        plan.neutral = false
+        for _, stop in ipairs(plan.route.stops) do
+            plan.neutral = plan.neutral or stop.side == "neutral"
+        end
+    end
     plan.steps = layoutSteps(plan, env.held, env.now, env.sessionMinutes)
     plan.riskLevel = riskLevel(plan)
     plan.strengths, plan.mainRisk = describe(kind, plan, env)
@@ -1075,9 +1096,8 @@ function Plans.BuildAll(env)
         gold = math.min(gold, env.capitalCap)
     end
     local plans = {}
-    local travel = env.travelMinutes or Plans.TRAVEL_MINUTES
+    local Travel = ns.Travel
     local function limits(kind, t)
-        t.travel = travel
         local cap = env.riskCap and env.riskCap[kind]
         if cap and cap ~= "high" then
             t.allow = function(c) return Plans.WithinRisk(c, env, cap) end
@@ -1099,6 +1119,11 @@ function Plans.BuildAll(env)
             break
         end
     end
+    -- Travel doesn't change when Quickest's gold is in (days of selling against minutes of
+    -- travel), so it goes the quickest way its actions allow, counted in its play time.
+    quickest.route = Travel.Cheapest(env, quickest.actions)
+    quickest.minutes = quickest.minutes + quickest.route.minutes
+    quickest.todayMinutes = quickest.todayMinutes + quickest.route.minutes
     plans.quickest = finish("quickest", quickest, env, { target = env.goldTarget })
 
     -- Most gold by X time: most profit over the window within your gold and today's session
@@ -1109,12 +1134,31 @@ function Plans.BuildAll(env)
     -- 10g Arcanite transmute never got in; without later casts' minutes, two 1 h transmutes
     -- worth 20s and 30s filled the Later section with 22 steps.
     -- It may also learn a recipe whose crafts pay it back within the window (2d part 2).
+    -- Travel takes play time, so Deadline is planned on each route shape (Travel.SHAPES, each
+    -- the quickest way from where you stand) and keeps the most profit after risk (the fewest
+    -- minutes on a tie): next to Gadgetzan, Blackwater first; in Stormwind, a Blackwater trip
+    -- must earn its minutes (location-aware planning, the user, 7 Dec 2026).
     local ctx, list = candidatesFor(env.windowDays)
     local play = Plans.PlayMinutes(env)
-    plans.most = finish("most", pick(ctx, list, function(c)
+    local function score(c)
         return adjusted(c) / math.max(c.capital / math.max(gold, 1) + c.minutes / play, 1e-9)
-    end, limits("most", { capital = gold, minutes = play })), env,
-        { windowDays = env.windowDays, playMinutes = play })
+    end
+    local most
+    for i, shape in ipairs(Travel.Shapes(env)) do
+        local route = Travel.Route(env, shape)
+        if i == 1 or route.minutes < play then
+            local plan = pick(ctx, list, score, limits("most", { capital = gold, minutes = play, route = route }))
+            -- Visits it doesn't use are dropped, and so are their minutes.
+            plan.route = Travel.Route(env, Travel.Trim(shape, plan.actions))
+            plan.minutes = plan.minutes - route.minutes + plan.route.minutes
+            plan.todayMinutes = plan.todayMinutes - route.minutes + plan.route.minutes
+            local net, bestNet = plan.profit - plan.risk, most and most.profit - most.risk
+            if not most or net > bestNet or (net == bestNet and plan.minutes < most.minutes) then
+                most = plan
+            end
+        end
+    end
+    plans.most = finish("most", most, env, { windowDays = env.windowDays, playMinutes = play })
 
     plans.invest = Plans.Investments(env)
     plans.level = Plans.Leveling(env)

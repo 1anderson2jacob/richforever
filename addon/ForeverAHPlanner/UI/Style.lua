@@ -169,15 +169,33 @@ function Style.TitleButton(parent, label, tip, onClick)
     return b
 end
 
---- A trip step's text: "Go to the Alliance AH" (where the plan starts), "Go to a Blackwater AH",
---- "Go back to the Alliance AH".
+--- A trip step's text: "Go to the Alliance AH in Ironforge", "Go back to the Alliance AH" (the
+--- plan was there before), "Go to the Blackwater AH in Gadgetzan", or "Go to a Blackwater AH"
+--- when the plan doesn't know which. Trips saved before location-aware planning have no
+--- `minutes`: then a trip to your faction's AH that isn't the first is a way back.
 function Style.TravelText(step)
-    if step.where == "neutral" then
+    local back = step.back or (step.where ~= "neutral" and not step.start and step.minutes == nil)
+    if step.where == "neutral" and not step.place then
         return Style.Action("travel") .. " to a Blackwater AH"
-    elseif step.start then
-        return Style.Action("travel") .. " to the " .. Style.PlaceName(step.where)
     end
-    return Style.Action("travel") .. " back to the " .. Style.PlaceName(step.where)
+    return Style.Action("travel") .. (back and " back to the " or " to the ") .. Style.PlaceName(step.where)
+        .. (step.place and (" in " .. step.place) or "")
+end
+
+--- How long a trip step takes, for gray text: "about 6 min" (Shortest Path Forever's estimate
+--- when the plan was made), or for a Blackwater trip it couldn't time, the settings tab's round
+--- trip (`roundTrip`, minutes). Nil when there's nothing to say.
+function Style.TravelTime(step, roundTrip)
+    if step.estimated and step.minutes then
+        return step.minutes < 1 and "under a minute away" or string.format("about %d min", math.floor(step.minutes + 0.5))
+    elseif step.where == "neutral" then
+        local trip = roundTrip and string.format("round trip planned at %d min, /fahp set travel", roundTrip)
+        if step.place then
+            return trip
+        end
+        return "Booty Bay, Gadgetzan or Everlook" .. (trip and ("; " .. trip) or "")
+    end
+    return nil
 end
 
 --- A recipe's name: its spell's ("Transmute: Arcanite"), else the item that teaches it.
@@ -320,12 +338,9 @@ function Style.StepText(step, opts)
         end
         return string.format("%s from %s: %s", Style.Action("collect"), Style.CollectPlace(step.where),
             table.concat(list, ", "))
-    elseif step.type == "travel" and step.where == "neutral" then
-        local trip = opts.travelMinutes
-            and string.format("; round trip planned at %d min, /fahp set travel", opts.travelMinutes) or ""
-        return Style.TravelText(step) .. "  " .. Style.Gray("(Booty Bay, Gadgetzan or Everlook" .. trip .. ")")
     elseif step.type == "travel" then
-        return Style.TravelText(step)
+        local time = Style.TravelTime(step, opts.travelMinutes)
+        return Style.TravelText(step) .. (time and ("  " .. Style.Gray("(" .. time .. ")")) or "")
     end
     return step.type
 end

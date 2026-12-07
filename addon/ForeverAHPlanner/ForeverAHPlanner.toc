@@ -5,6 +5,8 @@
 ## Version: @project-version@
 ## SavedVariables: ForeverAHPlannerDB
 ## IconTexture: Interface\Icons\INV_Misc_Coin_02
+# Travel times when installed (Planner/Travel.lua, Compat.TravelSeconds).
+## OptionalDeps: ShortestPathForever
 
 # Written by fahp-sync; absent until the first sync (the addon then says so).
 Data\ForeverAHData.lua
@@ -14,6 +16,7 @@ Core\DataFile.lua
 Planner\Market.lua
 Planner\Candidates.lua
 Planner\Plans.lua
+Planner\Travel.lua
 Planner\Live.lua
 Planner\Scan.lua
 Planner\Run.lua

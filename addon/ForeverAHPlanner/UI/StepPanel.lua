@@ -724,6 +724,8 @@ local function figuresFor(step)
             { "PER DAY", step.perDay and money(step.perDay) or "-" },
             { "PAYS BACK", step.payback and string.format("%d days", math.ceil(step.payback)) or "-" },
         }
+    elseif step.type == "travel" and step.estimated and step.minutes then
+        return { { "TRAVEL", step.minutes < 1 and "< 1 min" or string.format("%d min", math.floor(step.minutes + 0.5)) } }
     elseif step.type == "travel" and step.where == "neutral" then
         local minutes = ForeverAHPlannerDB.settings and ForeverAHPlannerDB.settings.travelMinutes
         return { { "ROUND TRIP", minutes and (minutes .. " min") or "-" } }
@@ -753,7 +755,7 @@ local function planView()
     if step.type == "travel" then
         view.icon = ICON_TRAVEL
         view.head = Style.TravelText(step)
-        view.sub = step.where == "neutral" and "Booty Bay, Gadgetzan or Everlook" or ""
+        view.sub = (step.where == "neutral" and not step.place) and "Booty Bay, Gadgetzan or Everlook" or ""
     elseif step.type == "collect" then
         view.icon = ICON_COLLECT
         view.head = string.format("%s %d item%s", Style.Action("collect"), step.qty, step.qty == 1 and "" or "s")

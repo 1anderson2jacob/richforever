@@ -39,6 +39,10 @@ read_globals = {
   "AuctionHouseFrame",
   "AuctionHouseFrameDisplayMode",
   "C_AuctionHouse",
+  -- Location-aware planning: your position, and Shortest Path Forever (optional dependency).
+  "C_AddOns",
+  "C_Map",
+  "ShortestPathForever",
   "C_GameRules",
   "C_Item",
   "C_Timer",
