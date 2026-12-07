@@ -195,6 +195,10 @@ Replan held the game about 0.5 s. The user wanted it faster and non-blocking (ch
 3. Follow a plan, Menu > Replan: the step panel dims its step and shows a spinner with "Planning..." (the same word as the plan window), Done / Skip / < > grey out, the entry is greyed; then "Plan updated" and the new step.
 4. Change the Profit goal or Max risk: same spinner, then the new plan.
 
+## Leveling tab: steps scroll on their own: built 6 Dec 2026, awaiting the in-game check
+
+The user's request: on the Leveling tab only the steps scroll; the profession rows and "The way there" heading stay put above them. Check: `/fahp plans` → Leveling, scroll the steps (mouse wheel and the scroll bar): the professions stay; clicking a profession still plans it; other tabs scroll as before; the "Planning..." dimming covers the professions too.
+
 ## Next: a settings tab, then phase 3
 
 Decided with the user 6 Dec 2026:

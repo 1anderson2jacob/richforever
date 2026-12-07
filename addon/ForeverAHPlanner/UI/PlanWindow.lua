@@ -14,6 +14,7 @@ ns.PlanWindow = PlanWindow
 
 local WIDTH, HEIGHT = 620, 540
 local ROW_HEIGHT = 18
+local ROWS_TOP = 168 -- where the rows start, below the figures and bullets
 local TAB_LABELS = { quickest = "Quickest", most = "Deadline", invest = "Investments", level = "Leveling" }
 local RISK_COLORS = Style.RISK_COLORS
 -- Small icons for the followed plan's rows (fonts have no check mark or arrow).
@@ -197,32 +198,33 @@ local function detailLines(step, travelMinutes)
     return lines
 end
 
---- The rows to draw, one per step; trip steps ("Go to ...") span the row.
---- Rows: the Leveling tab's professions first (click one to plan it), those that can level
---- before those that can't (under their own heading), then the steps.
+--- The rows to draw: `fixed` ones above the scrolling list, then one per step (trip steps, "Go to
+--- ...", span the row). Fixed: the Leveling tab's professions (click one to plan it), those that
+--- can level before those that can't (under their own heading), and the steps' heading; only the
+--- steps scroll (the user, 6 Dec 2026). Other tabs have no fixed rows.
 local function rowsFor(steps, professions)
-    local rows = {}
+    local fixed, rows = {}, {}
     local cant = {}
     for _, line in ipairs(professions or {}) do
         if line.path then
-            rows[#rows + 1] = { profession = line }
+            fixed[#fixed + 1] = { profession = line }
         else
             cant[#cant + 1] = line
         end
     end
     if #cant > 0 then
-        rows[#rows + 1] = { heading = "Can't level now" }
+        fixed[#fixed + 1] = { heading = "Can't level now" }
         for _, line in ipairs(cant) do
-            rows[#rows + 1] = { profession = line }
+            fixed[#fixed + 1] = { profession = line }
         end
     end
     if professions and #professions > 0 and #steps > 0 then
-        rows[#rows + 1] = { heading = "The way there" }
+        fixed[#fixed + 1] = { heading = "The way there" }
     end
     for _, s in ipairs(steps) do
         rows[#rows + 1] = { step = s }
     end
-    return rows
+    return fixed, rows
 end
 
 local function rowCells(row)
@@ -378,12 +380,17 @@ local function onRowClick(row)
     end
 end
 
-local function getRow(i)
-    local row = frame.rows[i]
+--- Row `i` of the scrolling list, or with `fixed` of the fixed rows above it, made on first use.
+local function getRow(i, fixed)
+    local list, parent = frame.rows, frame.content
+    if fixed then
+        list, parent = frame.fixedRows, frame.fixed
+    end
+    local row = list[i]
     if not row then
-        row = CreateFrame("Button", nil, frame.content)
+        row = CreateFrame("Button", nil, parent)
         row:SetSize(WIDTH - 52, ROW_HEIGHT)
-        row:SetPoint("TOPLEFT", frame.content, "TOPLEFT", 0, -(i - 1) * ROW_HEIGHT)
+        row:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -(i - 1) * ROW_HEIGHT)
         row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
         local stripe = row:CreateTexture(nil, "BACKGROUND")
         stripe:SetAllPoints()
@@ -392,7 +399,7 @@ local function getRow(i)
         row:SetScript("OnEnter", onRowEnter)
         row:SetScript("OnLeave", Compat.HideTooltip)
         row:SetScript("OnClick", onRowClick)
-        frame.rows[i] = row
+        list[i] = row
     end
     return row
 end
@@ -438,8 +445,25 @@ local function retryNames(steps)
 end
 
 local function renderRows(steps, following, professions)
-    local rows = rowsFor(steps, professions)
+    local fixed, rows = rowsFor(steps, professions)
     local current = following and following.current
+    for i, entry in ipairs(fixed) do
+        local row = getRow(i, true)
+        fillRow(row, entry, following and following.run, current)
+        row:Show()
+    end
+    for i = #fixed + 1, #frame.fixedRows do
+        frame.fixedRows[i]:Hide()
+    end
+    -- The scrolling list starts under the fixed rows.
+    local top = ROWS_TOP + #fixed * ROW_HEIGHT + (#fixed > 0 and 4 or 0)
+    if frame.scrollTop ~= top then
+        frame.scrollTop = top
+        frame.scroll:ClearAllPoints()
+        frame.scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 14, -top)
+        frame.scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -32, 58) -- above the footer row
+        frame.scroll:SetVerticalScroll(0)
+    end
     for i, entry in ipairs(rows) do
         local row = getRow(i)
         row.followed = following ~= nil
@@ -526,11 +550,13 @@ render = function()
     if planning then
         frame.spinner:Show()
         frame.content:SetAlpha(0.35)
+        frame.fixed:SetAlpha(0.35)
         frame.follow:Disable()
         frame.refresh:Disable()
     else
         frame.spinner:Hide()
         frame.content:SetAlpha(1)
+        frame.fixed:SetAlpha(1)
         frame.refresh:Enable()
     end
 end
@@ -725,13 +751,18 @@ local function create()
     bullets:SetSpacing(3)
     f.bullets = bullets
 
+    -- Rows that stay put above the scrolling list (the Leveling tab's professions), then the list.
+    local fixed = CreateFrame("Frame", nil, f)
+    fixed:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -ROWS_TOP)
+    fixed:SetSize(WIDTH - 52, 1)
+    f.fixed, f.fixedRows = fixed, {}
     local scroll = CreateFrame("ScrollFrame", nil, f, "UIPanelScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -168)
+    scroll:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -ROWS_TOP)
     scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -32, 58) -- above the footer row
     local content = CreateFrame("Frame", nil, scroll)
     content:SetSize(WIDTH - 52, 1)
     scroll:SetScrollChild(content)
-    f.content = content
+    f.scroll, f.content = scroll, content
     f.rows = {}
     local empty = content:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     empty:SetPoint("TOPLEFT", content, "TOPLEFT", 4, -4)
