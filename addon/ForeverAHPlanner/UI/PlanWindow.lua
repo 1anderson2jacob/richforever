@@ -291,6 +291,10 @@ local function fillRow(row, entry, run, current)
     elseif s.type == "collect" then
         row.item:SetText(string.format("%d item%s from %s", s.qty, s.qty == 1 and "" or "s",
             Style.CollectPlace(s.where)))
+    elseif s.type == "craft" and s.castNo then
+        -- One cast of a cooldown recipe cast several times: which one.
+        row.item:SetText(string.format("%d x %s %s", s.qty, Style.ItemText(s.itemId),
+            gray(string.format("cast %d of %d", s.castNo, s.casts))))
     elseif s.type == "vendorbuy" then
         -- Bought from a vendor, not the AH: said on the row (it was only in the tooltip).
         row.item:SetText(string.format("%d x %s %s", s.qty, Style.ItemText(s.itemId), gray("from a vendor")))

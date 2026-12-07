@@ -16,13 +16,16 @@ Market.UNDERCUT = 1 -- copper below the current lowest listing
 -- (C_AuctionHouse.CalculateCommodityDeposit, Iron Bar, vendor 2s: 10c / 40c / 120c).
 -- Blackwater not yet measured; assumed the same.
 Market.DEPOSIT_RATES = { [8] = 0.05, [24] = 0.20, [48] = 0.60 }
-Market.POST_HOURS = 24 -- default auction duration; the relist clock in SellChance runs on it
+Market.POST_HOURS = 24 -- default auction duration
 Market.SHORT_POST_HOURS = 8
 -- Post for 8 h instead of 24 h when the units are expected to sell within this many days
 -- (6 h: three quarters of the auction, leaving margin for a rough estimate). An 8 h post risks
 -- a quarter of the 24 h deposit; 48 h is never cheaper per hour listed, so it is not used.
 Market.SHORT_POST_MAX_DAYS = 0.25
-Market.MAX_POSTS = 3 -- relists counted inside one window
+-- Listings counted inside one window: a week of 8 h posts. Relists run on the post's own
+-- length (7 Dec 2026: they ran on a 24 h clock, at most 3, so even Arcanite Bars, ~108 sold a
+-- day, had a 27% chance of not selling within a week).
+Market.MAX_POSTS = 21
 Market.MARKET_SHARE = 0.25 -- most of an item's daily sales one plan may take
 Market.SELL_SHARE = 0.5 -- share of buyers we expect to catch while we are the lowest listing
 Market.RISK_WEIGHT = 0.5 -- price risk = weight x volatility x sqrt(days held) x price
@@ -174,11 +177,12 @@ function Market.SellPrice(it, lowest)
     return math.max(floorPrice, p)
 end
 
---- Chance one unit sells within `days`, relisting after each expiry, plus the expected
---- number of failed posts (each loses its deposit) and of posts in total.
-function Market.SellChance(it, days)
+--- Chance one unit sells within `days`, relisting after each expiry of a `hours`-long post
+--- (default Market.POST_HOURS), plus the expected number of failed posts (each loses its
+--- deposit) and of posts in total.
+function Market.SellChance(it, days, hours)
     local st = clamp(it.sellThru, 0, 1)
-    local n = clamp(math.floor(days * 24 / Market.POST_HOURS), 1, Market.MAX_POSTS)
+    local n = clamp(math.floor(days * 24 / (hours or Market.POST_HOURS)), 1, Market.MAX_POSTS)
     local fail = 1 - st
     local failed, posts, f = 0, 0, 1
     for _ = 1, n do
@@ -232,6 +236,18 @@ function Market.DaysToSell(it, units, days)
         return days
     end
     return clamp(units / (Market.SELL_SHARE * it.soldPerDay), 0.25, days)
+end
+
+--- What one unit put up for sale is expected to bring, net: sold within the window (chance
+--- `pSold`) at `price` after the house's `cut`; else still yours, worth what another window like
+--- this one would bring (pSold x its market value after the cut) less its price risk, and never
+--- less than a vendor pays; minus the deposits of failed posts. (7 Dec 2026, the user: an unsold
+--- unit used to count at its vendor price, as if dumped, which cut an Arcanite transmute's
+--- profit from about 11g to 3g. Valued at another window's chance, a unit in a thin market,
+--- which rarely sells, is still worth little.)
+function Market.NetPerUnit(it, price, cut, vendorSell, pSold, failedPosts, deposit, priceRisk)
+    local kept = math.max(vendorSell or 0, pSold * it.value * (1 - cut) - (priceRisk or 0))
+    return pSold * price * (1 - cut) + (1 - pSold) * kept - deposit * failedPosts
 end
 
 --- Risk per unit in copper: price swings over the days held, plus uncertainty in the sale data.

@@ -82,7 +82,11 @@ end
 --- same buyers). Held sales and crafts share what you hold and are evaluated again against
 --- what earlier picks left (`state`): held units, and AH units already bought (a craft buying a
 --- reagent another craft or a flip also buys pays the next listings up). A flip of an item a
---- craft buys as a reagent is left out, and so is a second cast in a cooldown category.
+--- craft buys as a reagent is left out, and so is a second cast in a cooldown category. The one
+--- exception to one sale per item and sink: selling what you hold and crafting more of it may
+--- share an item and sink, whichever comes first, the second only up to what that market takes
+--- (Market.SellCap) (the user, 7 Dec 2026: an Arcanite Bar in the bags was left out because the
+--- transmute's sale took the slot).
 local function pick(ctx, cands, score, limits)
     -- Held items a craft could use are sold as they are only after the crafts have taken what
     -- they need (a craft takes held reagents only when that beats selling them).
@@ -131,10 +135,22 @@ local function pick(ctx, cands, score, limits)
         -- Never buy more of an item you hold to sell (sell yours instead), nor flip a reagent.
         local holding = (c.src == "own" or c.src == "neutral") and c.sink ~= "vendor" and ctx.pool[c.key]
             and ctx.pool[c.key].sell > 0
-        if not buys[buyKey] and (c.sink == "vendor" or not sells[sellKey]) and not (cd and cooldowns[cd])
+        local sold = sells[sellKey]
+        local shares = c.kind == "held" or c.kind == "craft"
+        local joining = sold and c.sink ~= "vendor" and shares and not sold.kinds[c.kind] and not sold.kinds.flip
+        if not buys[buyKey] and (c.sink == "vendor" or not sold or joining) and not (cd and cooldowns[cd])
             and not (c.src == "own" and state.taken[c.key]) and not holding then
-            if c.kind == "craft" or c.kind == "held" then
-                c = reevaluate(ctx, c, nil, state)
+            local maxQty
+            if joining then
+                -- What that market still takes: units for a held sale, casts for a craft.
+                local dst = ns.Market.View(ctx.fields, ctx.houses[c.sink], c.key)
+                local room = dst and ns.Market.SellCap(dst, ctx.days, ctx.capScale) - sold.units or 0
+                maxQty = c.kind == "craft" and math.floor(room / math.max(1, c.perCraft or 1)) or room
+            end
+            if maxQty and maxQty < 1 then
+                c = nil -- the other sale already takes what that market can
+            elseif c.kind == "craft" or c.kind == "held" then
+                c = reevaluate(ctx, c, maxQty, state)
             end
             local room = (limits.capital or math.huge) - plan.capital
             if c and c.capital > room and room > 0 then
@@ -154,7 +170,10 @@ local function pick(ctx, cands, score, limits)
                 plan.neutral = plan.neutral or c.neutral
                 buys[buyKey] = true
                 if c.sink ~= "vendor" then
-                    sells[sellKey] = true
+                    sold = sold or { units = 0, kinds = {} }
+                    sold.units = sold.units + c.qty
+                    sold.kinds[shares and c.kind or "flip"] = true
+                    sells[sellKey] = sold
                 end
                 if cd then
                     cooldowns[cd] = true
@@ -183,8 +202,8 @@ end
 --- reagents; craft; post and vendor what you crafted; then at Blackwater post what you brought,
 --- buy, post and vendor; back home, post what you bought there. `held` (Holdings.Merge) says
 --- where held units are: bags first, then the mailbox, then the bank. A craft with a cooldown
---- that isn't ready yet waits for it (`readyAt`, from `now`); one cast more than once is
---- `recurring` (Run waits out the cooldown between casts).
+--- that isn't ready yet waits for it (`readyAt`, from `now`); one cast more than once is a step
+--- per cast (`castNo` of `casts`), each with its own post.
 local function layoutSteps(plan, held, now)
     local steps = {}
     local function add(step)
@@ -264,8 +283,22 @@ local function layoutSteps(plan, held, now)
     end
     local function sell(c)
         local depends
-        if c.kind == "craft" then
-            depends = { craftStep[c] }
+        if c.kind == "craft" and #craftStep[c] > 1 then
+            -- A cooldown recipe cast several times: a post after each cast, for what it makes.
+            local casts = craftStep[c]
+            local per = math.floor(c.qty / #casts)
+            for k, castIndex in ipairs(casts) do
+                local units = k < #casts and per or c.qty - per * (#casts - 1)
+                local share = units / c.qty
+                local risk = c.riskInfo and { level = c.riskInfo.level, why = c.riskInfo.why,
+                    amount = math.floor((c.riskInfo.amount or 0) * share) }
+                add({ type = "post", where = c.sink, action = c, key = c.key, itemId = c.itemId, qty = units,
+                    price = c.sellPrice, minPrice = c.minSell, value = c.value, hours = c.postHours,
+                    gold = math.floor((c.profit + c.cost) * share), depends = { castIndex }, risk = risk })
+            end
+            return
+        elseif c.kind == "craft" then
+            depends = { craftStep[c][1] }
         elseif c.kind == "held" then
             depends = heldDepends(c)
         else
@@ -392,10 +425,29 @@ local function layoutSteps(plan, held, now)
         if learnStep[c] then
             deps[#deps + 1] = learnStep[c]
         end
-        craftStep[c] = add({ type = "craft", where = "any", action = c, key = c.key, itemId = c.itemId,
-            spellId = c.spellId, qty = c.crafts, perCraft = c.perCraft, makes = c.qty, cooldown = c.cooldown,
-            recurring = (c.cooldown and c.crafts > 1) or nil, readyAt = c.readyIn and (now or 0) + c.readyIn or nil,
-            reagents = reagents, gold = 0, depends = deps, risk = c.riskInfo })
+        -- A recipe with a cooldown cast several times in the window is a step per cast (the user,
+        -- 7 Dec 2026: "Craft 3 x Arcanite Bar" read as a batch, and only one cast fits each
+        -- cooldown): cast k waits for cast k - 1 and, as planned, for k - 1 cooldowns more; the
+        -- cast itself sets when the next is ready (Run.Cast).
+        local casts = (c.cooldown and c.crafts > 1) and c.crafts or 1
+        craftStep[c] = {}
+        for k = 1, casts do
+            local castReagents = reagents
+            if casts > 1 then
+                castReagents = {}
+                for _, g in ipairs(reagents) do
+                    castReagents[#castReagents + 1] = { itemId = g.itemId, need = math.ceil(g.need / casts),
+                        bought = math.ceil(g.bought / casts) }
+                end
+            end
+            local wait = (c.readyIn or 0) + (k - 1) * (c.cooldown or 0)
+            craftStep[c][k] = add({ type = "craft", where = "any", action = c, key = c.key, itemId = c.itemId,
+                spellId = c.spellId, qty = casts > 1 and 1 or c.crafts, perCraft = c.perCraft,
+                makes = casts > 1 and c.perCraft or c.qty, cooldown = c.cooldown,
+                castNo = casts > 1 and k or nil, casts = casts > 1 and casts or nil,
+                readyAt = wait > 0 and (now or 0) + wait or nil, reagents = castReagents, gold = 0,
+                depends = k == 1 and deps or { craftStep[c][k - 1] }, risk = c.riskInfo })
+        end
     end)
     each(function(c) return isCraft(c) and c.sink ~= "neutral" end, sell)
     if plan.neutral then
@@ -610,8 +662,19 @@ function Plans.ActionRisk(c, env)
     if (c.days or 0) >= Plans.RISK_SLOW_DAYS then
         why[#why + 1] = string.format("slow to sell (about %d days)", math.floor(c.days + 0.5))
     end
-    if #why == 0 then
+    local steady = #why == 0
+    if steady then
         why[1] = "steady prices and regular sales"
+    end
+    -- The level is risk against profit: a thin margin (a craft whose reagents cost nearly what it
+    -- sells for) makes a steady market's small swings a big share. Say so, or "high" next to
+    -- "steady prices" reads as a contradiction (the user, 7 Dec 2026: Arcanite Bars).
+    if level ~= "low" then
+        local money = ns.DataFile.FormatMoneyShort
+        why[#why + 1] = (steady and "but " or "") .. (c.profit > 0
+            and string.format("a thin margin: the risk is %d%% of a %s profit", math.floor(100 * amount / c.profit + 0.5),
+                money(c.profit))
+            or "no profit expected after costs")
     end
     return { level = level, amount = amount, why = why }
 end

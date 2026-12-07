@@ -550,6 +550,10 @@ local function messageLines(run, step, current)
         if wait then
             lines[#lines + 1] = Style.Yellow(string.format("%s is ready %s.", recipeText(step), inTime(wait)))
                 .. " Nothing else to do until then; chat reminds you."
+        elseif step.castNo then
+            lines[#lines + 1] = string.format("Cast %d of %d: cast it now. Each cast is its own step, one per %s"
+                .. " cooldown; chat reminds you when the next is ready.", step.castNo, step.casts,
+                Style.Hours(step.cooldown))
         elseif step.recurring then
             lines[#lines + 1] = string.format("Cast it now, then again each time it's ready (every %s).",
                 Style.Hours(step.cooldown))
@@ -1670,7 +1674,7 @@ function handlers.UNIT_SPELLCAST_SUCCEEDED(unit, _, spellId)
     track.sources.cast = (track.sources.cast or 0) + 1
     debug(string.format("craft cast %d for step %d", track.sources.cast, step.index))
     recount()
-    ns.Run.Cast(step, Compat.Now()) -- a recurring craft's next cast waits for the cooldown
+    ns.Run.Cast(step, Compat.Now(), run) -- the next cast (this step's, or the next cast step) waits for the cooldown
     if step.status == "todo" and ns.Run.WaitLeft(step, Compat.Now()) then
         advanced() -- on to what's next while the cooldown runs
         render()

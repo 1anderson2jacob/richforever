@@ -167,6 +167,35 @@ return function(t)
         end
     end)
 
+    t.it("a bar you hold is sold alongside the transmute's, within what the market takes", function()
+        local ns, data = t.fresh()
+        -- One Arcanite Bar in the bags, and the transmute ready (the user, 7 Dec 2026: the bar
+        -- was left out because the transmute's sale took "Arcanite at the Alliance AH").
+        local held = holdings(ns, { ["12360"] = entry(1) })
+        local most = ns.Plans.BuildAll(env(data, { held = held, known = { [17187] = true } })).most
+        local heldSale, craft
+        for _, c in ipairs(most.actions) do
+            if c.key == "12360" and c.kind == "held" then
+                heldSale = c
+            elseif c.key == "12360" and c.kind == "craft" then
+                craft = c
+            end
+        end
+        t.truthy(heldSale and craft, "both: the bar you hold and the transmute")
+        t.eq(heldSale.sink, craft.sink, "at the same auction house")
+        local posts = 0
+        for _, s in ipairs(most.steps) do
+            if s.type == "post" and s.key == "12360" then
+                posts = posts + 1
+            end
+        end
+        t.eq(posts, 1 + craft.crafts, "a post for the held bar, and one after each cast")
+        -- Their units together stay within the market's share.
+        local ctx = ns.Candidates.Context(data, data.houses["normal-alliance"], data.houses["normal-blackwater"], 3, {})
+        local dst = ns.Market.View(ctx.fields, data.houses["normal-alliance"], "12360")
+        t.truthy(heldSale.qty + craft.qty <= ns.Market.SellCap(dst, 3, ctx.capScale))
+    end)
+
     t.it("plans craft from held herbs instead of selling them, and sell held goods before buying more", function()
         local ns, data = t.fresh()
         local held = holdings(ns, { ["2447"] = entry(30), ["4338"] = entry(40) }, { ["765"] = entry(20) })
@@ -189,13 +218,22 @@ return function(t)
             end
         end
         t.truthy(clothPost < firstBuy, "held cloth posted at step " .. clothPost .. ", first buy at " .. firstBuy)
-        local transmute
-        for _, s in ipairs(stepsOf(most, "craft")) do
-            if s.spellId == 17187 then
-                transmute = s
+        -- Cast twice in the window: a step per cast (the user, 7 Dec 2026), each with its own post.
+        local casts, posts = {}, {}
+        for _, s in ipairs(most.steps) do
+            if s.type == "craft" and s.spellId == 17187 then
+                casts[#casts + 1] = s
+            elseif s.type == "post" and s.key == "12360" then
+                posts[#posts + 1] = s
             end
         end
-        t.eq({ transmute.qty, transmute.recurring, transmute.readyAt }, { 2, true, nil }, "cast twice, ready now")
+        t.eq(#casts, 2)
+        t.eq({ casts[1].qty, casts[1].castNo, casts[1].casts, casts[1].readyAt, casts[1].recurring }, { 1, 1, 2, nil, nil },
+            "the first cast, ready now")
+        t.eq({ casts[2].qty, casts[2].castNo, casts[2].readyAt, casts[2].depends }, { 1, 2, 169200, { casts[1].index } },
+            "the second, a cooldown after the first")
+        t.eq(#posts, 2)
+        t.eq({ posts[1].depends, posts[2].depends }, { { casts[1].index }, { casts[2].index } }, "a post after each cast")
         -- Steps: get the Silverleaf from the bank, go to the AH, buy the rest of the herbs, buy
         -- vials, craft, post the potions.
         local collect = stepsOf(most, "collect")
@@ -321,7 +359,7 @@ return function(t)
             elseif s.type == "learn" then
                 learn = s
             elseif s.type == "craft" and s.spellId == 17187 then
-                craft = s
+                craft = craft or s -- the first cast
             end
         end
         t.truthy(buy and learn and craft, "buy the recipe, learn it, craft")

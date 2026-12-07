@@ -199,6 +199,22 @@ Replan held the game about 0.5 s. The user wanted it faster and non-blocking (ch
 
 The user's request: on the Leveling tab only the steps scroll; the profession rows and "The way there" heading stay put above them. Check: `/fahp plans` → Leveling, scroll the steps (mouse wheel and the scroll bar): the professions stay; clicking a profession still plans it; other tabs scroll as before; the "Planning..." dimming covers the professions too.
 
+## Cooldown casts, held + crafted sales, thin-margin risk: built 7 Dec 2026, awaiting the in-game check
+
+From the user's screenshot (Quickest: "Craft 3 x Arcanite Bar", "Post 3 x Arcanite Bar" high risk with "steady prices and regular sales", and the bar in their bags ignored). Spec: "Step per cast" (Recurring cooldowns), "Thin margins" (Per-item risk), the Selection exception. 131 Lua tests. On the 7 Dec data the transmute costs about 33g in reagents for about 6g profit (risk 38% of it), so "high" is right; only the reason was missing.
+
+**In-game checklist** (copy the addon over, `/reload`, Replan; the transmute must be ready and worth it, as it was on the user's scan):
+
+1. A plan with the transmute: "Craft 1 x Arcanite Bar  cast 1 of N", then its "Post 1 x Arcanite Bar"; later casts read "cast 2 of N" with "in 47 h". Hover the post: "Risk: high, ...: steady prices and regular sales, but a thin margin: the risk is N% of a ... profit."
+2. With an Arcanite Bar in your bags: a separate "Post 1 x Arcanite Bar" for it, early in the plan (no craft needed).
+3. Follow it, cast the transmute: "Crafted 1 of 1", the plan moves on; the next cast step says when it's ready, and chat reminds you after 47 h.
+
+## Sale model: relists on the post's length, unsold units kept: built 7 Dec 2026, awaiting the in-game check
+
+The user's question: why an Arcanite transmute showed about 6g profit (2g 83s a cast) when the market gives ~12g. Two assumptions cost ~7g a cast: relists ran on a 24 h clock, at most 3 (P(sold) capped at 73% for Arcanite despite ~108 sales a day), and an unsold unit counted at its vendor price (5s). The user chose both fixes. Now: relists on the post's own length, up to a week of 8 h posts; an unsold unit is kept at another window's chance x its value after the cut, less price risk. A transmute is now 9g 81s a cast on the 7 Dec data. Every plan changes (flips buy a little more, e.g. the fixture's Mageweave 20 -> 23 units at up to 10s 14c). Spec: "P(sold)" under Planning engine. 132 Lua tests.
+
+Check in game: Replan; profits are higher across the board; watch for plans now full of slow Blackwater items (they should still read high risk, and Max risk can drop them).
+
 ## Next: a settings tab, then phase 3
 
 Decided with the user 6 Dec 2026:

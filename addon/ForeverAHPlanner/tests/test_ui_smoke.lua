@@ -415,8 +415,8 @@ return function(t)
         local rows = planRows()
         t.eq(rows[1].text, "1 Go to the Alliance AH", "step 1 takes you there; no heading")
         t.eq(rows[2].text, "2 Buy 1 x item 15226 29s 41c max", "unknown names fall back to the id")
-        t.truthy(rowWith(rows, "Buy 20 x Mageweave Cloth"), "steps name items")
-        t.truthy(rowWith(rows, "Post 20 x Mageweave Cloth 13s 50c 24 h"))
+        t.truthy(rowWith(rows, "Buy 23 x Mageweave Cloth"), "steps name items")
+        t.truthy(rowWith(rows, "Post 23 x Mageweave Cloth 13s 50c 24 h"))
         local trip = rowWith(rows, "^7 Go to a Blackwater AH$")
         t.truthy(trip, "the trip spans the row")
         -- Hover: the item's own tooltip plus what the row leaves out.
@@ -554,12 +554,12 @@ return function(t)
         t.truthy(panelText():find("Buy 1 x item 15226"), "panel shows step 2")
         t.truthy(panelText():find("Click the item's icon to see its listings"))
         click("Done")
-        t.truthy(chatHas(chat, "Step 3 of 8: Buy up to 20 x |Hitem:4338"), "step 3 printed as a link")
+        t.truthy(chatHas(chat, "Step 3 of 8: Buy up to 23 x |Hitem:4338"), "step 3 printed as a link")
 
-        -- The window loads Mageweave listings: 15 at or below the 9s 56c max.
-        world.results[4338] = { commodity(700, 5), commodity(900, 10, 2), commodity(1000, 50) }
+        -- The window loads Mageweave listings: 15 at or below the 10s 14c max (2 of them yours).
+        world.results[4338] = { commodity(700, 5), commodity(900, 10, 2), commodity(1050, 50) }
         fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4338)
-        t.truthy(panelText():find("only 13 at or below 9s 56c%.%s+Buy 13: total 1g 7s"), panelText())
+        t.truthy(panelText():find("only 13 at or below 10s 14c%.%s+Buy 13: total 1g 7s"), panelText())
         t.eq(run.steps[3].qty, 13)
         -- Purchases arrive by mail on Forever: purchase signals count them, bags or not. The
         -- window's buy dialog holds what it confirmed; the "won" message names the item.
@@ -570,11 +570,11 @@ return function(t)
         fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Linen Cloth", 50) -- another item: ignored
         -- The window reloads the listings after a buy, here showing none left at or below the
         -- max: that reports, it doesn't end the step.
-        world.results[4338] = { commodity(1000, 50) }
+        world.results[4338] = { commodity(1050, 50) }
         fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4338)
         t.eq(run.steps[3].status, "todo")
         t.eq(run.steps[3].qty, 13)
-        t.truthy(panelText():find("nothing more at or below 9s 56c%.%s+Press Done when finished"), panelText())
+        t.truthy(panelText():find("nothing more at or below 10s 14c%.%s+Press Done when finished"), panelText())
         AuctionHouseFrame.BuyDialog = { itemID = 4338, quantity = 7 }
         fire("COMMODITY_PURCHASE_SUCCEEDED")
         t.eq(run.steps[3].status, "done")
@@ -642,18 +642,18 @@ return function(t)
         t.truthy(panelText():find("30 listed at or below"), panelText())
         t.truthy(panelText():find("You're on step 2"), panelText())
         -- Buying it moves you there and counts.
-        AuctionHouseFrame.BuyDialog = { itemID = 4338, quantity = 20 }
+        AuctionHouseFrame.BuyDialog = { itemID = 4338, quantity = 23 }
         fire("COMMODITY_PURCHASE_SUCCEEDED")
-        t.truthy(chatHas(chat, "Step 3 done: bought 20%."))
+        t.truthy(chatHas(chat, "Step 3 done: bought 23%."))
         t.truthy(panelText():find("Buy 1 x item 15226"), "back to plan order")
         -- Mailbox, back to the AH, Mageweave picked on the Sell tab: its post (step 6) comes up.
         fire("AUCTION_HOUSE_CLOSED")
-        world.bags[4338] = 20
+        world.bags[4338] = 23
         fire("AUCTION_HOUSE_SHOW")
         AuctionHouseFrame.displayMode = AuctionHouseFrameDisplayMode.CommoditiesSell
         world.results[4338] = { commodity(1400, 10) }
         fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4338)
-        t.truthy(panelText():find("Post 20 x"), panelText())
+        t.truthy(panelText():find("Post 23 x"), panelText())
         t.truthy(panelText():find("lowest 14s"), panelText())
         world.bags[4338] = 0
         fire("BAG_UPDATE_DELAYED")
@@ -705,7 +705,7 @@ return function(t)
         t.truthy(panelText():find("Go to the Alliance AH"), "step 1: not at the AH yet")
         click(">") -- browse to step 3, Mageweave (ready: nothing before it)
         click(">")
-        t.truthy(panelText():find("Buy 20 x"), panelText())
+        t.truthy(panelText():find("Buy 23 x"), panelText())
         t.truthy(panelText():find("Alliance AH  |  ready"), panelText())
         t.truthy(panelText():find("You're on step 1%. Menu > Back to step 1%."), panelText())
         click(">")
@@ -725,7 +725,7 @@ return function(t)
         click(">")
         menu("Do step 3 now") -- step 3 becomes current
         t.eq(run.focus, 3)
-        t.truthy(panelText():find("Buy 20 x"), panelText())
+        t.truthy(panelText():find("Buy 23 x"), panelText())
         t.truthy(not panelText():find("You're on step"), panelText())
         menu("Stop following")
         t.eq(ForeverAHPlannerDB.chars["Tester-"].run, nil)
@@ -738,7 +738,7 @@ return function(t)
         click(">") -- step 4, then Done on it: back to the current step
         click("Done")
         t.eq(run.steps[4].status, "done")
-        t.truthy(panelText():find("Buy 20 x"), panelText())
+        t.truthy(panelText():find("Buy 23 x"), panelText())
 
         world.npc = "Alliance"
         fire("AUCTION_HOUSE_SHOW")
@@ -813,7 +813,7 @@ return function(t)
         AuctionHouseFrame.BuyDialog = { itemID = 4338, quantity = 5 }
         click(">") -- step 3, Mageweave (step 1, the trip here, is done)
         menu("Do step 3 now")
-        fire("COMMODITY_PURCHASE_SUCCEEDED") -- 5 of 20 bought
+        fire("COMMODITY_PURCHASE_SUCCEEDED") -- 5 of 23 bought
         GetMoney = function() return 90 * 10000 end -- gold went down
         t.truthy(ns.BuildPlans() ~= first, "gold changed: rebuilt")
         click("Replan")
@@ -877,18 +877,18 @@ return function(t)
         click("Skip") -- step 2 and its vendor sale (5): on to step 3, Mageweave
         local v = ns.StepPanel.View()
         t.eq(v.icon, 4338)
-        t.eq(plain(v.head), "Buy 20 x |Hitem:4338::::::::60:::::::::|h[Mageweave Cloth]|h")
+        t.eq(plain(v.head), "Buy 23 x |Hitem:4338::::::::60:::::::::|h[Mageweave Cloth]|h")
         t.eq(plain(v.sub), "Alliance AH  |  3 of 8 steps done")
-        t.eq({ v.figures[1][1], plain(v.figures[1][2]) }, { "MAX PRICE", "9s 56c" })
+        t.eq({ v.figures[1][1], plain(v.figures[1][2]) }, { "MAX PRICE", "10s 14c" })
         t.eq(plain(v.figures[3][2]), "search it")
-        t.eq(v.progress.text, "Bought 0 of 20")
+        t.eq(v.progress.text, "Bought 0 of 23")
         world.results[4338] = { commodity(700, 30) }
         fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4338)
         t.eq(ns.StepPanel.View().figures[3][2], "30 listed")
         t.truthy(panelText():find("UNDER MAX\n30 listed"), panelText())
         AuctionHouseFrame.BuyDialog = { itemID = 4338, quantity = 5 }
         fire("COMMODITY_PURCHASE_SUCCEEDED")
-        t.truthy(panelText():find("Bought 5 of 20"), panelText())
+        t.truthy(panelText():find("Bought 5 of 23"), panelText())
         click("Skip") -- step 3 and its post (6)
         click("Skip") -- step 4 and its Blackwater post (8): only the trip is left
         v = ns.StepPanel.View()
@@ -1551,7 +1551,8 @@ return function(t)
         t.eq(plain(GameTooltip.lines[1]), "Get 20 items from your bank")
         t.eq(plain(GameTooltip.lines[2]), "20 x item 765")
         t.truthy(rowWith(planRows(), "Craft 60 x item 118"), "the potion craft")
-        t.truthy(rowWith(planRows(), "Craft 2 x item 12360 .*47 h cd"), "the transmute, cast twice, with its cooldown")
+        t.truthy(rowWith(planRows(), "Craft 1 x item 12360 cast 1 of 2 47 h cd"), "the transmute's first cast")
+        t.truthy(rowWith(planRows(), "Craft 1 x item 12360 cast 2 of 2 in 47 h"), "its second, 47 h later")
         t.truthy(rowWith(planRows(), "Buy 60 x item 3371 from a vendor.*4c.*vendor"), "vials from a vendor, said on the row")
         click("Follow")
         local run = ForeverAHPlannerDB.chars["Tester-"].run
@@ -1565,16 +1566,20 @@ return function(t)
         t.truthy(chatHas(chat, "Step 1 done: collected 20%."))
         -- Casting the transmute while its step still waits for its bars to be bought (you had
         -- them already): the cast counts; the second waits 47 h, so plan order resumes.
-        local transmute
+        local transmute, second
         for _, s in ipairs(run.steps) do
             if s.type == "craft" and s.spellId == 17187 then
-                transmute = s
+                if transmute then
+                    second = second or s
+                else
+                    transmute = s
+                end
             end
         end
         t.truthy(ns.Run.Blocker(run, transmute), "waiting for its bars")
         fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 17187)
-        t.eq({ transmute.status, transmute.done }, { "todo", 1 })
-        t.eq(transmute.readyAt, GetServerTime() + 169200)
+        t.eq({ transmute.status, transmute.done }, { "done", 1 })
+        t.eq(second.readyAt, GetServerTime() + 169200, "the second cast waits a cooldown from the real cast")
         t.eq(ns.Run.Current(run, GetServerTime()).type, "travel", "back to the trip to the AH")
         world.npc = "Alliance"
         fire("AUCTION_HOUSE_SHOW")
@@ -1654,42 +1659,47 @@ return function(t)
         local plan = ns.BuildPlans(true).plans.most
         ns.StepPanel.Start(plan)
         local run = ns.CharState().run
-        local transmute, post
+        -- A step per cast (the user, 7 Dec 2026), each with its own post.
+        local casts, posts = {}, {}
         for _, s in ipairs(run.steps) do
             if s.spellId == 17187 then
-                transmute = s
+                casts[#casts + 1] = s
             elseif s.type == "post" and s.key == "12360" then
-                post = s
+                posts[#posts + 1] = s
             end
         end
-        t.eq({ transmute.qty, transmute.recurring }, { 2, true })
-        t.eq(ns.Run.Current(run, now), transmute, "the cast starts its clock first")
-        t.truthy(panelText():find("then again each time it's ready %(every 47 h%)"), panelText())
+        t.eq(#casts, 2)
+        t.eq({ casts[1].qty, casts[1].castNo, casts[2].castNo, casts[2].casts }, { 1, 1, 2, 2 })
+        t.eq(ns.Run.Current(run, now), casts[1], "the cast starts its clock first")
+        t.truthy(panelText():find("Cast 1 of 2: cast it now%. Each cast is its own step, one per 47 h cooldown"),
+            panelText())
         fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 17187)
-        t.eq(transmute.done, 1)
-        t.truthy(ns.Run.Current(run, now) ~= transmute, "on with the plan")
+        t.eq(casts[1].status, "done")
+        t.eq(casts[2].readyAt, now + 169200, "the second cast waits a cooldown from the first")
+        t.truthy(ns.Run.Current(run, now) ~= casts[2], "on with the plan")
         t.eq(timers[#timers][1], 169201, "a reminder when the cooldown ends")
-        t.eq(ns.Run.Blocker(run, post), nil, "the first bar can be posted")
-        -- Do everything else; then the panel shows the transmute and when it's ready.
+        t.eq(ns.Run.Blocker(run, posts[1]), nil, "the first bar can be posted")
+        t.truthy(ns.Run.Blocker(run, posts[2]), "the second bar's post waits for its cast")
+        -- Do everything else; then the panel shows the second cast and when it's ready.
         local guard = 0
         while ns.Run.Current(run, now) and guard < 40 do
             click("Done")
             guard = guard + 1
         end
-        t.eq({ post.status, post.done }, { "todo", 1 }, "Done on the post counts the bar made so far; it stays open")
+        t.eq(posts[1].status, "done")
         t.truthy(chatHas(chat, "Nothing to do until Transmute: Arcanite is ready in"), chat[#chat])
-        t.truthy(panelText():find("Craft 2 x"), panelText())
+        t.truthy(panelText():find("Craft 1 x"), panelText())
         t.truthy(panelText():find("Transmute: Arcanite is ready in 1d"), panelText())
-        -- 47 h later the reminder fires and the cast is the step again.
+        -- 47 h later the reminder fires and the second cast is the step.
         now = now + 169200
         flush()
-        t.truthy(chatHas(chat, "Ready:.* Transmute: Arcanite is off cooldown%. Step " .. transmute.index), chat[#chat])
-        t.eq(ns.Run.Current(run, now), transmute)
+        t.truthy(chatHas(chat, "Ready:.* Transmute: Arcanite is off cooldown%. Step " .. casts[2].index), chat[#chat])
+        t.eq(ns.Run.Current(run, now), casts[2])
         fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 17187)
-        t.eq(transmute.status, "done")
-        t.eq(ns.Run.Current(run, now), post, "then the second bar's post")
+        t.eq(casts[2].status, "done")
+        t.eq(ns.Run.Current(run, now), posts[2], "then the second bar's post")
         click("Done")
-        t.eq(post.status, "done")
+        t.eq(posts[2].status, "done")
     end)
     t.it("investments: the tab, buying a recipe, learning it, then crafting with it", function()
         local ns, chat = setup(100 * 10000)

@@ -206,22 +206,23 @@ function Candidates.Evaluate(ctx, key, src, sink, maxQty)
             return nil
         end
         local cut = ctx.houses[sink].cut or 0
-        -- Duration: 8 h when the units should sell within 6 h, else 24 h (Market.PostHours). The
-        -- sale chance and relist count stay on the 24 h clock, so a short post only lowers the
-        -- deposit at risk. Sized first on the whole sell cap, then settled on the units bought.
-        local hours = Market.PostHours(Market.DaysToSell(dst, cap, days))
-        local deposit = Market.Deposit(vendorSell, hours)
-        local pSold, failedPosts, posts = Market.SellChance(dst, days)
-        local function netPerUnit(price, daysHeld)
-            local net = pSold * price * (1 - cut) + (1 - pSold) * vendorSell - deposit * failedPosts
-            return net, Market.RiskPerUnit(dst, price, pSold, daysHeld)
+        -- Duration: 8 h when the units should sell within 6 h, else 24 h (Market.PostHours);
+        -- relists run on it. Sized first on the whole sell cap, then settled on the units bought.
+        local function sale(price, daysHeld)
+            local hours = Market.PostHours(daysHeld)
+            local deposit = Market.Deposit(vendorSell, hours)
+            local pSold, failedPosts, posts = Market.SellChance(dst, days, hours)
+            local risk, priceRisk = Market.RiskPerUnit(dst, price, pSold, daysHeld)
+            return { net = Market.NetPerUnit(dst, price, cut, vendorSell, pSold, failedPosts, deposit, priceRisk),
+                risk = risk, priceRisk = priceRisk, pSold = pSold, failedPosts = failedPosts, posts = posts,
+                hours = hours, deposit = deposit }
         end
 
         -- Size the buy against the price before our purchase (worst case), then price the sale
         -- against what is left: buying the cheap end only raises the lowest listing.
         local price0 = Market.SellPrice(dst)
-        local net0, risk0 = netPerUnit(price0, Market.DaysToSell(dst, cap, days))
-        c.maxBuy = math.floor((net0 - risk0) / (1 + Candidates.AH_MARGIN))
+        local s0 = sale(price0, Market.DaysToSell(dst, cap, days))
+        c.maxBuy = math.floor((s0.net - s0.risk) / (1 + Candidates.AH_MARGIN))
         if src ~= sink then
             -- Buy the cheap end only: never pay more than the source house's own market value.
             c.maxBuy = math.min(c.maxBuy, it.value)
@@ -235,28 +236,26 @@ function Candidates.Evaluate(ctx, key, src, sink, maxQty)
             price = math.max(price0, Market.SellPrice(dst, Market.PriceAt(depth, units)))
         end
         local daysHeld = Market.DaysToSell(dst, units, days)
-        hours = Market.PostHours(daysHeld) -- fewer units than the cap may sell fast enough for 8 h
-        deposit = Market.Deposit(vendorSell, hours)
-        local net, risk, priceRisk = netPerUnit(price, daysHeld)
+        local s1 = sale(price, daysHeld) -- fewer units than the cap may sell fast enough for 8 h
 
         c.kind = src == sink and "flip" or "arbitrage"
         c.qty = units
         c.cost = Market.Cost(depth, units)
         c.sellPrice = price
-        c.pSold = pSold
-        c.revenue = math.floor(units * (net + deposit * failedPosts))
-        c.deposit = deposit
-        c.postHours = hours
-        c.risk = math.floor(units * risk)
-        c.priceRisk = math.floor(units * priceRisk) -- the part from price swings; the rest is data
-        c.capital = c.cost + units * deposit
+        c.pSold = s1.pSold
+        c.revenue = math.floor(units * (s1.net + s1.deposit * s1.failedPosts))
+        c.deposit = s1.deposit
+        c.postHours = s1.hours
+        c.risk = math.floor(units * s1.risk)
+        c.priceRisk = math.floor(units * s1.priceRisk) -- the part from price swings; the rest is data
+        c.capital = c.cost + units * s1.deposit
         c.days = daysHeld
-        c.minutes = Candidates.BUY_MINUTES + Candidates.POST_MINUTES * posts
+        c.minutes = Candidates.BUY_MINUTES + Candidates.POST_MINUTES * s1.posts
         c.conf, c.vol, c.sellThru, c.soldPerDay = dst.conf, dst.vol, dst.sellThru, dst.soldPerDay
         c.value = dst.value -- the sink's market value, for the live post check
         -- Lowest price worth posting at: below this the sale no longer covers what we paid.
         c.minSell = math.ceil(c.cost / units / (1 - cut))
-        c.depositLoss = math.floor(units * deposit * failedPosts)
+        c.depositLoss = math.floor(units * s1.deposit * s1.failedPosts)
     end
 
     c.depositLoss = c.depositLoss or 0
@@ -391,10 +390,8 @@ local function sellSide(ctx, key, sink, days)
     if not dst or dst.value <= 0 or dst.soldPerDay <= 0 or dst.sellThru <= 0 or dst.conf < Candidates.MIN_CONF then
         return nil
     end
-    local pSold, failedPosts, posts = Market.SellChance(dst, days)
     return { sink = sink, dst = dst, vendorSell = vendorSell, cap = Market.SellCap(dst, ctx.days, ctx.capScale),
-        cut = house.cut or 0, price = Market.SellPrice(dst), pSold = pSold, failedPosts = failedPosts, posts = posts,
-        days = days }
+        cut = house.cut or 0, price = Market.SellPrice(dst), days = days }
 end
 
 --- Per unit, selling `units` through `s`: net (after the cut, lost deposits, unsold units at
@@ -407,9 +404,12 @@ local function perUnit(ctx, s, units)
     local daysHeld = Market.DaysToSell(s.dst, units, s.days or ctx.days)
     local hours = Market.PostHours(daysHeld)
     local deposit = Market.Deposit(s.vendorSell, hours)
-    local net = s.pSold * s.price * (1 - s.cut) + (1 - s.pSold) * s.vendorSell - deposit * s.failedPosts
-    local risk, priceRisk = Market.RiskPerUnit(s.dst, s.price, s.pSold, daysHeld)
-    return { net = net, risk = risk, priceRisk = priceRisk, days = daysHeld, hours = hours, deposit = deposit }
+    -- Relists run on the post's own length (Market.SellChance).
+    local pSold, failedPosts, posts = Market.SellChance(s.dst, s.days or ctx.days, hours)
+    local risk, priceRisk = Market.RiskPerUnit(s.dst, s.price, pSold, daysHeld)
+    local net = Market.NetPerUnit(s.dst, s.price, s.cut, s.vendorSell, pSold, failedPosts, deposit, priceRisk)
+    return { net = net, risk = risk, priceRisk = priceRisk, days = daysHeld, hours = hours, deposit = deposit,
+        pSold = pSold, failedPosts = failedPosts, posts = posts }
 end
 
 --- Fill candidate `c`'s sale fields for `units` sold through `s`.
@@ -424,16 +424,16 @@ local function settleSale(c, ctx, s, units)
         c.sellMinutes = Candidates.VENDOR_MINUTES
         return
     end
-    c.pSold = s.pSold
-    c.revenue = math.floor(units * (u.net + u.deposit * s.failedPosts))
+    c.pSold = u.pSold
+    c.revenue = math.floor(units * (u.net + u.deposit * u.failedPosts))
     c.deposit, c.postHours = u.deposit, u.hours
-    c.depositLoss = math.floor(units * u.deposit * s.failedPosts)
+    c.depositLoss = math.floor(units * u.deposit * u.failedPosts)
     c.risk = math.floor(units * u.risk)
     c.priceRisk = math.floor(units * u.priceRisk)
     c.days = u.days
     c.conf, c.vol, c.sellThru, c.soldPerDay = s.dst.conf, s.dst.vol, s.dst.sellThru, s.dst.soldPerDay
     c.value = s.dst.value
-    c.sellMinutes = Candidates.POST_MINUTES * s.posts
+    c.sellMinutes = Candidates.POST_MINUTES * u.posts
 end
 
 --- Sell units of `key` you hold at `sink` ("own", "neutral", "vendor"): trade goods and

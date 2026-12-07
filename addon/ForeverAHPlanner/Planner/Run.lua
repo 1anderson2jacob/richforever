@@ -10,7 +10,8 @@ ns.Run = Run
 
 local COPY = { "type", "where", "key", "itemId", "qty", "price", "minPrice", "value", "avgBuy", "hours", "start",
     "risk", "spellId", "perCraft", "makes", "cooldown", "reagents", "items", "reagent", "recurring", "readyAt",
-    "teaches", "level", "perDay", "payback", "skillLine", "from", "to", "segments", "tier", "how", "costKnown", "rank" }
+    "teaches", "level", "perDay", "payback", "skillLine", "from", "to", "segments", "tier", "how", "costKnown", "rank",
+    "castNo", "casts" }
 
 --- Start following `plan` (from Plans.BuildAll). Only plain data is kept, for SavedVariables.
 function Run.New(plan, now)
@@ -120,10 +121,23 @@ function Run.SyncCooldowns(run, cooldowns)
     end
 end
 
---- A cast of `step` (a craft with a cooldown) was counted at `now`: the next one waits for it.
-function Run.Cast(step, now)
-    if step.cooldown and step.status == "todo" then
+--- A cast of `step` (a craft with a cooldown) was counted at `now`: the next one waits for it,
+--- whether that's the same step (a recurring craft, from plans made before 7 Dec 2026) or the
+--- plan's next cast step of the recipe (a step per cast), whose planned time gives way to the real one.
+function Run.Cast(step, now, run)
+    if not step.cooldown then
+        return
+    end
+    if step.recurring and step.status == "todo" then
         step.readyAt = now + step.cooldown
+    elseif step.castNo and run then
+        for _, s in ipairs(run.steps) do
+            if s.type == "craft" and s.spellId == step.spellId and s.status == "todo" and s.castNo
+                and s.castNo > step.castNo then
+                s.readyAt = now + step.cooldown
+                break
+            end
+        end
     end
 end
 

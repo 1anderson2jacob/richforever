@@ -31,18 +31,22 @@ return function(t)
     t.it("finds a flip where the floor sits well below market value", function()
         local ns, data = t.fresh()
         -- Mageweave: mv 1500, min 600, p10 1300, p25 1450, 400 listed, 120 sold/day, sell-through 0.6.
-        -- 3 days: cap 90; sale at 0.9 x mv = 1350 sells with p 0.936; deposit 50 (20% of the 250
-        -- vendor price); net/unit ~1185.2 minus risk ~133.2 -> buy up to 956 -> 20 units (956 is
-        -- 20.3 units up the 600 -> 1300 slope).
+        -- 3 days: cap 90 (1.5 days to sell: 24 h posts, 3 in the window); sale at 0.9 x mv = 1350
+        -- sells with p 0.936; deposit 50 (20% of the 250 vendor price); an unsold unit is kept at
+        -- 0.936 x 1500 x 0.95 - price risk 82.7 = 1251.1 (7 Dec 2026; it was the 250 vendor price);
+        -- net/unit 1200.4 + 0.064 x 1251.1 - 31.2 = 1249.3, minus risk 133.2, over 1.1 -> buy up
+        -- to 1014 -> 23 units (1014 is 23.7 units up the 600 -> 1300 slope).
         local c = ns.Candidates.Evaluate(context(ns, data, 3), "4338", "own", "own")
         t.eq(c.kind, "flip")
-        t.eq(c.maxBuy, 956)
-        t.eq(c.qty, 20)
-        t.eq(c.cost, 15500) -- (600 + 950) / 2 x 20
+        t.eq(c.maxBuy, 1014)
+        t.eq(c.qty, 23)
+        t.eq(c.cost, 18429) -- (600 + 1002.5) / 2 x 23, rounded up
         t.eq(c.sellPrice, 1350)
-        t.near(c.profit, 8204, 2)
-        t.near(c.risk, 1790, 2)
-        t.eq(c.capital, 15500 + 20 * 50) -- plus one deposit per unit
+        -- 23 sell in 0.38 days: risk 41.8 + 50.5 a unit; net 1200.4 + 0.064 x 1292 - 31.2 = 1251.9;
+        -- revenue 23 x (1251.9 + 31.2) = 29511, less 717 of lost deposits and the cost.
+        t.near(c.profit, 29511 - 717 - 18429, 2)
+        t.near(c.risk, 2123, 2)
+        t.eq(c.capital, 18429 + 23 * 50) -- plus one deposit per unit
         t.eq(c.neutral, false)
     end)
 
@@ -77,7 +81,10 @@ return function(t)
 
     t.it("finds cross-faction arbitrage after both cuts", function()
         local ns, data = t.fresh()
-        -- Golden Pearl: 28000 here, Blackwater lowest 55000 (cut 15%, 2 sold/day) -> 1 unit.
+        -- Golden Pearl: 28000 here, Blackwater lowest 55000 (cut 15%, 2 sold/day) -> 1 unit. It
+        -- sells within 3 days with p 0.875 (3 24 h posts at sell-through 0.5); unsold it's kept at
+        -- 0.875 x 60000 x 0.85 - price risk 2750 = 41875: net 40905.5 + 0.125 x 41875 - 262.5 =
+        -- 45877, revenue 46139, less 262 of deposits and the 28125 cost.
         local list = ns.Candidates.Generate(context(ns, data, 3))
         local c = find(list, "13926", "own", "neutral")
         t.eq(c.kind, "arbitrage")
@@ -85,7 +92,7 @@ return function(t)
         t.eq(c.sellPrice, 54999)
         t.eq(c.cost, 28125)
         t.eq(c.maxBuy, 30000) -- capped at this house's market value
-        t.near(c.profit, 12706, 2)
+        t.near(c.profit, 17752, 2)
         t.eq(c.neutral, true)
         -- Nothing else in the sample clears the margins after cuts: Arcanite, Thorium and Linen
         -- are listed too close to their market value, and Coal's 2g "market" is a troll
@@ -149,10 +156,11 @@ return function(t)
         for _, kind in ipairs(ns.Plans.ORDER) do
             t.truthy(plans[kind].capital <= 10000, kind)
         end
-        -- Vendor buy (1500) first, then Mageweave shrunk from 20 to 10 units to fit 8500.
+        -- Vendor buy (1500) first, then Mageweave shrunk from 23 to 9 units to fit 8500 (at the
+        -- full buy's average of 851 a unit, deposit included).
         local most = plans.most
         t.eq(#most.actions, 2)
-        t.eq(most.actions[2].qty, 10)
+        t.eq(most.actions[2].qty, 9)
         local none = ns.Plans.BuildAll(env(ns, data, { gold = 0 }))
         t.eq(#none.most.actions, 0)
         t.eq(none.most.riskLevel, "none")
@@ -287,8 +295,12 @@ return function(t)
         local shaky = { sink = "neutral", risk = 400, profit = 1000, vol = 0.32, conf = 0.1, days = 3.4,
             soldPerDay = 1 }
         t.eq(R(shaky, e), { level = "high", amount = 400, why = { "prices vary about 32% from day to day",
-            "few sales seen", "thin Blackwater market", "slow to sell (about 3 days)" } })
+            "few sales seen", "thin Blackwater market", "slow to sell (about 3 days)",
+            "a thin margin: the risk is 40% of a 10s profit" } })
         t.eq(R({ sink = "own", risk = 150, profit = 1000, vol = 0, conf = 0.9, days = 1 }, e).level, "medium")
+        -- Steady but a thin margin (the Arcanite transmute, 7 Dec 2026): the reason says why it's high.
+        t.eq(R({ sink = "own", risk = 356, profit = 980, vol = 0.04, conf = 0.78, days = 0.3, soldPerDay = 108 }, e).why,
+            { "steady prices and regular sales", "but a thin margin: the risk is 36% of a 9s 80c profit" })
         -- Under 3 days of history every item reads alike: say so instead of a level.
         local learning = R(steady, { historyDays = 1, learningDays = 3 })
         t.eq(learning.level, "learning")

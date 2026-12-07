@@ -67,6 +67,27 @@ return function(t)
         t.eq(ns.Market.Deposit(200, 48), 120)
     end)
 
+    t.it("relists on the post's own length; an unsold unit is kept, worth another window's chance", function()
+        local M = t.fresh().Market
+        -- Arcanite Bar (7 Dec 2026): sell-through 0.355. 24 h posts over 5 days: 5 tries, not 3.
+        local p24 = M.SellChance({ sellThru = 0.355 }, 5, 24)
+        t.near(p24, 1 - 0.645 ^ 5, 1e-9)
+        -- 8 h posts: 15 tries in 5 days, all but certain.
+        t.near(M.SellChance({ sellThru = 0.355 }, 5, 8), 1 - 0.645 ^ 15, 1e-9)
+        t.near(M.SellChance({ sellThru = 0.355 }, 30, 8), 1 - 0.645 ^ M.MAX_POSTS, 1e-9, "at most a week of 8 h posts")
+        -- Kept: pSold x value after the cut, less price risk, never under the vendor price.
+        local arcanite = { value = 280000 }
+        local net = M.NetPerUnit(arcanite, 280000, 0.05, 5000, 0.9, 0, 0, 1000)
+        t.near(net, 0.9 * 266000 + 0.1 * (0.9 * 266000 - 1000), 1e-6)
+        -- A thin market: rarely sells, so an unsold unit is worth little, not its full value.
+        local thin = { value = 280000 }
+        local thinNet = M.NetPerUnit(thin, 280000, 0.05, 5000, 0.1, 0, 0, 1000)
+        t.near(thinNet, 0.1 * 266000 + 0.9 * (0.1 * 266000 - 1000), 1e-6)
+        t.truthy(thinNet < 0.2 * 266000, "a thin market stays cheap")
+        -- Never below what a vendor pays.
+        t.near(M.NetPerUnit({ value = 100 }, 100, 0.05, 5000, 0.5, 0, 0, 0), 0.5 * 95 + 0.5 * 5000, 1e-6)
+    end)
+
     t.it("posts for 8 h only what should sell within 6 h", function()
         local M = t.fresh().Market
         t.eq(M.PostHours(0.25), 8)

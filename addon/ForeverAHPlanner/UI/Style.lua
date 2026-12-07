@@ -298,7 +298,10 @@ function Style.StepText(step, opts)
             notes[#notes + 1] = "makes " .. step.makes
         end
         notes[#notes + 1] = "in your profession window"
-        if step.recurring then
+        if step.castNo then
+            notes[#notes + 1] = string.format("cast %d of %d, one per %s cooldown", step.castNo, step.casts,
+                Style.Hours(step.cooldown))
+        elseif step.recurring then
             notes[#notes + 1] = "one cast each time it's ready, every " .. Style.Hours(step.cooldown)
         elseif step.cooldown then
             notes[#notes + 1] = Style.Hours(step.cooldown) .. " cooldown"
