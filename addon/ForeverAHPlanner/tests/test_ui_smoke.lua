@@ -427,14 +427,14 @@ return function(t)
             "the risk level sits in the label")
         local rows = planRows()
         t.eq(rows[1].text, "1 Go to the Alliance AH", "step 1 takes you there; no heading")
-        t.eq(rows[2].text, "2 Buy 1 x item 15226 29s 41c max", "unknown names fall back to the id")
+        t.eq(rows[2].text, "2 Buy 1 x item 13926 3g max", "unknown names fall back to the id")
         t.truthy(rowWith(rows, "Buy 23 x Mageweave Cloth"), "steps name items")
         t.truthy(rowWith(rows, "Post 23 x Mageweave Cloth 13s 50c 24 h"))
         local trip = rowWith(rows, "^7 Go to a Blackwater AH$")
         t.truthy(trip, "the trip spans the row")
         -- Hover: the item's own tooltip plus what the row leaves out.
         rows[2].row.scripts.OnEnter(rows[2].row)
-        t.eq(GameTooltip.item, 15226)
+        t.eq(GameTooltip.item, 13926)
         t.truthy(plain(table.concat(GameTooltip.lines, "\n")):find("Follow this plan to track its steps"))
         trip.row.scripts.OnEnter(trip.row)
         t.truthy(plain(table.concat(GameTooltip.lines, "\n")):find("Round trip planned at 8 min"), "travel time shown")
@@ -452,9 +452,9 @@ return function(t)
         rows = planRows()
         t.truthy(rows[1].row.mark.text:find("ReadyCheck"), "done check")
         t.truthy(rows[2].row.mark.text:find("NextPage"))
-        local sale = rowWith(rows, "^5 Sell")
+        local sale = rowWith(rows, "^6 Sell")
         sale.row.scripts.OnClick(sale.row)
-        t.eq(ns.StepPanel.Title(), "Most gold by deadline - Step 5 of 8")
+        t.eq(ns.StepPanel.Title(), "Most gold by deadline - Step 6 of 8")
     end)
 
     t.it("each plan's input is edited in the window", function()
@@ -592,10 +592,11 @@ return function(t)
         world.npc = "Alliance"
         fire("AUCTION_HOUSE_SHOW") -- step 1 done: you're at the Alliance AH
         t.eq(run.steps[1].status, "done")
-        t.truthy(chatHas(chat, "Step 2 of 8: Buy up to 1 x item 15226"))
-        t.truthy(panelText():find("Buy 1 x item 15226"), "panel shows step 2")
+        t.truthy(chatHas(chat, "Step 2 of 8: Buy up to 1 x item 13926"))
+        t.truthy(panelText():find("Buy 1 x item 13926"), "panel shows step 2")
         t.truthy(panelText():find("Click the item's icon to see its listings"))
-        click("Done")
+        fire("COMMODITY_PURCHASED", 13926, 1)
+        t.eq(run.steps[2].status, "done")
         t.truthy(chatHas(chat, "Step 3 of 8: Buy up to 23 x |Hitem:4338"), "step 3 printed as a link")
 
         -- The window loads Mageweave listings: 15 at or below the 10s 14c max (2 of them yours).
@@ -621,12 +622,11 @@ return function(t)
         fire("COMMODITY_PURCHASE_SUCCEEDED")
         t.eq(run.steps[3].status, "done")
         t.truthy(chatHas(chat, "Step 3 done: bought 13%."))
-        t.eq(run.steps[6].qty, 13) -- the post is capped to what was bought
+        t.eq(run.steps[5].qty, 13) -- the post is capped to what was bought
 
-        fire("COMMODITY_PURCHASED", 13926, 1) -- step 4
-        t.eq(run.steps[4].status, "done")
         world.bags[4338] = 5 -- 8 still in the mailbox
-        click("Done") -- step 5, the vendor sale
+        fire("COMMODITY_PURCHASED", 15226, 1) -- step 4
+        t.eq(run.steps[4].status, "done")
         t.truthy(panelText():find("Post 13 x"), panelText())
         t.truthy(panelText():find("Only 5 in your bags: collect your purchases from the mailbox"), panelText())
         world.bags[4338] = 13
@@ -641,6 +641,7 @@ return function(t)
         t.truthy(panelText():find("Posted 10 of 13"), panelText())
         world.bags[4338] = 0
         fire("BAG_UPDATE_DELAYED")
+        click("Done") -- step 6, the vendor sale
         t.truthy(panelText():find("Go to a Blackwater AH"), panelText())
         t.truthy(panelText():find("Take with you:"), panelText())
         -- The list is rows like the plan window's: the item's tooltip on hover, Shift-click links.
@@ -673,11 +674,11 @@ return function(t)
         local run = ForeverAHPlannerDB.chars["Tester-"].run
         world.npc = "Alliance"
         fire("AUCTION_HOUSE_SHOW")
-        t.truthy(panelText():find("Buy 1 x item 15226"), panelText())
+        t.truthy(panelText():find("Buy 1 x item 13926"), panelText())
         -- You open Mageweave (step 3) on the Buy tab: still on step 2, with a note.
         world.results[4338] = { commodity(700, 30) }
         fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4338)
-        t.truthy(panelText():find("Buy 1 x item 15226"), panelText())
+        t.truthy(panelText():find("Buy 1 x item 13926"), panelText())
         t.truthy(panelText():find("Mageweave Cloth%]|h is for step 3: buy it and the panel moves there%."), panelText())
         -- Browsing to step 3 shows its live check; you're still on step 2.
         click(">")
@@ -687,8 +688,8 @@ return function(t)
         AuctionHouseFrame.BuyDialog = { itemID = 4338, quantity = 23 }
         fire("COMMODITY_PURCHASE_SUCCEEDED")
         t.truthy(chatHas(chat, "Step 3 done: bought 23%."))
-        t.truthy(panelText():find("Buy 1 x item 15226"), "back to plan order")
-        -- Mailbox, back to the AH, Mageweave picked on the Sell tab: its post (step 6) comes up.
+        t.truthy(panelText():find("Buy 1 x item 13926"), "back to plan order")
+        -- Mailbox, back to the AH, Mageweave picked on the Sell tab: its post (step 5) comes up.
         fire("AUCTION_HOUSE_CLOSED")
         world.bags[4338] = 23
         fire("AUCTION_HOUSE_SHOW")
@@ -699,24 +700,27 @@ return function(t)
         t.truthy(panelText():find("lowest 14s"), panelText())
         world.bags[4338] = 0
         fire("BAG_UPDATE_DELAYED")
-        t.eq(run.steps[6].status, "done")
-        t.truthy(panelText():find("Buy 1 x item 15226"), panelText())
+        t.eq(run.steps[5].status, "done")
+        t.truthy(panelText():find("Buy 1 x item 13926"), panelText())
         AuctionHouseFrame.displayMode = AuctionHouseFrameDisplayMode.Buy
         -- Step 4's item: looking leaves you on step 2; buying it (the "won" message names it)
         -- finishes step 4 and returns.
-        world.results[13926] = { commodity(100, 1) }
-        fire("COMMODITY_SEARCH_RESULTS_UPDATED", 13926)
-        t.truthy(panelText():find("Buy 1 x item 15226"), panelText())
-        AuctionHouseFrame.BuyDialog = { itemID = 13926, quantity = 1 }
+        world.results[15226] = { commodity(1000, 1) }
+        fire("COMMODITY_SEARCH_RESULTS_UPDATED", 15226)
+        t.truthy(panelText():find("Buy 1 x item 13926"), panelText())
+        AuctionHouseFrame.BuyDialog = { itemID = 15226, quantity = 1 }
         fire("COMMODITY_PURCHASE_SUCCEEDED")
         t.eq(run.steps[4].status, "done")
-        t.truthy(panelText():find("Buy 1 x item 15226"), panelText())
-        -- Its post is at Blackwater: opening it here says so instead of doing nothing.
+        t.truthy(panelText():find("Buy 1 x item 13926"), panelText())
+        -- Buying step 2's pearl: its post is at Blackwater, so opening it again here says so
+        -- instead of doing nothing.
+        world.results[13926] = { commodity(100, 1) }
+        AuctionHouseFrame.BuyDialog = { itemID = 13926, quantity = 1 }
+        fire("COMMODITY_PURCHASE_SUCCEEDED")
+        t.eq(run.steps[2].status, "done")
         fire("COMMODITY_SEARCH_RESULTS_UPDATED", 13926)
-        t.truthy(panelText():find("Buy 1 x item 15226"), "the step shown doesn't change")
         t.truthy(panelText():find("item 13926 is for step 8: post it at the Blackwater AH%."), panelText())
-        world.results[15226] = { commodity(1000, 1) }
-        fire("COMMODITY_SEARCH_RESULTS_UPDATED", 15226) -- back to the current step's item
+        fire("COMMODITY_SEARCH_RESULTS_UPDATED", 15226) -- step 6's item: the vendor sale
         t.truthy(not panelText():find("is for step 8"), panelText())
         -- An item with no ready step at this house changes nothing.
         world.npc = "goblin"
@@ -752,11 +756,12 @@ return function(t)
         t.truthy(panelText():find("You're on step 1%. Menu > Back to step 1%."), panelText())
         click(">")
         click(">")
-        t.truthy(panelText():find("Any vendor  |  waiting for step 2"), panelText())
+        click(">")
+        t.truthy(panelText():find("Any vendor  |  waiting for step 4"), panelText())
         click("Menu")
         local doNow
         for _, e in ipairs(world.menu.entries) do
-            if e.text == "Do step 5 now" then
+            if e.text == "Do step 6 now" then
                 doNow = e
             end
         end
@@ -999,7 +1004,7 @@ return function(t)
         click("Follow")
         local run = ForeverAHPlannerDB.chars["Tester-"].run
         t.eq(run.steps[1].status, "done")
-        t.truthy(chatHas(chat, "Step 2 of 8: Buy up to 1 x item 15226"))
+        t.truthy(chatHas(chat, "Step 2 of 8: Buy up to 1 x item 13926"))
     end)
 
     t.it("Reload data reloads the UI to load the newest data file", function()

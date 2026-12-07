@@ -28,7 +28,10 @@ local RISK_RANK = { none = 0, low = 1, medium = 2, high = 3 }
 Plans.INVEST_DAYS = 7
 Plans.INVEST_MAX = 10
 
-Plans.MAX_ACTIONS = 20
+-- No plan is cut at a number of actions (the user, 7 Dec 2026: a 20-action cap left Quickest
+-- short of its goal). Quickest stops at its goal, Deadline when your play time over its window
+-- is used. This only guards against a broken data file making a plan of thousands of steps.
+Plans.MAX_ACTIONS = 200
 -- Default round trip to a Blackwater AH (about 8 min from Stormwind to Booty Bay and back, per the user). It
 -- depends on where you are and which neutral AH is closest, so env.travelMinutes overrides it
 -- (/fahp set travel).
@@ -988,10 +991,17 @@ local function finish(kind, plan, env, extra)
     return plan
 end
 
+--- Deadline's play time: a session a day (env.sessionMinutes, /fahp set session) for each day
+--- of its window (/fahp set window), in minutes.
+function Plans.PlayMinutes(env)
+    return (env.sessionMinutes or ns.Candidates.SESSION_MINUTES) * (env.windowDays or 1)
+end
+
 --- Build all the plans (Plans.ORDER).
 --- env = { data, own, neutral (house tables), gold, goldTarget, windowDays,
 ---         riskCap ({ quickest, most } = "low" | "medium" | "high": the highest risk a step
----         may have; nil = high), sessionMinutes (cooldown casts), travelMinutes, historyDays,
+---         may have; nil = high), sessionMinutes (cooldown casts; Deadline's play time a day),
+---         travelMinutes, historyDays,
 ---         learningDays, learning, stale,
 ---         skip = { ["key@own|neutral"] = true } (buys not to plan),
 ---         held (Holdings.Merge), reserve ({ [key] = units the followed plan sells already}),
@@ -1049,7 +1059,11 @@ function Plans.BuildAll(env)
     end
     plans.quickest = finish("quickest", quickest, env, { target = env.goldTarget })
 
-    -- Most gold by X time: most profit per gold invested over the window, within your gold.
+    -- Most gold by X time: most profit over the window within your gold and your play time in
+    -- it (a session a day, Plans.PlayMinutes). Ranked by profit after risk per share of both used:
+    -- profit / (capital / gold + minutes / play time) (the user, 7 Dec 2026). Per gold alone,
+    -- selling what you hold ties up next to nothing, so small held sales filled the plan and a
+    -- 10g Arcanite transmute never got in.
     -- It may also learn a recipe from the AH whose crafts pay it back within the window (2d part 2).
     local ctx, list = candidatesFor(env.windowDays)
     local withLearning = {}
@@ -1059,9 +1073,10 @@ function Plans.BuildAll(env)
     for _, c in ipairs(Candidates.Learning(ctx)) do
         withLearning[#withLearning + 1] = c
     end
+    local play = Plans.PlayMinutes(env)
     plans.most = finish("most", pick(ctx, withLearning, function(c)
-        return adjusted(c) / math.max(c.capital, 1)
-    end, limits("most", { capital = gold })), env, { windowDays = env.windowDays })
+        return adjusted(c) / math.max(c.capital / math.max(gold, 1) + c.minutes / play, 1e-9)
+    end, limits("most", { capital = gold, minutes = play })), env, { windowDays = env.windowDays, playMinutes = play })
 
     plans.invest = Plans.Investments(env)
     plans.level = Plans.Leveling(env)

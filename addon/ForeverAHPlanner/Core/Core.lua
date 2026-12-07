@@ -17,7 +17,9 @@ local function defaults()
         -- warband = { at, items }: the account bank, when it has tabs (any character sees it).
         settings = {
             changeProfessions = "no", -- "no" | "alts" | "any"
-            timeBudgetMinutes = 60, -- one play session a day: how often a short cooldown is cast
+            -- One play session a day: how often a short cooldown is cast, and Deadline's play
+            -- time (this times the window's days).
+            timeBudgetMinutes = 60,
             -- The removed low-risk plan's capital cap (6 Dec 2026). Unused: it comes back as one
             -- "most gold to tie up" setting on the settings tab, for Quickest and Deadline.
             maxCapitalCopper = 0,
@@ -633,7 +635,7 @@ local SETTINGS = {
         help = "profit the quickest-gold plan aims to make, on top of the gold you have" },
     window = { key = "windowDays", scale = 1, min = 1, max = 14, unit = "days", help = "most-gold plan's deadline" },
     session = { key = "timeBudgetMinutes", scale = 1, min = 5, max = 600, unit = "min",
-        help = "one play session a day: how many casts of a short cooldown fit in it" },
+        help = "one play session a day: how many casts of a short cooldown fit in it, and the deadline plan's play time" },
     travel = { key = "travelMinutes", scale = 1, min = 0, max = 120, unit = "min",
         help = "round trip to your nearest Blackwater AH (Booty Bay, Gadgetzan, Everlook)" },
     payback = { key = "paybackDays", scale = 1, min = 1, max = 60, unit = "days",

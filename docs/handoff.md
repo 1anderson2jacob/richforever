@@ -221,7 +221,7 @@ Arcanite's cooldown confirmed 47 h in game by the user (7 Dec 2026), as the clie
 
 Decided with the user 6 Dec 2026:
 
-- **Settings tab: the milestone after 2d.** The plan window gets a settings tab; the "open to changing professions" setting and new-profession suggestions (Investments) move there. Don't build new professions before it. Also on it: a "most gold to tie up" cap for Quickest and Deadline (the removed low-risk plan's capital cap; the user chose this 6 Dec 2026), and likely the session length (`/fahp set session`, now only for cooldown casts) and Blackwater travel time.
+- **Settings tab: the milestone after 2d.** The plan window gets a settings tab; the "open to changing professions" setting and new-profession suggestions (Investments) move there. Don't build new professions before it. Also on it: a "most gold to tie up" cap for Quickest and Deadline (the removed low-risk plan's capital cap; the user chose this 6 Dec 2026), the session length (`/fahp set session`: cooldown casts, and since 7 Dec 2026 Deadline's play time, a session a day over the window; the user wants these metrics editable there) and Blackwater travel time.
 - **Farming: deferred** (no seed farming rates; the user isn't sure how it should work).
 
 Findings to carry forward:

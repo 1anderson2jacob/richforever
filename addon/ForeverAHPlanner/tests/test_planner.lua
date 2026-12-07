@@ -132,11 +132,28 @@ return function(t)
         for _, s in ipairs(most.steps) do
             types[#types + 1] = s.type .. ":" .. (s.key or s.where)
         end
-        -- Ranked by profit per gold: vendor 1.0, Mageweave flip ~0.37, Golden Pearl ~0.21.
-        t.eq(types, { "travel:own", "buy:15226", "buy:4338", "buy:13926", "vendor:15226", "post:4338", "travel:neutral",
+        -- Ranked by profit per gold, each action also costing a twentieth of your gold (its
+        -- slot): the Golden Pearl's bigger profit now beats the small vendor sale.
+        t.eq(types, { "travel:own", "buy:13926", "buy:4338", "buy:15226", "post:4338", "vendor:15226", "travel:neutral",
             "post:13926" })
         t.truthy(most.steps[1].start, "step 1 takes you to your faction's AH")
-        t.eq(most.steps[6].depends, { 3 })
+        t.eq(most.steps[5].depends, { 3 })
+    end)
+
+    t.it("Deadline fits your play time over its window; no plan is cut at a number of actions", function()
+        local ns, data = t.fresh()
+        local most = ns.Plans.BuildAll(env(ns, data)).most
+        t.eq(most.playMinutes, 180, "a 60 min session a day for 3 days")
+        t.truthy(most.minutes <= 180)
+        -- One minute a day: the Blackwater trip (8 min) no longer fits, nor does much else.
+        local tight = ns.Plans.BuildAll(env(ns, data, { sessionMinutes = 1 })).most
+        t.eq(tight.playMinutes, 3)
+        t.truthy(tight.minutes <= 3, tight.minutes)
+        t.truthy(#tight.actions >= 1 and #tight.actions < #most.actions, #tight.actions)
+        for _, c in ipairs(tight.actions) do
+            t.truthy(c.sink ~= "neutral", c.key)
+        end
+        t.truthy(ns.Plans.MAX_ACTIONS >= 200, "only a guard against broken data")
     end)
 
     t.it("stops the quickest plan once the target is reached", function()
@@ -240,12 +257,12 @@ return function(t)
         local ns, data = t.fresh()
         -- High (the default): the Mageweave flip (medium) and the Golden Pearl at Blackwater (high).
         local high = ns.Plans.BuildAll(env(ns, data, { gold = 1000000, goldTarget = 10000 }))
-        t.eq(picked(high.most), { "15226>vendor", "4338>own", "13926>neutral" })
+        t.eq(picked(high.most), { "13926>neutral", "4338>own", "15226>vendor" })
         t.eq({ high.most.riskCap, high.quickest.riskCap, high.invest.riskCap }, { "high", "high", nil })
         -- Medium on Deadline only: the pearl goes; Quickest keeps it.
         local e = env(ns, data, { gold = 1000000, goldTarget = 10000, riskCap = { quickest = "high", most = "medium" } })
         local mixed = ns.Plans.BuildAll(e)
-        t.eq(picked(mixed.most), { "15226>vendor", "4338>own" })
+        t.eq(picked(mixed.most), { "4338>own", "15226>vendor" })
         t.eq(mixed.most.riskCap, "medium")
         t.eq(picked(mixed.quickest), { "4338>own", "13926>neutral" })
         for _, c in ipairs(mixed.most.actions) do
