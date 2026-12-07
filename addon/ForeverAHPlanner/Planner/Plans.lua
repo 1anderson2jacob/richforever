@@ -277,25 +277,30 @@ local function layoutSteps(plan, held, now)
     end
 
     local buyStep, craftStep = {}, {}
+    -- A cooldown recipe cast several times: cast 1 goes with the other crafts, the later ones
+    -- (k = 2..n, days away) at the end of the plan in time order, each followed by its post
+    -- (the user, 7 Dec 2026: cast 2 in 47 h listed next to cast 1 made no sense in an ordered plan).
+    local laterCasts, castCount = {}, {}
+    --- The post after cast `k` of craft `c` (castCount[c] of them): its share of the units, gold and risk.
+    local function castPost(c, k)
+        local n = castCount[c]
+        local per = math.floor(c.qty / n)
+        local units = k < n and per or c.qty - per * (n - 1)
+        local share = units / c.qty
+        local risk = c.riskInfo and { level = c.riskInfo.level, why = c.riskInfo.why,
+            amount = math.floor((c.riskInfo.amount or 0) * share) }
+        add({ type = "post", where = c.sink, action = c, key = c.key, itemId = c.itemId, qty = units,
+            price = c.sellPrice, minPrice = c.minSell, value = c.value, hours = c.postHours,
+            gold = math.floor((c.profit + c.cost) * share), depends = { craftStep[c][k] }, risk = risk })
+    end
     local function buy(c)
         buyStep[c] = add({ type = "buy", where = c.src, action = c, key = c.key, itemId = c.itemId, qty = c.qty,
             price = c.maxBuy, avgBuy = c.avgBuy, gold = -c.cost, risk = c.riskInfo })
     end
     local function sell(c)
         local depends
-        if c.kind == "craft" and #craftStep[c] > 1 then
-            -- A cooldown recipe cast several times: a post after each cast, for what it makes.
-            local casts = craftStep[c]
-            local per = math.floor(c.qty / #casts)
-            for k, castIndex in ipairs(casts) do
-                local units = k < #casts and per or c.qty - per * (#casts - 1)
-                local share = units / c.qty
-                local risk = c.riskInfo and { level = c.riskInfo.level, why = c.riskInfo.why,
-                    amount = math.floor((c.riskInfo.amount or 0) * share) }
-                add({ type = "post", where = c.sink, action = c, key = c.key, itemId = c.itemId, qty = units,
-                    price = c.sellPrice, minPrice = c.minSell, value = c.value, hours = c.postHours,
-                    gold = math.floor((c.profit + c.cost) * share), depends = { castIndex }, risk = risk })
-            end
+        if c.kind == "craft" and castCount[c] then
+            castPost(c, 1) -- the later casts' posts come with them, at the end (laterCasts)
             return
         elseif c.kind == "craft" then
             depends = { craftStep[c][1] }
@@ -430,6 +435,7 @@ local function layoutSteps(plan, held, now)
         -- cooldown): cast k waits for cast k - 1 and, as planned, for k - 1 cooldowns more; the
         -- cast itself sets when the next is ready (Run.Cast).
         local casts = (c.cooldown and c.crafts > 1) and c.crafts or 1
+        castCount[c] = casts > 1 and casts or nil
         craftStep[c] = {}
         for k = 1, casts do
             local castReagents = reagents
@@ -441,12 +447,17 @@ local function layoutSteps(plan, held, now)
                 end
             end
             local wait = (c.readyIn or 0) + (k - 1) * (c.cooldown or 0)
-            craftStep[c][k] = add({ type = "craft", where = "any", action = c, key = c.key, itemId = c.itemId,
+            local step = { type = "craft", where = "any", action = c, key = c.key, itemId = c.itemId,
                 spellId = c.spellId, qty = casts > 1 and 1 or c.crafts, perCraft = c.perCraft,
                 makes = casts > 1 and c.perCraft or c.qty, cooldown = c.cooldown,
                 castNo = casts > 1 and k or nil, casts = casts > 1 and casts or nil,
                 readyAt = wait > 0 and (now or 0) + wait or nil, reagents = castReagents, gold = 0,
-                depends = k == 1 and deps or { craftStep[c][k - 1] }, risk = c.riskInfo })
+                depends = k == 1 and deps or nil, risk = c.riskInfo }
+            if k == 1 then
+                craftStep[c][1] = add(step)
+            else
+                laterCasts[#laterCasts + 1] = { c = c, k = k, wait = wait, step = step }
+            end
         end
     end)
     each(function(c) return isCraft(c) and c.sink ~= "neutral" end, sell)
@@ -465,6 +476,20 @@ local function layoutSteps(plan, held, now)
             add({ type = "travel", where = "own", gold = 0 })
             each(function(c) return c.src == "neutral" and c.sink == "own" end, sell)
         end
+    end
+    -- Later casts of cooldown recipes, soonest first, each after the cast before it, then its post.
+    table.sort(laterCasts, function(a, b)
+        if a.wait ~= b.wait then
+            return a.wait < b.wait
+        elseif a.c.spellId ~= b.c.spellId then
+            return a.c.spellId < b.c.spellId
+        end
+        return a.k < b.k
+    end)
+    for _, e in ipairs(laterCasts) do
+        e.step.depends = { craftStep[e.c][e.k - 1] }
+        craftStep[e.c][e.k] = add(e.step)
+        castPost(e.c, e.k)
     end
     return steps
 end

@@ -234,6 +234,10 @@ return function(t)
             "the second, a cooldown after the first")
         t.eq(#posts, 2)
         t.eq({ posts[1].depends, posts[2].depends }, { { casts[1].index }, { casts[2].index } }, "a post after each cast")
+        -- In plan order (the user, 7 Dec 2026): the second cast, 47 h away, comes after everything
+        -- you can do now, at the end, right before its post.
+        t.eq({ casts[2].index, posts[2].index }, { #most.steps - 1, #most.steps })
+        t.truthy(posts[1].index < casts[2].index, "the first bar is posted before the second cast")
         -- Steps: get the Silverleaf from the bank, go to the AH, buy the rest of the herbs, buy
         -- vials, craft, post the potions.
         local collect = stepsOf(most, "collect")

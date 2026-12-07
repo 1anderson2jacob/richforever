@@ -205,7 +205,7 @@ From the user's screenshot (Quickest: "Craft 3 x Arcanite Bar", "Post 3 x Arcani
 
 **In-game checklist** (copy the addon over, `/reload`, Replan; the transmute must be ready and worth it, as it was on the user's scan):
 
-1. A plan with the transmute: "Craft 1 x Arcanite Bar  cast 1 of N", then its "Post 1 x Arcanite Bar"; later casts read "cast 2 of N" with "in 47 h". Hover the post: "Risk: high, ...: steady prices and regular sales, but a thin margin: the risk is N% of a ... profit."
+1. A plan with the transmute: "Craft 1 x Arcanite Bar  cast 1 of N" with the other crafts, its "Post 1 x Arcanite Bar" with the other sales; the later casts ("cast 2 of N", "in 47 h") at the very end of the plan, each followed by its post (moved there 7 Dec 2026 at the user's request). Hover the post: "Risk: high, ...: steady prices and regular sales, but a thin margin: the risk is N% of a ... profit."
 2. With an Arcanite Bar in your bags: a separate "Post 1 x Arcanite Bar" for it, early in the plan (no craft needed).
 3. Follow it, cast the transmute: "Crafted 1 of 1", the plan moves on; the next cast step says when it's ready, and chat reminds you after 47 h.
 
@@ -214,6 +214,8 @@ From the user's screenshot (Quickest: "Craft 3 x Arcanite Bar", "Post 3 x Arcani
 The user's question: why an Arcanite transmute showed about 6g profit (2g 83s a cast) when the market gives ~12g. Two assumptions cost ~7g a cast: relists ran on a 24 h clock, at most 3 (P(sold) capped at 73% for Arcanite despite ~108 sales a day), and an unsold unit counted at its vendor price (5s). The user chose both fixes. Now: relists on the post's own length, up to a week of 8 h posts; an unsold unit is kept at another window's chance x its value after the cut, less price risk. A transmute is now 9g 81s a cast on the 7 Dec data. Every plan changes (flips buy a little more, e.g. the fixture's Mageweave 20 -> 23 units at up to 10s 14c). Spec: "P(sold)" under Planning engine. 132 Lua tests.
 
 Check in game: Replan; profits are higher across the board; watch for plans now full of slow Blackwater items (they should still read high risk, and Max risk can drop them).
+
+Open: the user mentioned a 27 h Arcanite cooldown; the client tables (build 71139) say 47 h (other transmutes 23 h) and the saved cooldown fits 47 h. Ask if the in-game tooltip really says 27 h.
 
 ## Next: a settings tab, then phase 3
 
