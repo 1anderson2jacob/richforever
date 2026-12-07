@@ -161,11 +161,23 @@ Spec: "[impl] 2d part 2, profession ranks" (research, rules, planning, step). Ad
 
 Open: whether Triage really allows level 35 (one guide says the quest is level 45); costs of Journeyman / Expert / Artisan training on Forever.
 
+## Max risk in place of the Low risk and Gold / hour plans: built 6 Dec 2026, awaiting the in-game check
+
+The user's request after 2d: remove the Low risk and Gold / hour tabs, and give Quickest and Deadline each a **Max risk** dropdown. Decided with the user: the cap is per step (no step above the level), default High (plans as before), and the low-risk plan's capital cap moves to the settings tab (`settings.maxCapitalCopper` is kept but unused; `/fahp set capital` is gone). Spec: "Max risk [impl]" under Planning engine. 126 Lua tests. On the real data, Medium cut Quickest's risk from 31g to 2g at half the after-risk profit. **Fixed after the user's first try:** Low dropped every low-risk row and left only vendor sales, because it also applied the old low-risk plan's steady-seller filter, which the risk column doesn't show; Low now means the column's level only (Quickest at low: 6 low-risk AH sales plus vendor sales, 9g 41s).
+
+**In-game checklist** (copy the addon over, `/reload`):
+
+1. `/fahp plans`: four tabs (Quickest, Deadline, Investments, Leveling), wider than before, filling the row.
+2. On Deadline and Quickest, the header line shows a **Max risk: high** button left of the Window / Profit goal box (on Investments and Leveling it's hidden). Check it doesn't overlap the plan's name, also while following a plan ("following: 0 of 8 done").
+3. Click it: a menu of low / medium / high with a line each, the current one marked "> ". Pick medium: the button reads "Max risk: medium" (yellow), the plan rebuilds, and every row's risk column is medium, low or none. The other plan keeps its own setting.
+4. Pick low: rows marked low stay, alongside vendor sales (none); nothing medium or high. The main risk line says "... at low risk or lower" when the goal is missed.
+5. `/fahp set risk quickest high` and `/fahp set` (lists the risk line last).
+
 ## Next: a settings tab, then phase 3
 
 Decided with the user 6 Dec 2026:
 
-- **Settings tab: the milestone after 2d.** The plan window gets a settings tab; the "open to changing professions" setting and new-profession suggestions (Investments) move there. Don't build new professions before it.
+- **Settings tab: the milestone after 2d.** The plan window gets a settings tab; the "open to changing professions" setting and new-profession suggestions (Investments) move there. Don't build new professions before it. Also on it: a "most gold to tie up" cap for Quickest and Deadline (the removed low-risk plan's capital cap; the user chose this 6 Dec 2026), and likely the session length (`/fahp set session`, now only for cooldown casts) and Blackwater travel time.
 - **Farming: deferred** (no seed farming rates; the user isn't sure how it should work).
 
 Findings to carry forward:

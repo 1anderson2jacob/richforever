@@ -1347,7 +1347,8 @@ function StepPanel.ReplanNow()
         return
     end
     if not result.plans[run.kind] then
-        Compat.Print("This plan can't be replanned: run /fahp level again for a new leveling plan.")
+        Compat.Print(run.kind == "level" and "This plan can't be replanned: run /fahp level again for a new leveling plan."
+            or "This kind of plan was removed: open /fahp plans, pick Quickest or Deadline (each has Max risk) and Follow.")
         return
     end
     StepPanel.Replan(result.plans[run.kind])

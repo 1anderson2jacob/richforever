@@ -14,8 +14,7 @@ ns.PlanWindow = PlanWindow
 
 local WIDTH, HEIGHT = 620, 540
 local ROW_HEIGHT = 18
-local TAB_LABELS = { quickest = "Quickest", most = "Deadline", lowrisk = "Low risk", perhour = "Gold / hour",
-    invest = "Investments", level = "Leveling" }
+local TAB_LABELS = { quickest = "Quickest", most = "Deadline", invest = "Investments", level = "Leveling" }
 local RISK_COLORS = Style.RISK_COLORS
 -- Small icons for the followed plan's rows (fonts have no check mark or arrow).
 local ICON_DONE = "|TInterface\\RaidFrame\\ReadyCheck-Ready:14|t"
@@ -25,8 +24,6 @@ local ICON_CURRENT = "|TInterface\\Buttons\\UI-SpellbookIcon-NextPage-Up:16|t"
 local INPUTS = {
     quickest = { setting = "target", label = "Profit goal", unit = "g" },
     most = { setting = "window", label = "Window", unit = "days" },
-    lowrisk = { setting = "capital", label = "Capital cap", unit = "g" },
-    perhour = { setting = "session", label = "Session", unit = "min" },
     invest = { setting = "payback", label = "Pays back in", unit = "days" },
     level = { setting = "levelto", label = "Level to", unit = "skill" },
 }
@@ -34,7 +31,6 @@ local INPUTS = {
 local NAME_RETRIES = 5 -- redraws, a second apart, while some rows still say "item N"
 
 local plainMoney = DataFile.FormatMoney
-local money = DataFile.FormatMoneyShort -- plain, for gray subtext
 local coins = Style.MoneyShort
 local frame, selected, result
 
@@ -64,13 +60,13 @@ function PlanWindow.StepLines(plan, travelMinutes)
     return lines
 end
 
---- The plan's name, and whether you follow it. Its input sits to the right (INPUTS).
+--- The plan's name, and whether you follow it. Its input sits to the right (INPUTS), and on
+--- Quickest and Deadline the Max risk button before it.
 local function headerText(plan, following)
     local text = gold(plan.title)
-    if plan.kind == "lowrisk" then
-        text = text .. gray("  cap in use " .. money(plan.capitalCap))
-    end
-    if following then
+    if following and ns.Plans.RISK_CAPPED[plan.kind] then -- shorter: the Max risk button takes room
+        text = text .. gray(string.format("  |  following: %d of %d done", following.finished, following.total))
+    elseif following then
         text = text .. gray(string.format("  |  following: %d of %d steps done", following.finished, following.total))
     end
     return text
@@ -470,6 +466,14 @@ render = function()
         end
     end
     local input = INPUTS[selected]
+    local capped = ns.Plans.RISK_CAPPED[selected]
+    if capped then
+        frame.risk:SetText("Max risk: " .. Style.RiskTag(ns.GetRiskCap(selected)))
+        frame.risk:Show()
+    else
+        frame.risk:Hide()
+    end
+    frame.header:SetWidth(capped and (WIDTH - 360) or (WIDTH - 230)) -- room for the Max risk button
     frame.inputLabel:SetText(gray(input.label))
     frame.inputUnit:SetText(gray(input.unit))
     local plan = result.plans and result.plans[selected]
@@ -520,6 +524,44 @@ local function renderSoon()
     end)
 end
 
+-- The Max risk menu's lines.
+local RISK_HELP = {
+    low = "risk under 10% of a step's profit",
+    medium = "risk under 25% of a step's profit",
+    high = "any risk",
+}
+
+--- Set the shown plan's Max risk and rebuild the plans.
+local function setRisk(level)
+    local ok, message = ns.SetRiskCap(selected, level)
+    if not ok then
+        Compat.Print(message)
+    end
+    PlanWindow.Refresh()
+end
+
+--- The Max risk menu at `owner`: one radio button per level (the game's own, the current one
+--- filled; a "> " mark looked cheap, the user, 6 Dec 2026). Without a menu API a click moves to
+--- the next level instead.
+function PlanWindow.RiskMenu(owner)
+    local levels = ns.Plans.RISK_LEVELS
+    local current = ns.GetRiskCap(selected)
+    local items = {}
+    for _, level in ipairs(levels) do
+        items[#items + 1] = { text = Style.RiskTag(level) .. gray("  " .. RISK_HELP[level]), radio = true,
+            selected = level == current, onClick = function() setRisk(level) end }
+    end
+    if not Compat.ContextMenu(owner, items) then
+        for i, level in ipairs(levels) do
+            if level == current then
+                setRisk(levels[i % #levels + 1])
+                return
+            end
+        end
+        setRisk("high")
+    end
+end
+
 --- Save what's typed in the plan's input box, if it changed. A bad value is reported and left
 --- unsaved (the box shows the saved value again on the next redraw).
 local function applyInput()
@@ -557,9 +599,11 @@ local function create()
 
     f.tabs = {}
     local x = 12
+    -- The tabs share the window's width (four since 6 Dec 2026; there were six at 95 px).
+    local tabWidth = math.min(140, math.floor((WIDTH - 24 - 4 * (#ns.Plans.ORDER - 1)) / #ns.Plans.ORDER))
     for _, kind in ipairs(ns.Plans.ORDER) do
         local tab = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-        tab:SetSize(95, 22) -- six tabs across the window
+        tab:SetSize(tabWidth, 22)
         tab:SetPoint("TOPLEFT", f, "TOPLEFT", x, -30)
         tab:SetText(TAB_LABELS[kind])
         tab:SetScript("OnClick", function()
@@ -567,7 +611,7 @@ local function create()
             render()
         end)
         f.tabs[kind] = tab
-        x = x + 99
+        x = x + tabWidth + 4
     end
 
     local header = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
@@ -616,6 +660,21 @@ local function create()
     local inputLabel = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     inputLabel:SetPoint("RIGHT", input, "LEFT", -8, 0)
     f.inputLabel = inputLabel
+
+    -- Quickest and Deadline: the highest risk a step may have (the user's request, 6 Dec 2026,
+    -- in place of the low-risk and gold-per-hour plans). Clicking opens a menu of the levels.
+    local risk = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+    risk:SetSize(112, 20)
+    risk:SetPoint("RIGHT", inputLabel, "LEFT", -10, 0)
+    risk:SetNormalFontObject("GameFontNormalSmall")
+    risk:SetHighlightFontObject("GameFontHighlightSmall")
+    risk:SetScript("OnClick", function(self)
+        PlanWindow.RiskMenu(self)
+    end)
+    Style.Tooltip(risk, "Max risk", "The highest risk any step of this plan may have. A step's risk is what its"
+        .. " sale could lose against its profit: low under 10%, medium under 25%, high above (the rows' risk"
+        .. " column). Vendor sales always qualify.")
+    f.risk = risk
 
     -- Five figures in a row: small gray label over a large value. The three amounts get the
     -- wider columns (coin icons take room); time and selling time need less.
@@ -795,7 +854,7 @@ end
 --- Open the window on `kind`'s tab (open already: switch to it).
 function PlanWindow.Open(kind)
     if frame and frame:IsShown() then
-        selected = kind
+        selected = TAB_LABELS[kind] and kind or selected
         PlanWindow.Refresh()
         return true
     end

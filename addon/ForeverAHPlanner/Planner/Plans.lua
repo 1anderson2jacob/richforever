@@ -8,15 +8,21 @@ ns = ns or {}
 local Plans = {}
 ns.Plans = Plans
 
-Plans.ORDER = { "quickest", "most", "lowrisk", "perhour", "invest", "level" }
+-- The low-risk and gold-per-hour plans were removed 6 Dec 2026 (the user's choice): Quickest and
+-- Deadline each take a highest risk instead (Plans.WithinRisk).
+Plans.ORDER = { "quickest", "most", "invest", "level" }
 Plans.TITLES = {
     quickest = "Quickest gold",
     most = "Most gold by deadline",
-    lowrisk = "Low risk, low capital",
-    perhour = "Best gold per hour",
     invest = "Investments",
     level = "Leveling",
 }
+-- The plans with a risk cap, and the caps in order. Each step (action) must be at or below the
+-- cap: its level from Plans.ActionRisk; vendor sales ("none") always qualify, and while sale data
+-- is still learning (every level "learning") the cap can't apply.
+Plans.RISK_CAPPED = { quickest = true, most = true }
+Plans.RISK_LEVELS = { "low", "medium", "high" }
+local RISK_RANK = { none = 0, low = 1, medium = 2, high = 3 }
 -- The Investments plan (2d part 2): recipes to buy on your AH and learn, valued by a week of
 -- crafting with them, those that pay back within env.paybackDays, quickest payback first.
 Plans.INVEST_DAYS = 7
@@ -35,11 +41,25 @@ Plans.QUICKEST_WINDOWS = { 1, 2, 3, 5, 7 } -- days tried, shortest first
 -- (3 Dec 2026: Gold Bars from Iron to Gold went to a vendor for 33s instead of the AH for 71s
 -- after risk).
 Plans.QUICKEST_MIN_DAYS = 8 / 24
-Plans.SHORT_DAYS = 2 -- selling window for the low-risk and per-hour plans
-Plans.LOWRISK = { minSellThru = 0.5, maxVol = 0.15, minConf = 0.3, capitalShare = 0.25 }
 
 local function adjusted(c)
     return c.profit - c.risk
+end
+
+--- Whether action `c` may go into a plan whose highest risk is `cap` ("low", "medium", "high";
+--- nil = no cap): its level (Plans.ActionRisk, the plan window's risk column) at or below the
+--- cap, nothing else. Low once also asked for the old low-risk plan's steady-seller filter; that
+--- dropped rows the column called low, so it was removed (the user, 6 Dec 2026). Vendor sales
+--- always qualify; while every level is "learning" nothing is held back.
+function Plans.WithinRisk(c, env, cap)
+    if not cap or cap == "high" or c.sink == "vendor" then
+        return true
+    end
+    local level = Plans.ActionRisk(c, env).level
+    if level == "learning" then
+        return true
+    end
+    return (RISK_RANK[level] or 3) <= (RISK_RANK[cap] or 3)
 end
 
 --- A candidate evaluated again against what is still free (`state`), at most `maxQty` units
@@ -121,7 +141,7 @@ local function pick(ctx, cands, score, limits)
                 c = reevaluate(ctx, c, math.floor(room / per), state)
             end
             local travel = (c and c.neutral and not plan.neutral) and limits.travel or 0
-            if c and c.capital <= room
+            if c and c.capital <= room and (not limits.allow or limits.allow(c))
                 and plan.minutes + c.minutes + travel <= (limits.minutes or math.huge) then
                 plan.actions[#plan.actions + 1] = c
                 plan.profit = plan.profit + c.profit
@@ -431,11 +451,22 @@ local function hoursText(days)
 end
 
 --- Why a plan came out empty.
-local function emptyReason(env)
+--- " at medium risk or lower" when plan `kind` has a cap below high, else "".
+local function capText(kind, env)
+    local cap = env.riskCap and env.riskCap[kind]
+    if not cap or cap == "high" then
+        return ""
+    end
+    return " at " .. cap .. " risk or lower"
+end
+
+local function emptyReason(kind, env)
     if env.gold <= 0 then
         return "No gold on this character to invest"
     elseif env.learning then
         return string.format("Nothing yet: sale data is still learning (%d of %d days)", env.historyDays, env.learningDays)
+    elseif capText(kind, env) ~= "" then
+        return "Nothing in the current data fits this plan" .. capText(kind, env) .. ": raise Max risk"
     end
     return "Nothing in the current data fits this plan"
 end
@@ -444,7 +475,7 @@ end
 local function describe(kind, plan, env)
     local money = ns.DataFile.FormatMoneyShort
     if #plan.actions == 0 then
-        return {}, emptyReason(env)
+        return {}, emptyReason(kind, env)
     end
     local facts = {}
     local vendorProfit, heldUnits, crafts = 0, 0, 0
@@ -493,8 +524,6 @@ local function describe(kind, plan, env)
     local preference = {
         quickest = { "fast", "quick", "held", "margin", "cheap", "craft", "safe", "spread", "rate" },
         most = { "margin", "craft", "held", "spread", "safe", "fast", "rate", "cheap", "quick" },
-        lowrisk = { "safe", "held", "cheap", "spread", "fast", "margin", "craft", "quick", "rate" },
-        perhour = { "rate", "quick", "fast", "craft", "margin", "held", "safe", "cheap", "spread" },
     }
     local byId = {}
     for _, f in ipairs(facts) do
@@ -512,11 +541,11 @@ local function describe(kind, plan, env)
         -- The goal counts profit after risk; PROFIT in the window is before it, so give both.
         local net = plan.profit - plan.risk
         if net <= 0 then
-            return strengths, string.format("Can't make %s profit with your gold and today's listings",
-                money(env.goldTarget))
+            return strengths, string.format("Can't make %s profit%s with your gold and today's listings",
+                money(env.goldTarget), capText(kind, env))
         end
-        return strengths, string.format("%s after risk, short of your %s goal (your gold and today's listings)",
-            money(net), money(env.goldTarget))
+        return strengths, string.format("%s after risk, short of your %s goal (your gold and today's listings%s)",
+            money(net), money(env.goldTarget), capText(kind, env) ~= "" and ("," .. capText(kind, env)) or "")
     end
     local ahActions = 0
     for _, c in ipairs(plan.actions) do
@@ -860,6 +889,7 @@ local function finish(kind, plan, env, extra)
         plan.strengths, plan.mainRisk = describeInvest(plan, env)
         return plan
     end
+    plan.riskCap = Plans.RISK_CAPPED[kind] and (env.riskCap and env.riskCap[kind] or "high") or nil
     plan.steps = layoutSteps(plan, env.held, env.now)
     plan.riskLevel = riskLevel(plan)
     plan.strengths, plan.mainRisk = describe(kind, plan, env)
@@ -869,16 +899,16 @@ local function finish(kind, plan, env, extra)
     return plan
 end
 
---- Build all four plans.
---- env = { data, own, neutral (house tables), gold, goldTarget, windowDays, maxCapital,
----         sessionMinutes, travelMinutes, historyDays, learningDays, learning, stale,
+--- Build all the plans (Plans.ORDER).
+--- env = { data, own, neutral (house tables), gold, goldTarget, windowDays,
+---         riskCap ({ quickest, most } = "low" | "medium" | "high": the highest risk a step
+---         may have; nil = high), sessionMinutes (cooldown casts), travelMinutes, historyDays,
+---         learningDays, learning, stale,
 ---         skip = { ["key@own|neutral"] = true } (buys not to plan),
 ---         held (Holdings.Merge), reserve ({ [key] = units the followed plan sells already}),
 ---         known ({ [spellId] = true }), ready ({ [spellId] = false }: on cooldown, wait unknown),
 ---         readyAt ({ [spellId] = time } while on cooldown), now }
---- goldTarget is profit to make, not a balance to reach.
---- Copper throughout; maxCapital 0 means "no cap" (the low-risk plan then uses a quarter of
---- your gold).
+--- goldTarget is profit to make, not a balance to reach. Copper throughout.
 function Plans.BuildAll(env)
     local Candidates = ns.Candidates
     local cache, shortlist = {}, nil
@@ -905,8 +935,12 @@ function Plans.BuildAll(env)
     local gold = env.gold
     local plans = {}
     local travel = env.travelMinutes or Plans.TRAVEL_MINUTES
-    local function limits(t)
+    local function limits(kind, t)
         t.travel = travel
+        local cap = env.riskCap and env.riskCap[kind]
+        if cap and cap ~= "high" then
+            t.allow = function(c) return Plans.WithinRisk(c, env, cap) end
+        end
         return t
     end
 
@@ -917,7 +951,7 @@ function Plans.BuildAll(env)
         local ctx, list = candidatesFor(days)
         local plan = pick(ctx, list, function(c)
             return adjusted(c) / (math.max(c.goldDays, Plans.QUICKEST_MIN_DAYS) + c.minutes / 1440 + 0.05)
-        end, limits({ capital = gold, target = env.goldTarget }))
+        end, limits("quickest", { capital = gold, target = env.goldTarget }))
         quickest = plan
         if plan.profit - plan.risk >= env.goldTarget then
             plan.reached = true
@@ -938,26 +972,7 @@ function Plans.BuildAll(env)
     end
     plans.most = finish("most", pick(ctx, withLearning, function(c)
         return adjusted(c) / math.max(c.capital, 1)
-    end, limits({ capital = gold })), env, { windowDays = env.windowDays })
-
-    -- Low risk / low capital: vendor sales and steady, fast-selling items only; risk counts double.
-    ctx, list = candidatesFor(Plans.SHORT_DAYS)
-    local L = Plans.LOWRISK
-    local safe = {}
-    for _, c in ipairs(list) do
-        if c.sink == "vendor" or (c.sellThru >= L.minSellThru and c.vol <= L.maxVol and c.conf >= L.minConf) then
-            safe[#safe + 1] = c
-        end
-    end
-    local cap = env.maxCapital > 0 and math.min(env.maxCapital, gold) or math.floor(gold * L.capitalShare)
-    plans.lowrisk = finish("lowrisk", pick(ctx, safe, function(c)
-        return (c.profit - 2 * c.risk) / math.max(c.capital, 1)
-    end, limits({ capital = cap })), env, { capitalCap = cap })
-
-    -- Best gold per hour: profit per active minute, within the session length.
-    plans.perhour = finish("perhour", pick(ctx, list, function(c)
-        return adjusted(c) / math.max(c.minutes, 0.1)
-    end, limits({ capital = gold, minutes = env.sessionMinutes })), env, { sessionMinutes = env.sessionMinutes })
+    end, limits("most", { capital = gold })), env, { windowDays = env.windowDays })
 
     plans.invest = Plans.Investments(env)
     plans.level = Plans.Leveling(env)

@@ -546,8 +546,8 @@ function Compat.CommodityPurchase()
 end
 
 --- Open a dropdown menu at `owner` (Blizzard's MenuUtil, 11.0+). items: { text, onClick,
---- enabled (false greys it out) } or { divider = true }. Returns false when the client has no
---- MenuUtil.
+--- enabled (false greys it out), radio (a radio button, the game's own dot; `selected` fills it) }
+--- or { divider = true }. Returns false when the client has no MenuUtil.
 function Compat.ContextMenu(owner, items)
     if not (MenuUtil and MenuUtil.CreateContextMenu) then
         return false
@@ -556,6 +556,9 @@ function Compat.ContextMenu(owner, items)
         for _, item in ipairs(items) do
             if item.divider then
                 root:CreateDivider()
+            elseif item.radio and root.CreateRadio then
+                local selected = item.selected
+                root:CreateRadio(item.text, function() return selected end, function() item.onClick() end)
             else
                 local b = root:CreateButton(item.text, item.onClick)
                 if item.enabled == false then

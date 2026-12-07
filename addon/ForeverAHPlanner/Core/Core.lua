@@ -17,8 +17,12 @@ local function defaults()
         -- warband = { at, items }: the account bank, when it has tabs (any character sees it).
         settings = {
             changeProfessions = "no", -- "no" | "alts" | "any"
-            timeBudgetMinutes = 60, -- session length for the gold-per-hour plan
-            maxCapitalCopper = 0, -- low-risk plan's capital cap; 0 = a quarter of your gold
+            timeBudgetMinutes = 60, -- one play session a day: how often a short cooldown is cast
+            -- The removed low-risk plan's capital cap (6 Dec 2026). Unused: it comes back as one
+            -- "most gold to tie up" setting on the settings tab, for Quickest and Deadline.
+            maxCapitalCopper = 0,
+            riskQuickest = "high", -- Quickest: the highest risk a step may have (low | medium | high)
+            riskMost = "high", -- Deadline: the same
             goldTargetCopper = 100 * 10000, -- quickest-gold target: profit to make, not a balance
             windowDays = 3, -- most-gold-by-deadline window
             travelMinutes = 8, -- round trip to a Blackwater AH from where you trade
@@ -479,7 +483,8 @@ function ns.BuildPlans(force)
         tostring(ownAt), tostring(neutralAt),
         table.concat(skipKeys, ","), tostring(ns.Detect.version), table.concat(reserveKeys, ","),
         table.concat(readyKeys, ","),
-        Compat.PlayerMoney(), tostring(Compat.PlayerLevel()), settings.goldTargetCopper, settings.windowDays, settings.maxCapitalCopper,
+        Compat.PlayerMoney(), tostring(Compat.PlayerLevel()), settings.goldTargetCopper, settings.windowDays,
+        tostring(settings.riskQuickest), tostring(settings.riskMost),
         settings.timeBudgetMinutes, settings.travelMinutes, settings.paybackDays, settings.levelSkillLine,
         settings.levelTarget }, "|")
     if not force and key == lastKey and lastResult then
@@ -492,7 +497,7 @@ function ns.BuildPlans(force)
         gold = Compat.PlayerMoney(),
         goldTarget = settings.goldTargetCopper,
         windowDays = settings.windowDays,
-        maxCapital = settings.maxCapitalCopper,
+        riskCap = { quickest = settings.riskQuickest or "high", most = settings.riskMost or "high" },
         sessionMinutes = settings.timeBudgetMinutes,
         travelMinutes = settings.travelMinutes,
         historyDays = data.historyDays or 0,
@@ -562,14 +567,13 @@ local function openPlans(arg)
     end
 end
 
---- /fahp set [target|window|capital|session] <number>: the plans' inputs.
+--- /fahp set [target|window|session|...] <number>: the plans' inputs; /fahp set risk: their caps.
 local SETTINGS = {
     target = { key = "goldTargetCopper", scale = 10000, min = 1, max = 1000000, unit = "gold",
         help = "profit the quickest-gold plan aims to make, on top of the gold you have" },
     window = { key = "windowDays", scale = 1, min = 1, max = 14, unit = "days", help = "most-gold plan's deadline" },
-    capital = { key = "maxCapitalCopper", scale = 10000, min = 0, max = 1000000, unit = "gold",
-        help = "low-risk plan's spending cap (0 = a quarter of your gold)" },
-    session = { key = "timeBudgetMinutes", scale = 1, min = 5, max = 600, unit = "min", help = "gold-per-hour plan's session" },
+    session = { key = "timeBudgetMinutes", scale = 1, min = 5, max = 600, unit = "min",
+        help = "one play session a day: how many casts of a short cooldown fit in it" },
     travel = { key = "travelMinutes", scale = 1, min = 0, max = 120, unit = "min",
         help = "round trip to your nearest Blackwater AH (Booty Bay, Gadgetzan, Everlook)" },
     payback = { key = "paybackDays", scale = 1, min = 1, max = 60, unit = "days",
@@ -577,10 +581,50 @@ local SETTINGS = {
     levelto = { key = "levelTarget", scale = 1, min = 0, max = 450, unit = "skill",
         help = "Leveling: the skill to plan to for the profession picked (0 = its maximum)" },
 }
-local SETTING_ORDER = { "target", "window", "capital", "session", "travel", "payback" }
+local SETTING_ORDER = { "target", "window", "session", "travel", "payback" }
+
+-- The plans with a risk cap: their setting and the name used in /fahp set risk.
+local RISK_SETTINGS = { quickest = "riskQuickest", most = "riskMost" }
+local RISK_NAMES = { quickest = "quickest", deadline = "most", most = "most" }
+
+--- A plan's highest risk per step ("low" | "medium" | "high"; Plans.WithinRisk).
+function ns.GetRiskCap(kind)
+    return ForeverAHPlannerDB.settings[RISK_SETTINGS[kind]] or "high"
+end
+
+--- Set plan `kind`'s (quickest / most) highest risk. Returns ok and a message.
+function ns.SetRiskCap(kind, level)
+    local key = RISK_SETTINGS[kind]
+    local valid = false
+    for _, l in ipairs(ns.Plans.RISK_LEVELS) do
+        valid = valid or l == level
+    end
+    if not (key and valid) then
+        return false, "Use /fahp set risk <quickest|deadline> <low|medium|high>."
+    end
+    ForeverAHPlannerDB.settings[key] = level
+    return true, string.format("%s: max risk %s.", ns.Plans.TITLES[kind], level)
+end
+
+--- /fahp set risk <quickest|deadline> <low|medium|high>
+local function setRisk(arg)
+    local plan, level = string.match(string.lower(arg or ""), "^(%a*)%s*(%a*)$")
+    local kind = RISK_NAMES[plan or ""]
+    local ok, message = ns.SetRiskCap(kind or "", level or "")
+    if not ok then
+        message = message .. string.format(" Now: quickest %s, deadline %s.", ns.GetRiskCap("quickest"),
+            ns.GetRiskCap("most"))
+    end
+    Compat.Print(message)
+end
 
 local function setOption(arg)
     local settings = ForeverAHPlannerDB.settings
+    local riskArg = string.match(string.lower(arg or ""), "^risk%s*(.*)$")
+    if riskArg then
+        setRisk(riskArg)
+        return
+    end
     local name, value = string.match(arg or "", "^(%a*)%s*(%S*)$")
     local def = SETTINGS[string.lower(name or "")]
     local n = tonumber(value)
@@ -589,6 +633,8 @@ local function setOption(arg)
             local d = SETTINGS[k]
             Compat.Print(string.format("/fahp set %s <%s>: %s (now %s)", k, d.unit, d.help, settings[d.key] / d.scale))
         end
+        Compat.Print(string.format("/fahp set risk <quickest|deadline> <low|medium|high>: the highest risk a step may"
+            .. " have (now quickest %s, deadline %s)", ns.GetRiskCap("quickest"), ns.GetRiskCap("most")))
         return
     end
     local _, message = ns.SetSetting(string.lower(name), n)
@@ -601,7 +647,7 @@ function ns.GetSetting(name)
     return ForeverAHPlannerDB.settings[def.key] / def.scale, def
 end
 
---- Set a plan input (target, window, capital, session, travel) in its unit. Returns ok and a
+--- Set a plan input (target, window, session, travel, ...) in its unit. Returns ok and a
 --- message to show.
 function ns.SetSetting(name, n)
     local def = SETTINGS[name]

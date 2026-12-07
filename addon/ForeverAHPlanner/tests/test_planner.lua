@@ -141,8 +141,6 @@ return function(t)
         t.eq(far.reached, nil)
         local net = ns.DataFile.FormatMoneyShort(far.profit - far.risk)
         t.eq(far.mainRisk, net .. " after risk, short of your 1000g goal (your gold and today's listings)")
-        local perhour = ns.Plans.BuildAll(env(ns, data)).perhour
-        t.truthy(perhour.strengths[1]:find("per hour played, after risk$"), perhour.strengths[1])
     end)
 
     t.it("keeps every plan within the gold on hand", function()
@@ -162,13 +160,6 @@ return function(t)
         t.eq(none.most.mainRisk, "No gold on this character to invest")
     end)
 
-    t.it("fits the per-hour plan into the session, counting the Blackwater trip", function()
-        local ns, data = t.fresh()
-        local p = ns.Plans.BuildAll(env(ns, data, { sessionMinutes = 10 })).perhour
-        t.truthy(p.minutes <= 10)
-        t.eq(p.neutral, false) -- Golden Pearl only pays over 3 days, so no trip
-    end)
-
     t.it("counts the Blackwater trip time you set", function()
         local ns, data = t.fresh()
         local default = ns.Plans.BuildAll(env(ns, data)).most
@@ -177,14 +168,47 @@ return function(t)
         t.near(default.minutes - near.minutes, 6, 1e-9) -- default 8 min
     end)
 
-    t.it("low-risk plan caps capital at a quarter of your gold by default", function()
+    --- The keys and sinks of a plan's actions, as "key>sink".
+    local function picked(plan)
+        local list = {}
+        for _, c in ipairs(plan.actions) do
+            list[#list + 1] = c.key .. ">" .. c.sink
+        end
+        return list
+    end
+
+    t.it("Max risk keeps each plan's steps at or below the level chosen for it", function()
         local ns, data = t.fresh()
-        local p = ns.Plans.BuildAll(env(ns, data, { gold = 40000 })).lowrisk
-        t.eq(p.capitalCap, 10000)
-        t.truthy(p.capital <= 10000)
-        local capped = ns.Plans.BuildAll(env(ns, data, { gold = 40000, maxCapital = 2000 })).lowrisk
-        t.eq(capped.capitalCap, 2000)
-        t.eq(#capped.actions, 1) -- only the vendor buy fits
+        -- High (the default): the Mageweave flip (medium) and the Golden Pearl at Blackwater (high).
+        local high = ns.Plans.BuildAll(env(ns, data, { gold = 1000000, goldTarget = 10000 }))
+        t.eq(picked(high.most), { "15226>vendor", "4338>own", "13926>neutral" })
+        t.eq({ high.most.riskCap, high.quickest.riskCap, high.invest.riskCap }, { "high", "high", nil })
+        -- Medium on Deadline only: the pearl goes; Quickest keeps it.
+        local e = env(ns, data, { gold = 1000000, goldTarget = 10000, riskCap = { quickest = "high", most = "medium" } })
+        local mixed = ns.Plans.BuildAll(e)
+        t.eq(picked(mixed.most), { "15226>vendor", "4338>own" })
+        t.eq(mixed.most.riskCap, "medium")
+        t.eq(picked(mixed.quickest), { "4338>own", "13926>neutral" })
+        for _, c in ipairs(mixed.most.actions) do
+            t.truthy(ns.Plans.WithinRisk(c, e, "medium"), c.key)
+        end
+        -- Low: only vendor sales here (Mageweave is medium); a goal missed says the cap.
+        local low = ns.Plans.BuildAll(env(ns, data, { gold = 1000000, goldTarget = 10000,
+            riskCap = { quickest = "low", most = "low" } }))
+        t.eq(picked(low.most), { "15226>vendor" })
+        t.truthy(low.quickest.mainRisk:find("at low risk or lower%)$"), low.quickest.mainRisk)
+        -- The cap is the risk column's level and nothing else: a low-risk sale passes Low however
+        -- its price swings (a steady-seller filter on Low dropped rows marked low; the user, 6 Dec 2026).
+        local swings = { sink = "own", profit = 1000, risk = 50, sellThru = 0.2, vol = 0.4, conf = 0.1 }
+        t.eq(ns.Plans.ActionRisk(swings, e).level, "low")
+        t.truthy(ns.Plans.WithinRisk(swings, e, "low"))
+        swings.risk = 150
+        t.truthy(not ns.Plans.WithinRisk(swings, e, "low"), "15% of its profit: medium")
+        t.truthy(ns.Plans.WithinRisk(swings, e, "medium"))
+        -- While data is learning every level is "learning": the cap can't tell, so it holds nothing back.
+        local learning = env(ns, data, { historyDays = 1, learning = true })
+        t.truthy(ns.Plans.WithinRisk({ sink = "own", profit = 100, risk = 90 }, learning, "low"))
+        t.truthy(not ns.Plans.WithinRisk({ sink = "own", profit = 100, risk = 90 }, e, "medium"))
     end)
 
     t.it("warns about learning data before anything else", function()
