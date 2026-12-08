@@ -174,6 +174,13 @@ end
 --- when the plan doesn't know which. Trips saved before location-aware planning have no
 --- `minutes`: then a trip to your faction's AH that isn't the first is a way back.
 function Style.TravelText(step)
+    if step.detour then
+        -- Part B: a trip to a vendor, trainer or bank away from the AH.
+        local who = step.npc or (step.where == "bank" and "the bank")
+            or (step.where == "trainer" and step.skillLine and ("your " .. Style.ProfessionName(step.skillLine) .. " trainer"))
+            or ("a " .. step.where)
+        return Style.Action("travel") .. " to " .. who .. (step.place and (" in " .. step.place) or "")
+    end
     local back = step.back or (step.where ~= "neutral" and not step.start and step.minutes == nil)
     if step.where == "neutral" and not step.place then
         return Style.Action("travel") .. " to a Blackwater AH"
@@ -182,11 +189,21 @@ function Style.TravelText(step)
         .. (step.place and (" in " .. step.place) or "")
 end
 
+--- "Gerrig, Ironforge": who and where a step is done (location-aware planning, Part B), or nil.
+function Style.NpcPlace(step)
+    if step.npc and step.place then
+        return step.npc .. ", " .. step.place
+    end
+    return step.npc or step.place
+end
+
 --- How long a trip step takes, for gray text: "about 6 min" (Shortest Path Forever's estimate
 --- when the plan was made), or for a Blackwater trip it couldn't time, the settings tab's round
 --- trip (`roundTrip`, minutes). Nil when there's nothing to say.
 function Style.TravelTime(step, roundTrip)
-    if step.estimated and step.minutes then
+    if step.detour and not step.place then
+        return "not recorded yet: talk to the trainer once and plans will know where"
+    elseif step.estimated and step.minutes then
         return step.minutes < 1 and "under a minute away" or string.format("about %d min", math.floor(step.minutes + 0.5))
     elseif step.where == "neutral" then
         local trip = roundTrip and string.format("round trip planned at %d min, /fahp set travel", roundTrip)
@@ -291,8 +308,9 @@ function Style.StepText(step, opts)
     elseif step.type == "rank" then
         return rankText(step, opts)
     elseif step.type == "train" then
-        return string.format("%s %s at your %s trainer for %s", Style.Action("train"), Style.RecipeName(step.spellId),
-            Style.ProfessionName(step.skillLine), money(step.price or 0))
+        local at = Style.NpcPlace(step)
+        return string.format("%s %s at your %s trainer for %s%s", Style.Action("train"), Style.RecipeName(step.spellId),
+            Style.ProfessionName(step.skillLine), money(step.price or 0), at and ("  " .. Style.Gray("(" .. at .. ")")) or "")
     elseif step.type == "learn" then
         return string.format("%s %s from %s  %s", Style.Action("learn"), Style.RecipeName(step.spellId, step.itemId), item,
             Style.Gray("(right-click it in your bags)"))
@@ -308,6 +326,10 @@ function Style.StepText(step, opts)
         return string.format("%s %d x %s to a vendor for %s each", Style.Action("vendor"), step.qty, item,
             money(step.price))
     elseif step.type == "vendorbuy" then
+        if step.npc or step.place then
+            return string.format("%s %d x %s from %s for %s each%s", Style.Action("vendorbuy"), step.qty, item,
+                step.npc or "a vendor", money(step.price), step.place and ("  " .. Style.Gray("(" .. step.place .. ")")) or "")
+        end
         return string.format("%s %d x %s from a vendor for %s each  %s", Style.Action("vendorbuy"), step.qty, item,
             money(step.price), Style.Gray("(trade goods vendors, or your profession's supplier)"))
     elseif step.type == "craft" then
@@ -336,8 +358,8 @@ function Style.StepText(step, opts)
         for _, it in ipairs(step.items or {}) do
             list[#list + 1] = it.qty .. " x " .. Style.ItemText(it.itemId, opts.links)
         end
-        return string.format("%s from %s: %s", Style.Action("collect"), Style.CollectPlace(step.where),
-            table.concat(list, ", "))
+        return string.format("%s from %s%s: %s", Style.Action("collect"), Style.CollectPlace(step.where),
+            step.place and (" in " .. step.place) or "", table.concat(list, ", "))
     elseif step.type == "travel" then
         local time = Style.TravelTime(step, opts.travelMinutes)
         return Style.TravelText(step) .. (time and ("  " .. Style.Gray("(" .. time .. ")")) or "")

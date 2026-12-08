@@ -9,7 +9,7 @@ local Run = {}
 ns.Run = Run
 
 local COPY = { "type", "where", "key", "itemId", "qty", "price", "minPrice", "value", "avgBuy", "hours", "start",
-    "back", "place", "minutes", "estimated",
+    "back", "place", "minutes", "estimated", "placeId", "npc", "detour",
     "risk", "spellId", "perCraft", "makes", "cooldown", "reagents", "items", "reagent", "recurring", "readyAt",
     "teaches", "level", "perDay", "payback", "skillLine", "from", "to", "segments", "tier", "how", "costKnown", "rank",
     "castNo", "casts", "later" }
@@ -303,8 +303,8 @@ end
 --- Replace the followed plan with `plan`, rebuilt from current gold and data, keeping what you
 --- hold. A buy you started counts as bought (its sell steps shrink to what you got). Sell
 --- steps (post, vendor) for items already bought carry over: each house's posts right after
---- the new plan's first trip there (a trip is added at the end when it has none), vendor sales
---- after its first trip. Finished steps are dropped. Returns the new run and how
+--- the new plan's first trip there and its collect steps (a trip is added at the end when it
+--- has none), vendor sales after its first trip. Finished steps are dropped. Returns the new run and how
 --- many steps carried over.
 function Run.Replan(old, plan, now)
     for _, s in ipairs(old.steps) do
@@ -350,19 +350,32 @@ function Run.Replan(old, plan, now)
         put(carried.vendor)
         placed.vendor, placed.own = true, true
     end
+    -- Placed once a trip's collect steps are behind it (they come right after the first trip).
+    local arrived
+    local function flush()
+        if not arrived then
+            return
+        end
+        if (arrived == "own" or arrived == "neutral") and not placed[arrived] then
+            put(carried[arrived])
+            placed[arrived] = true
+        end
+        if not placed.vendor then
+            put(carried.vendor)
+            placed.vendor = true
+        end
+        arrived = nil
+    end
     for _, s in ipairs(new.steps) do
+        if s.type ~= "collect" then
+            flush()
+        end
         steps[#steps + 1] = s
         if s.type == "travel" then
-            if not placed[s.where] then
-                put(carried[s.where])
-                placed[s.where] = true
-            end
-            if not placed.vendor then
-                put(carried.vendor)
-                placed.vendor = true
-            end
+            arrived = s.where
         end
     end
+    flush()
     for _, side in ipairs({ "own", "neutral" }) do
         if not placed[side] then
             steps[#steps + 1] = { type = "travel", where = side, status = "todo", done = 0, depends = {} }

@@ -199,4 +199,225 @@ return function(t)
         t.eq(list, { "travel:neutral", "post:4338", "travel:own", "post:999", "buy:13926" })
         t.eq({ run.steps[1].place, run.steps[1].minutes, run.steps[1].estimated }, { "Gadgetzan", 1, true })
     end)
+
+    -- Part B: vendor, trainer and bank steps placed where they're done.
+    -- Stormwind's AH (map 1), its bank and Thread vendor nearby; Ironforge's AH (map 2) and a
+    -- Flux vendor and Alchemy trainer there; Gadgetzan (map 3). Minutes by name.
+    local MIN = {
+        ["you>SW AH"] = 1, ["you>IF AH"] = 9, ["you>SW bank"] = 0.5, ["SW bank>SW AH"] = 0.5,
+        ["SW AH>GZ AH"] = 10, ["SW AH>Gerrig"] = 8, ["SW AH>Thread"] = 1, ["SW AH>SW bank"] = 1,
+        ["SW AH>Trainer"] = 8, ["Gerrig>SW AH"] = 8, ["Gerrig>IF AH"] = 1, ["Gerrig>GZ AH"] = 12,
+        ["Trainer>IF AH"] = 1, ["Trainer>SW AH"] = 8,
+    }
+    local function partB(placesOverride)
+        local ah = {
+            { id = "ah1", side = "own", name = "SW AH", map = 1, x = 0.6, y = 0.7 },
+            { id = "ah2", side = "own", name = "IF AH", map = 2, x = 0.2, y = 0.5 },
+            { id = "ah3", side = "neutral", name = "GZ AH", map = 3, x = 0.5, y = 0.3 },
+        }
+        return {
+            travel = { places = ah, here = {}, between = {}, estimate = function(from, to)
+                return MIN[(from and from.name or "you") .. ">" .. to.name]
+            end },
+            places = placesOverride or {
+                merchant = {
+                    { npc = "Thread", name = "Thread", map = 1, x = 0.62, y = 0.7, items = { [2320] = 9 } },
+                    { npc = "Gerrig", name = "Gerrig", map = 2, x = 0.3, y = 0.5, items = { [3466] = 1800 } },
+                },
+                trainer = { { npc = "Trainer", name = "Trainer", map = 2, x = 0.25, y = 0.5, skillLine = 171 } },
+                bank = { { name = "SW bank", map = 1, x = 0.61, y = 0.68 } },
+            },
+        }
+    end
+    local function types(plan)
+        local list = {}
+        for _, s in ipairs(plan.steps) do
+            list[#list + 1] = s.type .. ":" .. (s.where or "") .. (s.detour and "*" or "") .. (s.place and ("@" .. s.place) or "")
+        end
+        return list
+    end
+
+    t.it("names a nearby vendor and bank, and leaves the steps where they are", function()
+        local ns = t.fresh()
+        local plan = { minutes = 10, steps = {
+            { index = 1, type = "collect", where = "bank", depends = {} },
+            { index = 2, type = "travel", where = "own", start = true, placeId = "ah1", minutes = 1, depends = {} },
+            { index = 3, type = "vendorbuy", where = "vendor", itemId = 2320, depends = {} },
+            { index = 4, type = "craft", where = "any", depends = { 1, 3 } },
+        } }
+        ns.Travel.PlaceSteps(partB(), plan)
+        -- The bank gets its own trip even this close (the user, 7 Dec 2026); the vendor by the AH
+        -- is only named.
+        t.eq(types(plan), { "travel:bank*@SW bank", "collect:bank@SW bank", "travel:own", "vendorbuy:vendor@Thread",
+            "craft:any" })
+        t.eq(plan.steps[4].npc, "Thread")
+        t.eq(plan.steps[5].depends, { 2, 4 })
+    end)
+
+    t.it("adds a trip to a vendor further away, and one back to an AH after it", function()
+        local ns = t.fresh()
+        local plan = { minutes = 20, todayMinutes = 20, steps = {
+            { index = 1, type = "travel", where = "own", start = true, placeId = "ah1", minutes = 1, depends = {} },
+            { index = 2, type = "buy", where = "own", itemId = 2840, depends = {} },
+            { index = 3, type = "vendorbuy", where = "vendor", itemId = 3466, depends = {} },
+            { index = 4, type = "craft", where = "any", depends = { 2, 3 } },
+            { index = 5, type = "post", where = "own", depends = { 4 } },
+            { index = 6, type = "travel", where = "neutral", placeId = "ah3", minutes = 10, depends = {} },
+            { index = 7, type = "post", where = "neutral", depends = { 4 } },
+        } }
+        ns.Travel.PlaceSteps(partB(), plan)
+        -- Flux only from Gerrig in Ironforge: go there (8 min), craft, back to Ironforge's AH
+        -- (1 min) to post, then Gadgetzan from there (its leg as before: from an AH).
+        t.eq(types(plan), { "travel:own", "buy:own", "travel:vendor*@Gerrig", "vendorbuy:vendor@Gerrig",
+            "craft:any", "travel:own@IF AH", "post:own", "travel:neutral", "post:neutral" })
+        t.eq({ plan.steps[3].minutes, plan.steps[3].estimated, plan.steps[6].minutes, plan.steps[6].back },
+            { 8, true, 1, true })
+        -- Depends follow the steps: the craft waits for the buy and the vendor buy.
+        t.eq(plan.steps[5].depends, { 2, 4 })
+        t.eq(plan.steps[7].depends, { 5 })
+        t.eq(plan.steps[9].depends, { 5 })
+        for i, st in ipairs(plan.steps) do
+            t.eq(st.index, i)
+        end
+        t.eq({ plan.minutes, plan.todayMinutes }, { 29, 29 })
+    end)
+
+    t.it("re-times the next AH trip from a detour", function()
+        local ns = t.fresh()
+        local plan = { minutes = 20, steps = {
+            { index = 1, type = "travel", where = "own", start = true, placeId = "ah1", minutes = 1, depends = {} },
+            { index = 2, type = "vendorbuy", where = "vendor", itemId = 3466, depends = {} },
+            { index = 3, type = "travel", where = "neutral", placeId = "ah3", minutes = 10, depends = {} },
+        } }
+        ns.Travel.PlaceSteps(partB(), plan)
+        t.eq(types(plan), { "travel:own", "travel:vendor*@Gerrig", "vendorbuy:vendor@Gerrig", "travel:neutral" })
+        t.eq(plan.steps[4].minutes, 12) -- from Gerrig, not Stormwind
+        t.eq(plan.minutes, 20 + 8 + 12 - 10)
+    end)
+
+    t.it("sends a Train step to the trainer of its profession", function()
+        local ns = t.fresh()
+        local plan = { minutes = 5, steps = {
+            { index = 1, type = "travel", where = "own", start = true, minutes = 1, depends = {} },
+            { index = 2, type = "train", where = "trainer", skillLine = 171, spellId = 7836, depends = {} },
+            { index = 3, type = "level", where = "any", skillLine = 171, depends = { 2 } },
+        } }
+        ns.Travel.PlaceSteps(partB(), plan)
+        -- A plan without a route (Leveling) starts at the nearest AH of its side.
+        t.eq(types(plan), { "travel:own@SW AH", "travel:trainer*@Trainer", "train:trainer@Trainer", "level:any" })
+        t.eq(plan.steps[4].depends, { 3 })
+        -- A trainer by the AH still gets its trip (the user, 7 Dec 2026), then back to the AH.
+        local env = partB({ trainer = { { npc = "Lily", name = "SW trainer", map = 1, x = 0.61, y = 0.7, skillLine = 171 } } })
+        local near = { minutes = 5, steps = {
+            { index = 1, type = "train", where = "trainer", skillLine = 171, depends = {} },
+            { index = 2, type = "train", where = "trainer", skillLine = 171, depends = {} },
+            { index = 3, type = "travel", where = "own", start = true, placeId = "ah1", minutes = 1, depends = {} },
+            { index = 4, type = "buy", where = "own", depends = {} },
+        } }
+        MIN["you>SW trainer"], MIN["SW trainer>SW AH"] = 0.5, 0.5
+        ns.Travel.PlaceSteps(env, near)
+        -- Two recipes from her: one trip.
+        t.eq(types(near), { "travel:trainer*@SW trainer", "train:trainer@SW trainer", "train:trainer@SW trainer",
+            "travel:own", "buy:own" })
+        t.eq({ near.steps[1].npc, near.steps[4].minutes }, { "Lily", 0.5 })
+        -- Another profession's trainer isn't it; nothing recorded leaves the steps alone.
+        local other = { minutes = 5, steps = {
+            { index = 1, type = "train", where = "trainer", skillLine = 185, depends = {} } } }
+        ns.Travel.PlaceSteps(partB(), other)
+        -- Its trainer isn't recorded: an untimed trip to it, no place (the user, 7 Dec 2026).
+        t.eq(types(other), { "travel:trainer*", "train:trainer" })
+        t.eq({ other.steps[1].skillLine, other.steps[1].minutes, other.steps[1].place }, { 185, nil, nil })
+        -- Then an AH trip is untimed (from somewhere unknown); two such Train steps share a trip.
+        local two = { minutes = 5, steps = {
+            { index = 1, type = "train", where = "trainer", skillLine = 185, depends = {} },
+            { index = 2, type = "train", where = "trainer", skillLine = 185, depends = {} },
+            { index = 3, type = "travel", where = "own", placeId = "ah1", minutes = 1, depends = {} },
+        } }
+        ns.Travel.PlaceSteps(partB(), two)
+        t.eq(types(two), { "travel:trainer*", "train:trainer", "train:trainer", "travel:own" })
+        t.eq(two.steps[4].minutes, nil)
+        local plain = { minutes = 5, steps = {
+            { index = 1, type = "travel", where = "own", start = true, depends = {} },
+            { index = 2, type = "vendorbuy", where = "vendor", itemId = 3466, depends = {} } } }
+        ns.Travel.PlaceSteps({ places = {} }, plain)
+        t.eq(types(plain), { "travel:own", "vendorbuy:vendor" })
+    end)
+
+    t.it("records a merchant with its wares, once per NPC and place", function()
+        local ns = t.fresh()
+        local saved = {}
+        local pos = { map = 1453, x = 0.6, y = 0.7, name = "Stormwind City" }
+        local _, new = ns.Travel.Record(saved, "merchant", nil, pos, 1, { npc = "Gerrig", items = { [3466] = 1800 } })
+        t.eq(new, true)
+        _, new = ns.Travel.Record(saved, "merchant", nil, pos, 2, { npc = "Gerrig", items = { [3466] = 1800, [2320] = 9 } })
+        t.eq({ new, #saved.merchant, saved.merchant[1].items[2320] }, { false, 1, 9 })
+        -- Another merchant standing beside him is another place.
+        _, new = ns.Travel.Record(saved, "merchant", nil, pos, 3, { npc = "Tharynn", items = {} })
+        t.eq({ new, #saved.merchant }, { true, 2 })
+    end)
+
+    t.it("Deadline counts a trip to a far vendor while it chooses, and stays in the session", function()
+        local ns, data = t.fresh()
+        -- Peacebloom and Silverleaf held, Minor Healing Potion known; vials sold only by Gerrig,
+        -- `leg` minutes from your AH (in Stormwind, map 1). 60 min session.
+        local function deadline(leg)
+            local held = ns.Holdings.Merge({ bags = { items = { ["2447"] = { n = 30, b = 0, c = 7 } } },
+                bank = { items = { ["765"] = { n = 20, b = 0, c = 7 } } } })
+            local e = {
+                data = data, own = data.houses["normal-alliance"], gold = 100 * GOLD, goldTarget = GOLD,
+                windowDays = 3, sessionMinutes = 60, historyDays = 9, learningDays = 3, travelMinutes = 8,
+                held = held, known = { [2330] = true },
+                travel = { places = { { id = "ah1", side = "own", name = "SW", map = 1, x = 0.5, y = 0.5 } },
+                    here = { ah1 = 0 }, between = {}, estimate = function(from, to)
+                        return ((from and from.map or 1) == to.map) and 0.5 or leg
+                    end },
+                places = { merchant = { { npc = "Gerrig", name = "IF", map = 2, x = 0.3, y = 0.3, items = { [3371] = 4 } } } },
+            }
+            local most = ns.Plans.BuildAll(e).most
+            local crafts, trips = 0, {}
+            for _, c in ipairs(most.actions) do
+                crafts = crafts + (c.kind == "craft" and c.crafts or 0)
+            end
+            for _, st in ipairs(most.steps) do
+                if st.type == "travel" then
+                    trips[#trips + 1] = st.where .. " " .. tostring(st.minutes)
+                end
+            end
+            return most, crafts, trips
+        end
+        -- 20 min each way still fits: there, back to the AH, all within the hour.
+        local most, crafts, trips = deadline(20)
+        t.eq({ crafts, trips }, { 60, { "own 0", "vendor 20", "own 20" } })
+        t.truthy(most.minutes <= 60, "within the session: " .. most.minutes)
+        t.near(most.minutes, most.todayMinutes, 1e-9)
+        -- 25 each way doesn't: the potions are left out, and so is the trip.
+        most, crafts, trips = deadline(25)
+        t.eq({ crafts, trips }, { 0, { "own 0" } })
+        t.truthy(most.minutes <= 60)
+    end)
+
+    t.it("collects at the bank on the way to the first AH, before going there", function()
+        local ns = t.fresh()
+        -- You're out in the world: Ironforge's bank 5 min away but 8 from Stormwind's AH;
+        -- Stormwind's bank 9 away, 1 from its AH. On the way: Stormwind (10, not 13).
+        local minutes = { ["you>IF bank"] = 5, ["you>SW bank"] = 9, ["IF bank>SW AH"] = 8, ["SW bank>SW AH"] = 1,
+            ["you>SW AH"] = 10 }
+        local env = {
+            travel = { places = { { id = "ah1", side = "own", name = "SW AH", map = 1, x = 0.6, y = 0.7 } },
+                estimate = function(from, to) return minutes[(from and from.name or "you") .. ">" .. to.name] end },
+            places = { bank = { { name = "IF bank", map = 2, x = 0.3, y = 0.6 }, { name = "SW bank", map = 1, x = 0.62, y = 0.7 } } },
+        }
+        local plan = { minutes = 15, steps = {
+            { index = 1, type = "collect", where = "bank", depends = {} },
+            { index = 2, type = "travel", where = "own", start = true, placeId = "ah1", place = "SW AH", minutes = 10,
+                depends = {} },
+            { index = 3, type = "post", where = "own", depends = { 1 } },
+        } }
+        ns.Travel.PlaceSteps(env, plan)
+        t.eq(types(plan), { "travel:bank*@SW bank", "collect:bank@SW bank", "travel:own@SW AH", "post:own" })
+        t.eq({ plan.steps[1].minutes, plan.steps[3].minutes }, { 9, 1 }) -- the AH trip now from the bank
+        t.eq(plan.steps[4].depends, { 2 })
+        t.eq(plan.minutes, 15 + 9 + 1 - 10)
+    end)
 end
+

@@ -475,42 +475,66 @@ local function breathe()
     end
 end
 
---- env.travel (Planner/Travel.lua), or nil without Shortest Path Forever. `retry` is true when
---- it was still loading: the plans are then built again next time.
+--- Minutes from place `from` (nil: where you stand) to `to`, by Shortest Path Forever, or nil
+--- and why: between two places kept TRAVEL_KEEP seconds, from where you stand in `here` (one
+--- build).
+local function estimate(from, to, here)
+    local key = string.format("%s:%.3f:%.3f>%s:%.3f:%.3f", tostring(from and from.map or "you"),
+        from and from.x or 0, from and from.y or 0, tostring(to.map), to.x, to.y)
+    local now = Compat.Now()
+    local kept = from and betweenKept[key] or here[key]
+    if kept and (not from or now - kept.at <= TRAVEL_KEEP) then
+        return kept.minutes
+    end
+    local seconds, why = Compat.TravelSeconds(from, to)
+    kept = { at = now, minutes = seconds and seconds / 60 or nil }
+    if from and seconds then
+        betweenKept[key] = kept
+    elseif not from then
+        here[key] = kept
+    end
+    breathe()
+    return kept.minutes, why
+end
+
+--- env.travel (Planner/Travel.lua), or nil without Shortest Path Forever: from where you stand to
+--- each AH you've recorded, and between your faction's AHs and the Blackwater ones. `retry` is
+--- true when it was still loading: the plans are then built again next time. Its `estimate`
+--- times trips to vendors, trainers and banks while steps are placed (Part B).
 local function travelTable()
     if not Compat.TravelAvailable() then
         return nil, false
     end
     local places = ns.Travel.AuctionPlaces(ForeverAHPlannerDB.places, Compat.PlayerFaction())
-    local t = { source = "spf", places = places, here = {}, between = {} }
+    local hereKept = {}
+    local t = { source = "spf", places = places, here = {}, between = {},
+        estimate = function(from, to) return (estimate(from, to, hereKept)) end }
     local retry = false
     for _, p in ipairs(places) do
-        local seconds, why = Compat.TravelSeconds(nil, p)
-        t.here[p.id] = seconds and seconds / 60 or nil
+        local minutes, why = estimate(nil, p, hereKept)
+        t.here[p.id] = minutes
         retry = retry or why == "loading"
-        breathe()
     end
-    local now = Compat.Now()
     for _, a in ipairs(places) do
         t.between[a.id] = {}
         for _, b in ipairs(places) do
             if a.side ~= b.side then
-                local key = string.format("%s:%.3f:%.3f>%s:%.3f:%.3f", a.map, a.x, a.y, b.map, b.x, b.y)
-                local kept = betweenKept[key]
-                if not kept or now - kept.at > TRAVEL_KEEP then
-                    local seconds, why = Compat.TravelSeconds(a, b)
-                    kept = { at = now, minutes = seconds and seconds / 60 or nil }
-                    if seconds then
-                        betweenKept[key] = kept
-                    end
-                    retry = retry or why == "loading"
-                    breathe()
-                end
-                t.between[a.id][b.id] = kept.minutes
+                local minutes, why = estimate(a, b, hereKept)
+                t.between[a.id][b.id] = minutes
+                retry = retry or why == "loading"
             end
         end
     end
     return t, retry
+end
+
+--- How many places of each kind are recorded: plans are rebuilt when one is added.
+local function placesKey()
+    local places, parts = ForeverAHPlannerDB.places or {}, {}
+    for _, kind in ipairs({ "ah", "bank", "merchant", "trainer" }) do
+        parts[#parts + 1] = #(places[kind] or {})
+    end
+    return table.concat(parts, ",")
 end
 
 --- Where you stand, coarsely (a twentieth of the map): plans are rebuilt when you've moved.
@@ -580,8 +604,7 @@ function ns.BuildPlans(force)
         settings.timeBudgetMinutes, settings.travelMinutes, settings.paybackDays, settings.levelSkillLine,
         settings.levelTarget, settings.maxCapitalCopper, settings.minProfitCopper, tostring(settings.blackwater),
         tostring(settings.stations), tostring(settings.useBank), tostring(settings.useBags),
-        tostring(Compat.TravelAvailable()), #(ForeverAHPlannerDB.places and ForeverAHPlannerDB.places.ah or {}),
-        positionKey() }, "|")
+        tostring(Compat.TravelAvailable()), placesKey(), positionKey() }, "|")
     if not force and key == lastKey and lastResult then
         return lastResult
     end
@@ -598,6 +621,7 @@ function ns.BuildPlans(force)
         sessionMinutes = settings.timeBudgetMinutes,
         travelMinutes = settings.travelMinutes,
         travel = travel,
+        places = ForeverAHPlannerDB.places,
         historyDays = data.historyDays or 0,
         learningDays = DataFile.LEARNING_DAYS,
         learning = check.learning,

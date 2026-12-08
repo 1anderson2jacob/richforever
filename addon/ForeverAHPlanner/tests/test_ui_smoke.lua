@@ -9,7 +9,8 @@
 -- luacheck: globals GetInboxItemLink GetProfessions GetProfessionInfo
 -- luacheck: globals GetNumTrainerServices GetTrainerServiceInfo GetTrainerServiceCost GetTrainerServiceSkillReq
 -- luacheck: globals GetTrainerServiceTypeFilter GetTrainerServiceStepIndex IsTradeskillTrainer debugprofilestop
--- luacheck: globals C_Map C_AddOns ShortestPathForever
+-- luacheck: globals C_Map C_AddOns ShortestPathForever GetMerchantNumItems GetMerchantItemID GetMerchantItemInfo
+-- luacheck: globals GetSubZoneText
 
 return function(t)
     local function readToc()
@@ -109,7 +110,7 @@ return function(t)
             return "Alliance"
         end
         UnitExists = function(unit) return unit == "npc" and world.npc ~= nil end
-        UnitName = function() return "Tester" end
+        UnitName = function(unit) return unit == "npc" and world.npcName or "Tester" end
         UnitLevel = function() return world.level or 60 end
         GetRealmName = function() return "" end
         GetServerTime = function() return FAHP_Data.generatedAt + 600 end
@@ -279,6 +280,16 @@ return function(t)
             end,
             GetMapInfo = function(map) return { name = world.mapNames and world.mapNames[map] or ("Map " .. map) } end,
         }
+        -- An open merchant: world.merchant = { { itemId, price, stack } }; world.subzone.
+        GetMerchantNumItems = function() return world.merchant and #world.merchant or 0 end
+        GetMerchantItemID = function(i) return world.merchant and world.merchant[i] and world.merchant[i][1] end
+        GetMerchantItemInfo = function(i)
+            local m = world.merchant and world.merchant[i]
+            if m then
+                return "item", 134400, m[2], m[3] or 1, -1, true, true, false
+            end
+        end
+        GetSubZoneText = function() return world.subzone or "" end
         C_AddOns = { GetAddOnMetadata = function(_, field) return field == "Version" and "1.54.2" or nil end }
         ShortestPathForever = not opts.noTravel and { API = { version = 2, minor = 16, Estimate = function(...)
             world.estimates = (world.estimates or 0) + 1
@@ -1761,6 +1772,87 @@ return function(t)
         t.truthy(plain(chat[#chat]):find("60 x .*Mageweave"))
     end)
 
+    t.it("records where vendors are and what they sell; a plan goes to the one that has its reagent", function()
+        local ns, chat = setup(100 * 10000)
+        local function item(id, count)
+            return { itemID = id, stackCount = count, isBound = false,
+                hyperlink = "|cffffffff|Hitem:" .. id .. "::::::::60:::::::::|h[x]|h|r" }
+        end
+        world.mapNames = { [1453] = "Stormwind City", [1455] = "Ironforge", [1434] = "Stranglethorn Vale" }
+        -- 30 s within a city, 8 min between Stormwind and Ironforge.
+        world.seconds = function(fromMap, _, _, toMap)
+            local from = fromMap == "player" and world.pos.map or fromMap
+            return from == toMap and 30 or 480
+        end
+        -- Your AH in Stormwind; a Blackwater one in Booty Bay (named by its subzone).
+        world.pos, world.npc = { map = 1453, x = 0.61, y = 0.71 }, "Alliance"
+        fire("AUCTION_HOUSE_SHOW")
+        fire("AUCTION_HOUSE_CLOSED")
+        world.pos, world.npc, world.subzone = { map = 1434, x = 0.27, y = 0.76 }, "goblin", "Booty Bay"
+        fire("AUCTION_HOUSE_SHOW")
+        fire("AUCTION_HOUSE_CLOSED")
+        t.truthy(chatHas(chat, "Recorded the Blackwater AH in Booty Bay"))
+        -- The only vendor seen selling vials stands in Ironforge.
+        world.pos, world.npc, world.npcName, world.subzone = { map = 1455, x = 0.3, y = 0.6 }, "Alliance", "Gerrig", nil
+        world.merchant = { { 3371, 20, 5 }, { 2320, 10, 1 } } -- vials 20c for 5, thread 10c
+        fire("MERCHANT_SHOW")
+        fire("MERCHANT_CLOSED")
+        local m = ForeverAHPlannerDB.places.merchant[1]
+        t.eq({ m.npc, m.name, m.items[3371], m.items[2320] }, { "Gerrig", "Ironforge", 4, 10 })
+        -- Back in Stormwind with herbs and Minor Healing Potion known: the plan goes to Gerrig.
+        world.merchant, world.npcName = nil, nil
+        world.pos = { map = 1453, x = 0.6, y = 0.7 }
+        world.containers[0] = { item(2447, 30), item(765, 20) }
+        world.bags[2447], world.bags[765] = 30, 20
+        fire("BAG_UPDATE_DELAYED")
+        world.trade = { skillLine = 171, name = "Alchemy", rank = 280, max = 300, recipes = { [2330] = true } }
+        fire("TRADE_SKILL_SHOW")
+        local most = ns.BuildPlans(true).plans.most
+        local detour, vials
+        for i, st in ipairs(most.steps) do
+            if st.type == "vendorbuy" and st.itemId == 3371 then
+                vials = i
+            elseif st.type == "travel" and st.detour then
+                detour = i
+            end
+        end
+        t.truthy(vials and detour == vials - 1, "a trip to Gerrig right before the vials")
+        t.eq({ most.steps[detour].npc, most.steps[detour].place, most.steps[detour].minutes }, { "Gerrig", "Ironforge", 8 })
+        t.eq({ most.steps[vials].npc, most.steps[vials].place }, { "Gerrig", "Ironforge" })
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        t.truthy(rowWith(planRows(), "Go to Gerrig in Ironforge"), "the trip row")
+        t.truthy(rowWith(planRows(), "Buy 60 x item 3371 from Gerrig"), "the vials row")
+        -- Following: opening a vendor there finishes the trip.
+        click("Follow")
+        local run = ForeverAHPlannerDB.chars["Tester-"].run
+        local guard = 0
+        while not (ns.Run.Current(run, GetServerTime()).detour) and guard < 30 do
+            click("Done")
+            guard = guard + 1
+        end
+        local trip = ns.Run.Current(run, GetServerTime())
+        t.eq({ trip.type, trip.where, trip.npc }, { "travel", "vendor", "Gerrig" })
+        t.truthy(panelText():find("Done when you open a vendor's goods there"), panelText())
+        t.truthy(not panelText():find("auctioneer"), "not the AH's wording")
+        world.npcName = "Gerrig"
+        fire("MERCHANT_SHOW")
+        t.eq(trip.status, "done")
+        t.eq(ns.Run.Current(run, GetServerTime()).type, "vendorbuy")
+        -- A bank trip finishes on opening the bank, and the panel shows the next step at once
+        -- (7 Dec 2026: it looked unfinished until a bag update redrew the panel).
+        fire("MERCHANT_CLOSED")
+        ns.StepPanel.Start({ kind = "most", title = "Most", steps = {
+            { type = "travel", where = "bank", detour = true, place = "Stormwind City", minutes = 0.5, estimated = true },
+            { type = "collect", where = "bank", place = "Stormwind City", qty = 5, items = { { itemId = 765, qty = 5 } } },
+        } })
+        t.truthy(panelText():find("Go to the bank in Stormwind City"), panelText())
+        t.truthy(panelText():find("Done when you open the bank there"), panelText())
+        fire("BANKFRAME_OPENED")
+        t.eq(ForeverAHPlannerDB.chars["Tester-"].run.steps[1].status, "done")
+        t.truthy(not panelText():find("Go to the bank in Stormwind City"), panelText())
+        t.truthy(panelText():find("Get 5 items"), panelText())
+    end)
+
     t.it("plans from what you hold and know: collect, buy reagents, vendor vials, craft, post", function()
         local ns, chat = setup(100 * 10000)
         local function item(id, count)
@@ -2026,16 +2118,24 @@ return function(t)
         SlashCmdList.FOREVERAHPLANNER("plans")
         click("Investments")
         t.truthy(rowWith(planRows(), "Train Minor Healing Potion"), "a Train row")
+        t.truthy(rowWith(planRows(), "Train Minor Healing Potion  at your Alchemy trainer"), "where, on the row")
+        -- Its trainer's place wasn't recorded (no position here): an untimed trip to it first.
+        t.truthy(rowWith(planRows(), "Go to your Alchemy trainer  not recorded yet"), "the trip row")
         click("Follow")
         local run = ns.CharState().run
-        local train = run.steps[1]
+        t.eq({ run.steps[1].type, run.steps[1].where }, { "travel", "trainer" })
+        t.truthy(panelText():find("Done when you talk to the trainer there"), panelText())
+        fire("TRAINER_SHOW")
+        fire("TRAINER_CLOSED")
+        t.eq(run.steps[1].status, "done")
+        local train = run.steps[2]
         t.eq(train.type, "train")
         t.truthy(panelText():find("Train Minor Healing Potion"), panelText())
         t.truthy(panelText():find("Your Alchemy trainer"), panelText())
         t.truthy(panelText():find("Talk to your Alchemy trainer and train it%."), panelText())
         fire("NEW_RECIPE_LEARNED", 2330)
         t.eq(train.status, "done")
-        t.truthy(chatHas(chat, "Step 1 done: trained Minor Healing Potion%."))
+        t.truthy(chatHas(chat, "Step 2 done: trained Minor Healing Potion%."))
     end)
 
     t.it("levels a profession: /fahp level, the Level step following your skill, the skill-up log", function()

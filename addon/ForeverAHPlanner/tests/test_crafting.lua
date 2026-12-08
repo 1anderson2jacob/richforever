@@ -481,15 +481,16 @@ return function(t)
         for _, s in ipairs(invest.steps) do
             kinds[#kinds + 1] = s.type
         end
-        -- The potion from the trainer (one stop), then the Arcanite recipe from the AH.
-        t.eq(kinds, { "train", "travel", "buy", "learn" })
-        local train = invest.steps[1]
+        -- The potion from the trainer (a trip there first, 7 Dec 2026: untimed, as it isn't
+        -- recorded), then the Arcanite recipe from the AH.
+        t.eq(kinds, { "travel", "train", "travel", "buy", "learn" })
+        local train = invest.steps[2]
         t.eq({ train.spellId, train.price, train.skillLine, train.where, train.level }, { 2330, 100, 171, "trainer", 1 })
         t.truthy(train.payback < 1, "a 1s recipe pays back at once")
-        -- Only trainer recipes: no trip to the AH.
+        -- Only trainer recipes: no trip to the AH, just the one to the trainer.
         data.recipeItems = {}
         local only = ns.Plans.BuildAll(e).invest
-        t.eq(#only.steps, 1)
+        t.eq({ #only.steps, only.steps[1].where, only.steps[2].type }, { 2, "trainer", "train" })
         -- The Most plan trains it before crafting with it.
         local most = ns.Plans.BuildAll(env(data, { professions = { [171] = 280 }, trainers = trainers })).most
         local trainStep, potion
@@ -578,12 +579,12 @@ return function(t)
         for _, s in ipairs(invest.steps) do
             kinds[#kinds + 1] = s.type .. (s.key and (":" .. s.key) or "")
         end
-        t.eq(kinds, { "travel", "buy:2447", "buy:765", "vendorbuy:3371", "level", "train:118" },
-            "herbs and vials for leveling, leveling, then the recipe it unlocks (Arcanite's needs 275)")
+        t.eq(kinds, { "travel", "buy:2447", "buy:765", "vendorbuy:3371", "level", "travel", "train:118" },
+            "herbs and vials for leveling, leveling, then to the trainer for the recipe it unlocks (Arcanite's needs 275)")
         local level = invest.steps[5]
         t.eq({ level.from, level.to, level.skillLine, level.qty }, { 60, 90, 171, 30 })
         t.eq(level.depends, { 1, 2, 3, 4 })
-        t.eq(invest.steps[6].depends, { 5 })
+        t.eq(invest.steps[7].depends, { 5 })
         t.truthy(invest.strengths[3]:find("Levels a profession 60 to 90 first"), invest.strengths[3])
         local path = ns.Leveling.Path(levelingCtx(ns, data), 171, 60, 120)
         local plan = ns.Plans.LevelPlan(path, "Level Alchemy to 120")

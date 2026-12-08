@@ -131,8 +131,10 @@ local function pick(ctx, cands, score, limits)
     -- actions that fit its order are taken.
     local route = limits.route
     local travel = route and route.minutes or 0
+    -- Trips to vendors and trainers away from the route (limits.detours, Travel.Detours) are
+    -- counted as an action needing one is taken, once per place (`detours`, `detourMinutes`).
     local plan = { actions = {}, profit = 0, risk = 0, capital = 0, minutes = travel, todayMinutes = travel,
-        days = 0, goldDays = 0, neutral = false }
+        days = 0, goldDays = 0, neutral = false, detours = {}, detourMinutes = 0 }
     local function onRoute(c)
         return not route or ns.Travel.Fits(route.sides, c)
     end
@@ -173,16 +175,30 @@ local function pick(ctx, cands, score, limits)
                 local per = c.capital / (c.crafts or c.qty)
                 c = reevaluate(ctx, c, math.floor(room / per), state)
             end
+            local extra, fresh = 0, nil
+            if c and limits.detours then
+                for key, minutes in pairs(limits.detours(c) or {}) do
+                    if not plan.detours[key] then
+                        extra = extra + minutes
+                        fresh = fresh or {}
+                        fresh[key] = true
+                    end
+                end
+            end
             -- A craft evaluated again may buy reagents it didn't (held ones taken by an earlier
             -- pick): check its route again.
             if c and c.capital <= room and (not limits.allow or limits.allow(c)) and onRoute(c)
-                and plan.todayMinutes + Plans.TodayMinutes(c) <= (limits.minutes or math.huge) then
+                and plan.todayMinutes + Plans.TodayMinutes(c) + extra <= (limits.minutes or math.huge) then
                 plan.actions[#plan.actions + 1] = c
                 plan.profit = plan.profit + c.profit
                 plan.risk = plan.risk + c.risk
                 plan.capital = plan.capital + c.capital
-                plan.minutes = plan.minutes + c.minutes
-                plan.todayMinutes = plan.todayMinutes + Plans.TodayMinutes(c)
+                plan.minutes = plan.minutes + c.minutes + extra
+                plan.todayMinutes = plan.todayMinutes + Plans.TodayMinutes(c) + extra
+                plan.detourMinutes = plan.detourMinutes + extra
+                for key in pairs(fresh or {}) do
+                    plan.detours[key] = true
+                end
                 plan.days = math.max(plan.days, c.days)
                 plan.goldDays = math.max(plan.goldDays, c.goldDays)
                 plan.neutral = plan.neutral or c.neutral
@@ -266,17 +282,22 @@ local function layoutSteps(plan, held, now, sessionMinutes)
         end
     end
     local collectFor = {} -- key -> collect step indices
-    for _, place in ipairs({ "bank", "mail" }) do
-        local items = fetch[place]
-        if #items > 0 then
-            local total = 0
-            for _, it in ipairs(items) do
-                total = total + it.qty
-            end
-            local index = add({ type = "collect", where = place, items = items, qty = total, gold = 0 })
-            for _, it in ipairs(items) do
-                collectFor[it.key] = collectFor[it.key] or {}
-                table.insert(collectFor[it.key], index)
+    -- Collect steps come first: you stop at the bank on the way to the first AH (the user, 7 Dec
+    -- 2026: "Go to the AH", then "Get items from your bank" read backwards). Travel.PlaceSteps
+    -- names the bank on the way.
+    local function collect()
+        for _, place in ipairs({ "bank", "mail" }) do
+            local items = fetch[place]
+            if #items > 0 then
+                local total = 0
+                for _, it in ipairs(items) do
+                    total = total + it.qty
+                end
+                local index = add({ type = "collect", where = place, items = items, qty = total, gold = 0 })
+                for _, it in ipairs(items) do
+                    collectFor[it.key] = collectFor[it.key] or {}
+                    table.insert(collectFor[it.key], index)
+                end
             end
         end
     end
@@ -450,6 +471,7 @@ local function layoutSteps(plan, held, now, sessionMinutes)
         end
     end
 
+    collect()
     local visited = {}
     for v = 1, math.max(1, #route.stops) do
         local stop = route.stops[v]
@@ -461,7 +483,7 @@ local function layoutSteps(plan, held, now, sessionMinutes)
             -- A trip step: it finishes when you open an auctioneer of that side (at once if you
             -- Follow or Replan at one).
             add({ type = "travel", where = side, start = v == 1 or nil, back = visited[side], place = stop.name,
-                minutes = stop.minutes, estimated = stop.estimated or nil, gold = 0 })
+                placeId = stop.id, minutes = stop.minutes, estimated = stop.estimated or nil, gold = 0 })
             visited[side] = true
         end
         -- Start clocks first: what you bring (held, or bought or crafted at an earlier stop) is
@@ -1147,7 +1169,8 @@ function Plans.BuildAll(env)
     for i, shape in ipairs(Travel.Shapes(env)) do
         local route = Travel.Route(env, shape)
         if i == 1 or route.minutes < play then
-            local plan = pick(ctx, list, score, limits("most", { capital = gold, minutes = play, route = route }))
+            local plan = pick(ctx, list, score, limits("most", { capital = gold, minutes = play, route = route,
+                detours = function(c) return Travel.Detours(env, route, c) end }))
             -- Visits it doesn't use are dropped, and so are their minutes.
             plan.route = Travel.Route(env, Travel.Trim(shape, plan.actions))
             plan.minutes = plan.minutes - route.minutes + plan.route.minutes
@@ -1162,6 +1185,17 @@ function Plans.BuildAll(env)
 
     plans.invest = Plans.Investments(env)
     plans.level = Plans.Leveling(env)
+    -- Vendor, trainer and bank steps where they're done, with trips to those further away
+    -- (location-aware planning, Part B).
+    for _, kind in ipairs(Plans.ORDER) do
+        local plan = plans[kind]
+        -- Deadline counted its trips while choosing; placing the steps counts them for real.
+        if (plan.detourMinutes or 0) > 0 then
+            plan.minutes = plan.minutes - plan.detourMinutes
+            plan.todayMinutes = plan.todayMinutes and plan.todayMinutes - plan.detourMinutes
+        end
+        Travel.PlaceSteps(env, plan)
+    end
     return plans
 end
 

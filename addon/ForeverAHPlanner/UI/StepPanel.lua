@@ -651,7 +651,13 @@ local function messageLines(run, step, current)
         if #take.rows > 0 then
             list = take
         end
-        lines[#lines + 1] = Style.Gray("Done when you open an auctioneer there (or press Done).")
+        -- What finishes the trip, by where it goes (location-aware planning, Part B; the user,
+        -- 7 Dec 2026: a bank trip said "open an auctioneer").
+        local done = step.where == "bank" and "Done when you open the bank there (or press Done)."
+            or step.where == "vendor" and "Done when you open a vendor's goods there (or press Done)."
+            or step.where == "trainer" and "Done when you talk to the trainer there (or press Done)."
+            or "Done when you open an auctioneer there (or press Done)."
+        lines[#lines + 1] = Style.Gray(done)
     end
     if note then
         lines[#lines + 1] = Style.Yellow(note)
@@ -756,10 +762,14 @@ local function planView()
         view.icon = ICON_TRAVEL
         view.head = Style.TravelText(step)
         view.sub = (step.where == "neutral" and not step.place) and "Booty Bay, Gadgetzan or Everlook" or ""
+        if step.detour then
+            view.sub = step.where == "trainer" and "Talk to the trainer when you're there"
+                or step.where == "bank" and "Open the bank when you're there" or "Open the vendor when you're there"
+        end
     elseif step.type == "collect" then
         view.icon = ICON_COLLECT
         view.head = string.format("%s %d item%s", Style.Action("collect"), step.qty, step.qty == 1 and "" or "s")
-        view.sub = step.where == "bank" and "Your bank" or "Your mailbox"
+        view.sub = step.where == "bank" and ("Your bank" .. (step.place and (" in " .. step.place) or "")) or "Your mailbox"
     elseif step.type == "level" then
         local seg = levelNow(step)
         view.icon = seg and seg.itemId or ICON_ADDON
@@ -774,11 +784,12 @@ local function planView()
     elseif step.type == "learn" or step.type == "train" then
         view.icon = step.itemId
         view.head = Style.Action(step.type) .. " " .. Style.RecipeName(step.spellId, step.type == "learn" and step.itemId or nil)
-        view.sub = step.type == "learn" and SUBS.learn or ("Your " .. Style.ProfessionName(step.skillLine) .. " trainer")
+        view.sub = step.type == "learn" and SUBS.learn or Style.NpcPlace(step)
+            or ("Your " .. Style.ProfessionName(step.skillLine) .. " trainer")
     else
         view.icon = step.itemId
         view.head = string.format("%s %d x %s", Style.Action(step.type), step.qty, Style.ItemText(step.itemId, true))
-        view.sub = SUBS[step.type] or placeName(step.where)
+        view.sub = (step.type == "vendorbuy" and Style.NpcPlace(step)) or SUBS[step.type] or placeName(step.where)
     end
     view.sub = view.sub .. (view.sub ~= "" and "  |  " or "") .. (step ~= current and statusText(run, step) or done)
     if step.type == "level" then
@@ -1571,10 +1582,32 @@ function handlers.AUCTION_HOUSE_CLOSED()
     end
 end
 
+--- A trip to a vendor, trainer or bank (location-aware planning, Part B) is done when you open
+--- one of that kind there.
+local function arriveAt(kind)
+    local step, run = currentStep()
+    if step and step.type == "travel" and step.detour and step.where == kind then
+        ns.Run.Complete(run, step)
+        advanced()
+        -- advanced() doesn't redraw the panel (7 Dec 2026: the bank trip looked unfinished
+        -- until a bag update redrew it).
+        render()
+    end
+end
+
 function handlers.MERCHANT_SHOW()
     merchantOpen = true
+    arriveAt("vendor")
     rebase((currentStep()))
     render()
+end
+
+function handlers.TRAINER_SHOW()
+    arriveAt("trainer")
+end
+
+function handlers.BANKFRAME_OPENED()
+    arriveAt("bank")
 end
 
 function handlers.MERCHANT_CLOSED()

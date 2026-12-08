@@ -205,27 +205,36 @@ end
 
 -- Recording places ----------------------------------------------------------------------------
 
---- Record that `kind` ("ah", "bank") stands at `pos` ({ map, x, y, name }): `faction` is the AH's
---- ("Alliance", "Horde", "Blackwater"). A reading near one already saved (same kind, faction and
---- map) updates it. `places` is the saved table (ForeverAHPlannerDB.places). Returns the place
---- and whether it's new.
-function Travel.Record(places, kind, faction, pos, now)
+--- Record that `kind` ("ah", "bank", "merchant", "trainer") stands at `pos` ({ map, x, y, name }):
+--- `faction` is an AH's ("Alliance", "Horde", "Blackwater"); `extra` is copied in (a merchant's
+--- `npc` and `items` ({ [itemId] = price }), a trainer's `npc` and `skillLine`). A reading near
+--- one already saved (same kind, faction, NPC and map) updates it. `places` is the saved table
+--- (ForeverAHPlannerDB.places). Returns the place and whether it's new.
+function Travel.Record(places, kind, faction, pos, now, extra)
     if not (pos and pos.map and pos.x and pos.y) then
         return nil, false
     end
     places[kind] = places[kind] or {}
     local list = places[kind]
+    local npc = extra and extra.npc
+    local found
     for _, p in ipairs(list) do
-        if p.faction == faction and p.map == pos.map and math.abs(p.x - pos.x) <= Travel.SAME_PLACE
+        if p.faction == faction and p.npc == npc and p.map == pos.map and math.abs(p.x - pos.x) <= Travel.SAME_PLACE
             and math.abs(p.y - pos.y) <= Travel.SAME_PLACE then
-            p.x, p.y, p.at = pos.x, pos.y, now
-            p.name = pos.name or p.name
-            return p, false
+            found = p
+            break
         end
     end
-    local p = { faction = faction, map = pos.map, x = pos.x, y = pos.y, name = pos.name, at = now }
-    list[#list + 1] = p
-    return p, true
+    local p = found or { faction = faction }
+    p.map, p.x, p.y, p.at = pos.map, pos.x, pos.y, now
+    p.name = pos.name or p.name
+    for k, v in pairs(extra or {}) do
+        p[k] = v
+    end
+    if not found then
+        list[#list + 1] = p
+    end
+    return p, not found
 end
 
 --- The auction houses a character of `faction` can plan with, as env.travel's places: { id,
@@ -239,6 +248,291 @@ function Travel.AuctionPlaces(places, faction)
         end
     end
     return out
+end
+
+-- Placing steps (Part B) ---------------------------------------------------------------------
+
+-- A place this close (minutes, by Shortest Path Forever) to where you are needs no trip step:
+-- a city's bank, vendors and trainers around its AH. Without an estimate, the same map within
+-- NEAR_MAP of each other counts.
+Travel.NEAR_MINUTES = 2
+Travel.NEAR_MAP = 0.08
+
+--- Minutes from `from` to `to` (places with map, x, y; `from` nil: where you stand), and whether
+--- estimated: env.travel.estimate (Core asks Shortest Path Forever), else nil.
+function Travel.Minutes(env, from, to)
+    local estimate = env.travel and env.travel.estimate
+    if estimate and to and to.map then
+        local minutes = estimate(from, to)
+        if minutes then
+            return minutes, true
+        end
+    end
+    return nil, false
+end
+
+--- Whether `to` is close enough to `from` to need no trip; nil `from` (where you stood when the
+--- plan was made) without an estimate counts as near: the plan doesn't know better.
+function Travel.Near(env, from, to)
+    local minutes = Travel.Minutes(env, from, to)
+    if minutes then
+        return minutes <= Travel.NEAR_MINUTES
+    elseif not from then
+        return true
+    end
+    return from.map == to.map and math.abs(from.x - to.x) <= Travel.NEAR_MAP
+        and math.abs(from.y - to.y) <= Travel.NEAR_MAP
+end
+
+--- Where `step` must be done, beyond an AH: its kind ("vendor", "trainer", "bank") and the
+--- recorded places that would do (env.places), or nil when it can be done anywhere or no place
+--- that would do is recorded (then it's laid out as before).
+--- Recorded merchants selling `itemId`.
+local function sellersOf(env, itemId)
+    local list = {}
+    for _, p in ipairs(env.places and env.places.merchant or {}) do
+        if p.items and itemId and p.items[itemId] then
+            list[#list + 1] = p
+        end
+    end
+    return list
+end
+
+--- Recorded trainers of profession `skillLine`.
+local function trainersOf(env, skillLine)
+    local list = {}
+    for _, p in ipairs(env.places and env.places.trainer or {}) do
+        if skillLine and p.skillLine == skillLine then
+            list[#list + 1] = p
+        end
+    end
+    return list
+end
+
+function Travel.Needs(env, step)
+    local kind, list = nil, {}
+    if step.type == "vendorbuy" or (step.type == "rank" and step.where == "vendor") then
+        kind, list = "vendor", sellersOf(env, step.itemId)
+    elseif step.type == "train" or (step.type == "rank" and step.where == "trainer") then
+        kind, list = "trainer", trainersOf(env, step.skillLine)
+    elseif step.type == "collect" and step.where == "bank" then
+        kind, list = "bank", env.places and env.places.bank or {}
+    end
+    -- A trainer not recorded yet still means going somewhere (an empty list): the step gets an
+    -- untimed trip to "your <profession> trainer" (the user, 7 Dec 2026: a Train step with no
+    -- place read as taught by the trainer before it).
+    if kind and (#list > 0 or kind == "trainer") then
+        return kind, list
+    end
+    return nil
+end
+
+--- The place of `list` quickest to reach from `from` (by estimate, else the first on `from`'s
+--- map, else the first), with its minutes and whether estimated.
+local function nearestOf(env, from, list)
+    local best, bestMinutes
+    for _, p in ipairs(list) do
+        local minutes = Travel.Minutes(env, from, p)
+        if minutes and (not bestMinutes or minutes < bestMinutes) then
+            best, bestMinutes = p, minutes
+        end
+    end
+    if best then
+        return best, bestMinutes, true
+    end
+    for _, p in ipairs(list) do
+        if from and p.map == from.map then
+            return p, nil, false
+        end
+    end
+    return list[1], nil, false
+end
+
+--- For a bank visit before the first AH trip: the bank quickest to reach on the way from where
+--- you stand to that AH (`steps[i..]`'s first AH trip), with its minutes from you.
+local function onTheWay(env, list, steps, i, byId)
+    local stop
+    for k = i + 1, #steps do
+        local s = steps[k]
+        if s.type == "travel" and (s.where == "own" or s.where == "neutral") then
+            stop = s.placeId and byId[s.placeId]
+            break
+        end
+    end
+    local best, bestTotal, bestMinutes
+    for _, p in ipairs(list) do
+        local there = Travel.Minutes(env, nil, p)
+        local on = stop and Travel.Minutes(env, p, stop) or 0
+        if there and on and (not bestTotal or there + on < bestTotal) then
+            best, bestTotal, bestMinutes = p, there + on, there
+        end
+    end
+    if best then
+        return best, bestMinutes, true
+    end
+    return nearestOf(env, stop, list)
+end
+
+--- The AH places of `side` (env.travel.places).
+local function auctionsOf(env, side)
+    local list = {}
+    for _, p in ipairs(env.travel and env.travel.places or {}) do
+        if p.side == side then
+            list[#list + 1] = p
+        end
+    end
+    return list
+end
+
+--- The trips action `c` would need on `route` (Part B), so Deadline counts them while it
+--- chooses (the user, 7 Dec 2026): for a craft, to the nearest recorded seller of each vendor
+--- reagent, and to its profession's trainer for a recipe learned there, when none is near the
+--- stop where it's cast; there and back. { [place key] = minutes }, so a place several actions
+--- need is counted once; nil when none.
+function Travel.Detours(env, route, c)
+    if c.kind ~= "craft" then
+        return nil
+    end
+    local b, s = Travel.Assign(route.sides, c)
+    if b == false then
+        return nil
+    end
+    local stop = route.stops[b or s or 1]
+    local from
+    for _, p in ipairs(env.travel and env.travel.places or {}) do
+        if stop and p.id == stop.id then
+            from = p
+        end
+    end
+    local out
+    local function need(kind, list)
+        if #list == 0 then
+            return
+        end
+        for _, p in ipairs(list) do
+            if Travel.Near(env, from, p) then
+                return
+            end
+        end
+        local p, minutes = nearestOf(env, from, list)
+        if minutes then
+            out = out or {}
+            out[string.format("%s:%s:%s:%.2f:%.2f", kind, tostring(p.npc), tostring(p.map), p.x or 0, p.y or 0)] =
+                2 * minutes
+        end
+    end
+    for _, g in ipairs(c.reagents or {}) do
+        if (g.vendor or 0) > 0 then
+            need("vendor", sellersOf(env, g.itemId))
+        end
+    end
+    if c.learn and c.learn.trainer then
+        need("trainer", trainersOf(env, c.learn.skillLine))
+    end
+    return out
+end
+
+--- Put the plan's vendor, trainer and bank steps where they're done (location-aware planning,
+--- Part B): walking the steps in order from where you stand, each such step goes to the
+--- recorded place that would do quickest to reach. One near where you are gets the place's name
+--- (`npc`, `place`); one further away, and always a bank or trainer, gets a trip step before it (`detour`),
+--- and an AH step after it a trip back to the nearest AH of that side. AH trips are re-timed from a detour. `plan`'s
+--- steps (their `depends` too) and minutes are updated. Plans without recorded places are
+--- unchanged.
+function Travel.PlaceSteps(env, plan)
+    local steps = plan.steps
+    if not steps or #steps == 0 then
+        return
+    end
+    local byId = {}
+    for _, p in ipairs(env.travel and env.travel.places or {}) do
+        byId[p.id] = p
+    end
+    local out, newIndex = {}, {}
+    local here -- where you'd be: nil until the first trip
+    local away = false -- at a vendor, trainer or bank that isn't by an AH
+    local LOST = {} -- `here` after a trip to a trainer not recorded yet: somewhere unknown
+    local unknownAt -- that trainer's skill line, while you're there
+    local before, after = 0, 0
+    local function add(s)
+        out[#out + 1] = s
+    end
+    for i, s in ipairs(steps) do
+        local kind, list = Travel.Needs(env, s)
+        if s.type == "travel" and (s.where == "own" or s.where == "neutral") then
+            before = before + (s.minutes or 0)
+            local stop = s.placeId and byId[s.placeId]
+            if not stop then
+                -- A plan without a route (Investments, Leveling): the nearest AH of that side.
+                stop = nearestOf(env, here, auctionsOf(env, s.where))
+                if stop then
+                    s.place, s.placeId = s.place or stop.name, stop.id
+                    if not s.minutes then
+                        local minutes, estimated = Travel.Minutes(env, here, stop)
+                        s.minutes, s.estimated = minutes, estimated or nil
+                    end
+                end
+            end
+            if here == LOST then
+                s.minutes, s.estimated = nil, nil -- from somewhere unknown
+            elseif away and stop then
+                local minutes, estimated = Travel.Minutes(env, here, stop)
+                if minutes then
+                    s.minutes, s.estimated = minutes, estimated or nil
+                end
+            end
+            here, away, unknownAt = stop or (here ~= LOST and here or nil), false, nil
+            after = after + (s.minutes or 0)
+        elseif kind and #list == 0 then
+            if unknownAt ~= s.skillLine then
+                add({ type = "travel", where = kind, detour = true, skillLine = s.skillLine, gold = 0, depends = {} })
+                unknownAt = s.skillLine
+            end
+            here, away = LOST, true
+        elseif kind then
+            unknownAt = nil
+            local p, minutes, estimated = nearestOf(env, here, list)
+            if kind == "bank" and here == nil then
+                p, minutes, estimated = onTheWay(env, list, steps, i, byId)
+            end
+            s.npc, s.place = p.npc, p.name
+            -- The bank and a trainer always get their trip, near or not: every other change of
+            -- place has one (the user, 7 Dec 2026, for both). Vendors by the AH are only named
+            -- on their step.
+            -- Already there (a second Train step at the same trainer): no trip.
+            if p ~= here and (kind == "bank" or kind == "trainer" or not Travel.Near(env, here, p)) then
+                add({ type = "travel", where = kind, detour = true, npc = p.npc, place = p.name, minutes = minutes,
+                    estimated = estimated or nil, gold = 0, depends = {} })
+                after = after + (minutes or 0)
+                here, away = p, true
+            end
+        elseif away and (s.type == "buy" or s.type == "post") and (s.where == "own" or s.where == "neutral") then
+            -- Back from a detour to the nearest AH of that side.
+            local p, minutes, estimated = nearestOf(env, here, auctionsOf(env, s.where))
+            add({ type = "travel", where = s.where, back = true, place = p and p.name, placeId = p and p.id,
+                minutes = minutes, estimated = estimated or nil, gold = 0, depends = {} })
+            after = after + (minutes or 0)
+            here, away = p or here, false
+        end
+        add(s)
+        newIndex[i] = #out
+    end
+    if #out == #steps and after == before then
+        return
+    end
+    for k, s in ipairs(out) do
+        s.index = k
+        if s.depends then
+            for j, d in ipairs(s.depends) do
+                s.depends[j] = newIndex[d] or d
+            end
+        end
+    end
+    plan.steps = out
+    plan.minutes = (plan.minutes or 0) + after - before
+    if plan.todayMinutes then
+        plan.todayMinutes = plan.todayMinutes + after - before
+    end
 end
 
 --- "~6 min" (estimated) or "6 min" for a leg; "under a minute" below one.

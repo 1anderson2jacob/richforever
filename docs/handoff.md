@@ -1,6 +1,6 @@
 # Handoff: phase 2 in progress
 
-Updated 7 Dec 2026 (evening): **location-aware planning Part A is built and checked in game** (the user: "this all works"; see "Location-aware planning, Part A" below). Next: Part B, then C, then "open to changing professions". The settings tab is built and checked in game; the VM was rebuilt 7 Dec 2026 ~22:00 UTC and publishes data minor 3 (workstation item 8 can now be checked). Earlier: phase 2 through **2d part 2's leveling is built and checked in game**. Done: 2a, 2b, 2s, per-item risk, 2c, 2d part 1 (scheduling, recurring cooldowns, learning cap; in use, no checklist report), and 2d part 2's AH recipes (data minor 2, deployed), trainer recording and leveling (with the Leveling tab). **Profession ranks in leveling (the last piece of 2d) are built and checked in game** (checklist items 1-3 and 6; 4 and 5 wait for Triage and a trainer offering a next rank). **Next: a settings tab** (a new milestone, where "open to changing professions" / new professions will go). Farming is deferred. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the **[impl]** notes for 2a, 2b, 2s, 2c and 2d part 1; "Investments" has 2d part 2's: AH recipes, trainer recording, leveling). It is a snapshot; the spec is the source of truth.
+Updated 7 Dec 2026 (night): **location-aware planning Part B is built, not yet checked in game** (see "Part B" below and its checklist); Part A is built and checked in game (the user: "this all works"). Next: Part C, then "open to changing professions". The settings tab is built and checked in game; the VM was rebuilt 7 Dec 2026 ~22:00 UTC and publishes data minor 3 (workstation item 8 can now be checked). Earlier: phase 2 through **2d part 2's leveling is built and checked in game**. Done: 2a, 2b, 2s, per-item risk, 2c, 2d part 1 (scheduling, recurring cooldowns, learning cap; in use, no checklist report), and 2d part 2's AH recipes (data minor 2, deployed), trainer recording and leveling (with the Leveling tab). **Profession ranks in leveling (the last piece of 2d) are built and checked in game** (checklist items 1-3 and 6; 4 and 5 wait for Triage and a trainer offering a next rank). **Next: a settings tab** (a new milestone, where "open to changing professions" / new professions will go). Farming is deferred. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the **[impl]** notes for 2a, 2b, 2s, 2c and 2d part 1; "Investments" has 2d part 2's: AH recipes, trainer recording, leveling). It is a snapshot; the spec is the source of truth.
 
 ## Where things stand
 
@@ -263,9 +263,32 @@ Decided with the user 7 Dec 2026: all three parts, in order A, B, C; record plac
 7. Disable Shortest Path Forever, `/reload`: one chat line with the CurseForge link (once ever), the Settings row says Not installed with the link in a box (click, Ctrl+C), plans show "round trip planned at 8 min" as before. Re-enable it.
 8. In combat or on a taxi, Replan: plans still build (they fall back to the round trip for legs it can't time).
 
-## Next: location-aware planning Parts B and C, then open to changing professions, then phase 3
+## Location-aware planning, Part B: built 7 Dec 2026, awaiting the in-game check
 
-- **Part B**: vendor, bank and trainer stops placed on the route by travel (record merchants with their wares on MERCHANT_SHOW, trainer positions on TRAINER_SHOW; bank Collect steps at the nearest bank on the route; vendor reagents bought where they're sold). Try every order of the few places a plan visits.
+Spec: "Part B [impl]" in "Location-aware planning". 157 Lua tests, `pnpm check` green. On the real data file with made-up places (a vials vendor and Alchemy trainer in Ironforge, a bank in Stormwind) all four plans build in ~0.15 s in LuaJIT; Deadline and Leveling go to the Ironforge vendor and back.
+
+- `Travel.Record` takes an `extra` (npc, items, skillLine); `Travel.Needs`, `Minutes`, `Near`, `PlaceSteps` (inserts trip steps and remaps `depends`). Core's `estimate` (cached between places 10 min, from where you stand per build) is `env.travel.estimate`; `env.places` is the saved places; the cache key counts places of each kind.
+- `Compat.MerchantItems`, `NpcName`, `PlayerPosition().sub`; `Detect` records merchants (MERCHANT_SHOW) and trainers (after a trainer read). StepPanel finishes a detour trip on MERCHANT_SHOW / TRAINER_SHOW / BANKFRAME_OPENED.
+- Collect steps: briefly moved after the first trip, then put back first at the user's request (screenshot, 7 Dec 2026: "go to the AH, then get the items from the bank" is backwards); the bank named is the one on the way to the first AH (`onTheWay` in Travel.lua), with a trip to it when it isn't near you.
+- Not done from the earlier idea "try every order of the places": steps keep the layout's order and detours go where a step needs them.
+- The user's answers (7 Dec 2026): a far vendor being the only known seller of a common reagent is fine if plans still find it best by their criteria; **Deadline must count the trips while choosing**: done (`Travel.Detours`, charged in `pick`; spec). 158 Lua tests.
+- Fixed during the in-game check: a bank / vendor / trainer trip's panel said "Done when you open an auctioneer"; and opening the bank finished the trip without redrawing the panel (it looked unfinished until a bag update). Both covered by the smoke test.
+- Item 7 (the user): the Investments Train row didn't name the trainer (the plan window draws its own row). Now a trainer always gets a "Go to <trainer>" trip like the bank (one for several Train steps there), and the row says "from <trainer>". Items 3 and 4 verified in game.
+- Then (the user): Spider Sausage's Train step had no place (the Cooking trainer was read on 4 Dec, before positions were recorded) and sat under the Alchemy trainer's. A trainer not recorded now gets an untimed "Go to your Cooking trainer" trip; three older tests updated for it.
+- Checklist item 1 first failed because the vendor's goods window wasn't opened (talking to it isn't enough). Merchant recording since also skips secret values and re-reads on MERCHANT_UPDATE.
+
+**In-game checklist** (copy the addon over, `/reload` is enough this time; Shortest Path Forever enabled):
+
+1. Open a vendor's goods ("I want to browse your goods"; e.g. the trade supplies vendor near your AH): no chat line; then `/dump #ForeverAHPlannerDB.places.merchant` is 1 or more.
+2. Open your Alchemy trainer: still "Recorded the Alchemy trainer ..." as before; `/dump ForeverAHPlannerDB.places.trainer[1].npc` shows the trainer.
+3. Reopen the Booty Bay auctioneer: plans now say "Blackwater AH in Booty Bay" (was Stranglethorn Vale).
+4. Replan a plan with vials (Deadline with crafts): with the vendor near the AH, the row reads "Buy 60 x Empty Vial from <vendor>" and no trip is added; its tooltip says "Sold by <vendor> in <city> (seen there)".
+5. A plan that collects from the bank (bank recorded): step 1 "Go to the bank in <city>" (the bank on the way to the first AH; finishes when you open it), step 2 "Get N items from your bank in <city>", step 3 the trip to the AH, timed from the bank.
+6. If a reagent's only recorded seller is in another city: "Go to <vendor> in <city> (about N min)" before it, "Go back to the Alliance AH ..." before the next post; following it, opening the vendor finishes the trip.
+7. A Train step (Investments or Leveling) with the trainer recorded: "Go to <trainer> in <city>" before it (finishes when you talk to the trainer), the Train row says "from <trainer>".
+
+## Next: location-aware planning Part C, then open to changing professions, then phase 3
+
 - **Part C**: a Guide me button on the step panel sending the remaining stops to SPF's `API.NavigateRoute(owner, stops, options)` (up to 64 stops; also `API.Navigate`, `API.CurrentStop`, `API.Cancel`; refused in combat), advancing or resending as steps finish.
 
 Background from the design (7 Dec 2026):

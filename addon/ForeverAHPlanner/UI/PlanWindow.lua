@@ -217,15 +217,17 @@ local function detailLines(step, travelMinutes)
             Style.ProfessionName(step.skillLine), step.from or 0, step.to))
     elseif step.type == "train" then
         lines[#lines + 1] = gray(Style.PaybackText(step))
-        lines[#lines + 1] = gray("Your " .. Style.ProfessionName(step.skillLine) .. " trainer teaches it (cost as recorded"
-            .. " there).")
+        lines[#lines + 1] = gray((step.npc and (step.npc .. (step.place and (" in " .. step.place) or ""))
+            or ("Your " .. Style.ProfessionName(step.skillLine) .. " trainer")) .. " teaches it (cost as recorded there).")
     elseif step.type == "post" then
         lines[#lines + 1] = gray(string.format("Post for %d h. Below %s the sale loses money.", step.hours or 24,
             plainMoney(step.minPrice or 0)))
     elseif step.type == "vendor" then
         lines[#lines + 1] = gray("Any vendor buys it.")
     elseif step.type == "vendorbuy" then
-        lines[#lines + 1] = gray(string.format("%s in all. A reagent for a craft below.", plainMoney(step.price * step.qty)))
+        lines[#lines + 1] = gray(string.format("%s in all. A reagent for a craft below.%s", plainMoney(step.price * step.qty),
+            step.npc and string.format(" Sold by %s%s (seen there).", step.npc, step.place and (" in " .. step.place) or "")
+            or ""))
     elseif step.type == "craft" then
         local list = {}
         for _, r in ipairs(step.reagents or {}) do
@@ -241,7 +243,7 @@ local function detailLines(step, travelMinutes)
         if step.estimated then
             lines[#lines + 1] = gray(string.format("%s, by Shortest Path Forever from %s when the plan was made."
                 .. " Replan to time it from where you are.", Style.TravelTime(step),
-                step.start and "where you stood" or "the stop before"))
+                (step.start or step.index == 1) and "where you stood" or "the stop before"))
         elseif step.where == "neutral" then
             lines[#lines + 1] = gray(string.format("%s. Round trip planned at %d min (/fahp set travel).",
                 step.place or "Booty Bay, Gadgetzan or Everlook", travelMinutes or 0))
@@ -338,7 +340,7 @@ local function fillRow(row, entry, run, current)
     row.num:SetText(gray(tostring(s.index)))
     if s.type == "travel" then
         row.heading:SetPoint("LEFT", row, "LEFT", 46, 0)
-        local time = s.estimated and Style.TravelTime(s)
+        local time = (s.estimated or (s.detour and not s.place)) and Style.TravelTime(s)
         row.heading:SetText(Style.TravelText(s) .. (time and gray("  " .. time) or "")
             .. (s.status == "skipped" and gray("  skipped") or ""))
         return
@@ -349,7 +351,9 @@ local function fillRow(row, entry, run, current)
     elseif s.type == "level" then
         row.item:SetText(string.format("%s %d to %d", Style.ProfessionName(s.skillLine), s.from, s.to))
     elseif s.type == "learn" or s.type == "train" then
-        row.item:SetText(Style.RecipeName(s.spellId, s.type == "learn" and s.itemId or nil))
+        row.item:SetText(Style.RecipeName(s.spellId, s.type == "learn" and s.itemId or nil)
+            .. (s.type == "train" and gray("  " .. (s.npc and ("from " .. s.npc)
+                or ("at your " .. Style.ProfessionName(s.skillLine) .. " trainer"))) or ""))
     elseif s.type == "collect" then
         row.item:SetText(string.format("%d item%s from %s", s.qty, s.qty == 1 and "" or "s",
             Style.CollectPlace(s.where)))
@@ -359,7 +363,8 @@ local function fillRow(row, entry, run, current)
             gray(string.format("cast %d of %d", s.castNo, s.casts))))
     elseif s.type == "vendorbuy" then
         -- Bought from a vendor, not the AH: said on the row (it was only in the tooltip).
-        row.item:SetText(string.format("%d x %s %s", s.qty, Style.ItemText(s.itemId), gray("from a vendor")))
+        row.item:SetText(string.format("%d x %s %s", s.qty, Style.ItemText(s.itemId),
+            gray("from " .. (s.npc or "a vendor"))))
     else
         row.item:SetText(string.format("%d x %s", s.qty, Style.ItemText(s.itemId)))
     end

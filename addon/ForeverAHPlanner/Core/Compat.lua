@@ -701,8 +701,19 @@ end
 
 -- Location ------------------------------------------------------------------------------------
 
---- Where you stand: { map (uiMapID), x, y (0-1 on that map), name (the map's) }, or nil (in an
---- instance, on a loading screen, or a client without C_Map).
+--- `v`, or nil when it's one of the client's secret values (some unit values are opaque to
+--- addons on Forever: they can't be compared or stored usefully).
+local function plain(v)
+    if issecretvalue and issecretvalue(v) then
+        return nil
+    end
+    return v
+end
+Compat.Plain = plain
+
+--- Where you stand: { map (uiMapID), x, y (0-1 on that map), name (the map's), sub (the
+--- subzone: "Booty Bay" in Stranglethorn Vale) }, or nil (in an instance, on a loading screen,
+--- or a client without C_Map).
 function Compat.PlayerPosition()
     if not (C_Map and C_Map.GetBestMapForUnit and C_Map.GetPlayerMapPosition) then
         return nil
@@ -713,11 +724,47 @@ function Compat.PlayerPosition()
         return nil
     end
     local x, y = pos:GetXY()
+    x, y = tonumber(plain(x)), tonumber(plain(y))
     if not x or not y or (x == 0 and y == 0) then
         return nil
     end
     local info = C_Map.GetMapInfo and C_Map.GetMapInfo(map)
-    return { map = map, x = x, y = y, name = info and info.name or nil }
+    local sub = GetSubZoneText and plain(GetSubZoneText()) or nil
+    return { map = map, x = x, y = y, name = info and info.name or nil, sub = sub ~= "" and sub or nil }
+end
+
+--- The NPC you're talking to (a merchant, trainer, auctioneer), or nil (none, or its name is a
+--- secret value).
+function Compat.NpcName()
+    if not (UnitExists and plain(UnitExists("npc"))) then
+        return nil
+    end
+    local name = plain((UnitName("npc")))
+    return type(name) == "string" and name ~= "" and name or nil
+end
+
+--- What the open merchant sells: { [itemId] = copper per unit }, or nil without a merchant.
+function Compat.MerchantItems()
+    if not (GetMerchantNumItems and GetMerchantItemID) then
+        return nil
+    end
+    local items = {}
+    for i = 1, plain(GetMerchantNumItems()) or 0 do
+        local id = plain(GetMerchantItemID(i))
+        if type(id) == "number" then
+            local price, stack
+            if C_MerchantFrame and C_MerchantFrame.GetItemInfo then
+                local info = C_MerchantFrame.GetItemInfo(i)
+                price, stack = info and info.price, info and info.stackCount
+            elseif GetMerchantItemInfo then
+                local _
+                _, _, price, stack = GetMerchantItemInfo(i)
+            end
+            price, stack = plain(price), plain(stack)
+            items[id] = math.floor((tonumber(price) or 0) / math.max(tonumber(stack) or 1, 1))
+        end
+    end
+    return items
 end
 
 Compat.TRAVEL_ADDON = "ShortestPathForever"

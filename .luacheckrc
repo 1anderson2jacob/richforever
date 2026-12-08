@@ -42,6 +42,12 @@ read_globals = {
   -- Location-aware planning: your position, and Shortest Path Forever (optional dependency).
   "C_AddOns",
   "C_Map",
+  "C_MerchantFrame",
+  "GetMerchantItemID",
+  "GetMerchantItemInfo",
+  "GetMerchantNumItems",
+  "GetSubZoneText",
+  "issecretvalue",
   "ShortestPathForever",
   "C_GameRules",
   "C_Item",

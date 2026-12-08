@@ -146,6 +146,12 @@ function Detect.ReadTrainer()
         debug("trainer: no service matched a recipe in the data file")
         return false
     end
+    -- Where this profession's trainer stands (location-aware planning, Part B).
+    if saved.skillLine then
+        ForeverAHPlannerDB.places = ForeverAHPlannerDB.places or {}
+        ns.Travel.Record(ForeverAHPlannerDB.places, "trainer", nil, Compat.PlayerPosition(), Compat.Now(),
+            { npc = Compat.NpcName(), skillLine = saved.skillLine })
+    end
     for _, name in ipairs(saved.unmatched) do
         debug("trainer: not matched to a recipe: " .. name)
     end
@@ -219,7 +225,11 @@ function Detect.RecordPlace(kind)
         faction = side == "own" and Compat.PlayerFaction() or "Blackwater"
     end
     ForeverAHPlannerDB.places = ForeverAHPlannerDB.places or {}
-    local place, new = ns.Travel.Record(ForeverAHPlannerDB.places, kind, faction, Compat.PlayerPosition(), Compat.Now())
+    local pos = Compat.PlayerPosition()
+    if pos and faction == "Blackwater" and pos.sub then
+        pos.name = pos.sub -- a goblin town in its zone: "Booty Bay", not "Stranglethorn Vale"
+    end
+    local place, new = ns.Travel.Record(ForeverAHPlannerDB.places, kind, faction, pos, Compat.Now())
     if new and kind == "ah" then
         Compat.Print(string.format("Recorded the %s AH%s, for travel times.", faction,
             place.name and (" in " .. place.name) or ""))
@@ -229,6 +239,42 @@ end
 
 function handlers.AUCTION_HOUSE_SHOW()
     return Detect.RecordPlace("ah")
+end
+
+--- A merchant: where it stands and what it sells, so plans buy vendor reagents where they're
+--- sold (location-aware planning, Part B). Its name may be unreadable (a secret value on
+--- Forever): then it's "a vendor" there. Read again on MERCHANT_UPDATE, in case its list came
+--- late (7 Dec 2026: nothing was recorded at the first vendor tried). True for a new merchant.
+local merchantOpen = false
+function Detect.ReadMerchant()
+    local items = Compat.MerchantItems()
+    if not (items and next(items)) then
+        debug("merchant: no items read")
+        return false
+    end
+    local pos = Compat.PlayerPosition()
+    if not pos then
+        debug("merchant: no position")
+        return false
+    end
+    ForeverAHPlannerDB.places = ForeverAHPlannerDB.places or {}
+    local _, new = ns.Travel.Record(ForeverAHPlannerDB.places, "merchant", nil, pos, Compat.Now(),
+        { npc = Compat.NpcName(), items = items })
+    return new
+end
+
+function handlers.MERCHANT_SHOW()
+    merchantOpen = true
+    return Detect.ReadMerchant()
+end
+
+function handlers.MERCHANT_UPDATE()
+    return merchantOpen and Detect.ReadMerchant() or false
+end
+
+function handlers.MERCHANT_CLOSED()
+    merchantOpen = false
+    return false
 end
 
 function handlers.BANKFRAME_OPENED()
