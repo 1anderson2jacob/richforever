@@ -60,10 +60,9 @@ function Leveling.CastCost(ctx, r)
     local resale = 0
     if (r.item or 0) > 0 then
         local key = tostring(r.item)
-        local s = ctx.data.static[key]
         local it = Market.View(ctx.fields, own, key)
         local ah = it and math.floor(Leveling.RESALE_SHARE * it.value * (1 - (own.cut or 0))) or 0
-        resale = math.max(s and s.vendorSell or 0, ah) * (r.qty or 1)
+        resale = math.max(ns.Candidates.VendorSell(ctx, r.item), ah) * (r.qty or 1)
     end
     return reagents - resale, reagents, units
 end

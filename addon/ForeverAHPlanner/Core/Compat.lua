@@ -71,6 +71,25 @@ function Compat.ItemName(itemId)
     return name
 end
 
+--- What a vendor pays for one `itemId`, as the game client has it (GetItemInfo's sell price), or
+--- nil while the client hasn't loaded the item. `load`: ask the server for it then (one request
+--- per item; without it, an item not loaded yet is left alone). The data file's vendor prices
+--- come from Blizzard's API, which is wrong for some Forever items (8 Dec 2026: Bottled Screams,
+--- 2g 50s there, 50s in game).
+function Compat.ItemSellPrice(itemId, load)
+    if not (C_Item and C_Item.GetItemInfo) then
+        return nil
+    end
+    if not load and C_Item.IsItemDataCachedByID and not C_Item.IsItemDataCachedByID(itemId) then
+        return nil
+    end
+    local ok, name, _, _, _, _, _, _, _, _, _, price = pcall(C_Item.GetItemInfo, itemId)
+    if not ok or not name then
+        return nil
+    end
+    return tonumber(price)
+end
+
 --- The item's icon (a file id), or the question-mark icon while the client doesn't have it.
 function Compat.ItemIcon(itemId)
     local icon = C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(itemId)

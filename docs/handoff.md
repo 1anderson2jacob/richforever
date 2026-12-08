@@ -276,6 +276,7 @@ Spec: "Part B [impl]" in "Location-aware planning". 157 Lua tests, `pnpm check` 
 - Item 7 (the user): the Investments Train row didn't name the trainer (the plan window draws its own row). Now a trainer always gets a "Go to <trainer>" trip like the bank (one for several Train steps there), and the row says "from <trainer>". Items 3 and 4 verified in game.
 - Then (the user): Spider Sausage's Train step had no place (the Cooking trainer was read on 4 Dec, before positions were recorded) and sat under the Alchemy trainer's. A trainer not recorded now gets an untimed "Go to your Cooking trainer" trip; three older tests updated for it.
 - 8 Dec 2026 (the user): with "Use items in your bags" off, Quickest still posted from the bags. Replan carried over every unfinished sale of the followed plan, held ones too; now only sales of what it bought or crafted (`Run.Carries`, also the reserve). Settings only change new plans: the followed plan's tab shows its steps until Replan.
+- 8 Dec 2026 (the user): Quickest planned to buy Bottled Screams to vendor at 2g 50s; they vendor for 50s. Blizzard's API is wrong for some Forever items (also Lich's Index Finger). The planner now prefers the game client's vendor price (spec, "Vendor prices from the game client").
 - Checklist item 1 first failed because the vendor's goods window wasn't opened (talking to it isn't enough). Merchant recording since also skips secret values and re-reads on MERCHANT_UPDATE.
 
 **In-game checklist** (copy the addon over, `/reload` is enough this time; Shortest Path Forever enabled):

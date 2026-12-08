@@ -546,6 +546,20 @@ local function positionKey()
     return string.format("%s:%d:%d", tostring(pos.map), math.floor(pos.x * 20), math.floor(pos.y * 20))
 end
 
+-- Vendor prices as the game client has them (Compat.ItemSellPrice), kept for the session: they
+-- don't change, and the data file's are wrong for some Forever items.
+local sellPrices = {}
+local function clientSellPrice(itemId, load)
+    local price = sellPrices[itemId]
+    if price == nil then
+        price = Compat.ItemSellPrice(itemId, load)
+        if price then
+            sellPrices[itemId] = price
+        end
+    end
+    return price
+end
+
 function ns.BuildPlans(force)
     local own, neutral, check, err, ownAt, neutralAt = plannedHouses()
     if not check.ok then
@@ -648,6 +662,7 @@ function ns.BuildPlans(force)
         capitalCap = settings.maxCapitalCopper,
         minProfit = settings.minProfitCopper,
         stations = settings.stations ~= false,
+        vendorPrice = clientSellPrice,
     }
     local parts = { string.format("Data %s old, %d day%s of history", DataFile.FormatAge(check.age),
         env.historyDays, env.historyDays == 1 and "" or "s") }

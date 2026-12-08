@@ -292,6 +292,33 @@ return function(t)
         return list
     end
 
+    t.it("trusts the game client's vendor price over the data file's", function()
+        local ns, data = t.fresh()
+        local e = env(ns, data, { gold = 1000000, goldTarget = 10000 })
+        t.eq(picked(ns.Plans.BuildAll(e).most), { "13926>neutral", "4338>own", "15226>vendor" })
+        -- The client says a vendor pays 1s for the green, not the file's 30s (8 Dec 2026: Bottled
+        -- Screams, 2g 50s in Blizzard's data, 50s in game): no buying it to vendor.
+        local asked = {}
+        e.vendorPrice = function(itemId)
+            asked[#asked + 1] = itemId
+            return itemId == 15226 and 100 or nil
+        end
+        t.eq(picked(ns.Plans.BuildAll(e).most), { "13926>neutral", "4338>own" })
+        -- Not every item with a vendor price is asked about: only those that could be sold to one.
+        local distinct, priced = {}, 0
+        for _, id in ipairs(asked) do
+            distinct[id] = true
+        end
+        local n = 0
+        for _ in pairs(distinct) do
+            n = n + 1
+        end
+        for _, st in pairs(data.static) do
+            priced = priced + ((st.vendorSell or 0) > 0 and 1 or 0)
+        end
+        t.truthy(n > 0 and n < priced, string.format("asked about %d of %d priced items", n, priced))
+    end)
+
     t.it("Max risk keeps each plan's steps at or below the level chosen for it", function()
         local ns, data = t.fresh()
         -- High (the default): the Mageweave flip (medium) and the Golden Pearl at Blackwater (high).

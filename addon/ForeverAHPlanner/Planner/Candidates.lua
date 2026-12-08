@@ -122,6 +122,7 @@ function Candidates.Context(data, own, neutral, days, opts)
         known = opts.known or {},
         ready = opts.ready or {},
         readyAt = opts.readyAt or {},
+        vendorPrice = opts.vendorPrice,
         now = opts.now or 0,
         sessionMinutes = opts.sessionMinutes,
         professions = opts.professions or {},
@@ -152,10 +153,20 @@ local function waitFor(ctx, spellId)
     return at and math.max(0, at - ctx.now) or 0
 end
 
-local function vendorSellOf(ctx, itemId)
+--- What a vendor pays for one `itemId`: the game client's price when it has one (ctx.vendorPrice,
+--- Compat.ItemSellPrice; the data file's, from Blizzard's API, is wrong for some Forever items:
+--- 8 Dec 2026, Bottled Screams at 2g 50s there, 50s in game), else the data file's. The client
+--- is asked only about items whose data-file price is above 0; `load` lets it fetch an item it
+--- hasn't loaded (only for items a plan might buy to vendor: a few, not every flip).
+local function vendorSellOf(ctx, itemId, load)
     local s = ctx.data.static[tostring(itemId)]
-    return s and s.vendorSell or 0
+    local price = s and s.vendorSell or 0
+    if price > 0 and ctx.vendorPrice then
+        price = ctx.vendorPrice(itemId, load) or price
+    end
+    return price
 end
+Candidates.VendorSell = vendorSellOf
 
 --- Evaluate buying `key` in house `src` ("own"/"neutral") to sell at `sink` ("own"/"neutral"/
 --- "vendor") within ctx.days. `maxQty` optionally limits the quantity (to fit a budget).
@@ -297,8 +308,12 @@ local SINKS = { "own", "neutral", "vendor" }
 local function viable(ctx, it, key, src, sink)
     local Market = ns.Market
     if sink == "vendor" then
-        local vendorSell = vendorSellOf(ctx, it.itemId)
-        return vendorSell > 0 and it.min < vendorSell
+        -- The data file's price first: the client is asked only about items listed below it.
+        local s = ctx.data.static[tostring(it.itemId)]
+        if not (s and (s.vendorSell or 0) > 0 and it.min < s.vendorSell) then
+            return false
+        end
+        return it.min < vendorSellOf(ctx, it.itemId, true)
     end
     local dst = Market.View(ctx.fields, ctx.houses[sink], key)
     if not dst or dst.value <= 0 or dst.soldPerDay <= 0 or dst.sellThru <= 0 or dst.conf < Candidates.MIN_CONF then
