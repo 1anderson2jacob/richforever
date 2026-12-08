@@ -300,6 +300,27 @@ function Run.Retarget(run, step, reachable)
     return Run.Progress(run, step, step.done)
 end
 
+--- Whether `step` is a sale the next plan must keep: an unfinished post or vendor sale, ready,
+--- of units the plan bought or crafted (or carried over from the plan before). Sales of what you
+--- already held aren't: a new plan plans those again from what you hold, with the settings tab's
+--- bags and bank switches (the user, 8 Dec 2026: with bags off, Replan still posted from them).
+function Run.Carries(run, step)
+    if not ((step.type == "post" or step.type == "vendor") and step.status == "todo") or Run.Blocker(run, step)
+        or Run.Sellable(run, step) <= step.done then
+        return false
+    end
+    if step.carried then
+        return true
+    end
+    for _, d in ipairs(step.depends or {}) do
+        local dep = run.steps[d]
+        if dep and (dep.type == "buy" or dep.type == "craft") then
+            return true
+        end
+    end
+    return false
+end
+
 --- Replace the followed plan with `plan`, rebuilt from current gold and data, keeping what you
 --- hold. A buy you started counts as bought (its sell steps shrink to what you got). Sell
 --- steps (post, vendor) for items already bought carry over: each house's posts right after
@@ -317,8 +338,7 @@ function Run.Replan(old, plan, now)
     -- Carried sales by where they happen: posts at each house, and vendor sales (anywhere).
     local carried = { own = {}, neutral = {}, vendor = {} }
     for _, s in ipairs(old.steps) do
-        if (s.type == "post" or s.type == "vendor") and s.status == "todo" and not Run.Blocker(old, s)
-            and Run.Sellable(old, s) > s.done then
+        if Run.Carries(old, s) then
             local c = {}
             for k, v in pairs(s) do
                 c[k] = v

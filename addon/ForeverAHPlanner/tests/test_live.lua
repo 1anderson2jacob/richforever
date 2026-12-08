@@ -151,6 +151,36 @@ return function(t)
         t.eq(run.startedAt, 50)
     end)
 
+    t.it("replanning drops sales of what you held, so the new plan's settings decide them", function()
+        local ns = t.fresh()
+        local Run = ns.Run
+        -- A held post from your bags, one after collecting from the bank, a bought item's post,
+        -- and a craft's.
+        local old = Run.New({ kind = "quickest", title = "Quickest", steps = {
+            { type = "post", where = "own", key = "4338", itemId = 4338, qty = 20 },
+            { type = "collect", where = "bank", qty = 5, items = { { key = "765", itemId = 765, qty = 5 } } },
+            { type = "post", where = "own", key = "765", itemId = 765, qty = 5, depends = { 2 } },
+            { type = "buy", where = "own", key = "999", itemId = 999, qty = 3 },
+            { type = "post", where = "own", key = "999", itemId = 999, qty = 3, depends = { 4 } },
+            { type = "craft", where = "any", key = "118", itemId = 118, qty = 2, makes = 2 },
+            { type = "vendor", where = "own", key = "118", itemId = 118, qty = 2, depends = { 6 } },
+        } }, 0)
+        Run.Complete(old, old.steps[2])
+        Run.Complete(old, old.steps[4], true)
+        Run.Complete(old, old.steps[6], true)
+        t.eq({ Run.Carries(old, old.steps[1]), Run.Carries(old, old.steps[3]), Run.Carries(old, old.steps[5]),
+            Run.Carries(old, old.steps[7]) }, { false, false, true, true })
+        local run, carried = Run.Replan(old, { kind = "quickest", title = "Quickest", steps = {} }, 10)
+        t.eq(carried, 2)
+        local keys = {}
+        for _, st in ipairs(run.steps) do
+            keys[#keys + 1] = st.type .. ":" .. tostring(st.key)
+        end
+        t.eq(keys, { "post:999", "vendor:118" })
+        -- Carried once, carried again on the next Replan.
+        t.eq(Run.Carries(run, run.steps[1]), true)
+    end)
+
     t.it("suggests a replan for new data, a skipped buy, or more gold", function()
         local ns = t.fresh()
         local Run = ns.Run

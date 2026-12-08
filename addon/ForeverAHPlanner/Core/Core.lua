@@ -573,12 +573,13 @@ function ns.BuildPlans(force)
     end
     table.sort(skipKeys)
     -- What you hold and can craft (2c). Units the followed plan already sells (its post and
-    -- vendor steps whose items are bought) are reserved, so new plans don't sell them twice.
+    -- vendor steps whose items it bought or crafted: Run.Carries) are reserved, so new plans
+    -- don't sell them twice; Replan keeps those steps.
     local state = charState()
     local reserve, reserveKeys = {}, {}
     local run = state.run
     for _, s in ipairs(run and run.steps or {}) do
-        if (s.type == "post" or s.type == "vendor") and s.status == "todo" and s.key and not ns.Run.Blocker(run, s) then
+        if s.key and ns.Run.Carries(run, s) then
             reserve[s.key] = (reserve[s.key] or 0) + math.max(0, ns.Run.Sellable(run, s) - s.done)
         end
     end
