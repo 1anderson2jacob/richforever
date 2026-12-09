@@ -1,6 +1,7 @@
 // One collection cycle: refresh the house map (daily), conditionally download every feed of
 // every polled house, store stats and inferred sales, then roll up, prune and publish.
 
+import Database from 'better-sqlite3';
 import { readdirSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DAY } from '@fahp/shared';
@@ -24,6 +25,8 @@ import { FEEDS, createNormalizer, type Feed } from './ingest/listings';
 import { diffListings, isSuspiciousShrink, nextState } from './ingest/sales';
 import { streamAuctions } from './ingest/stream';
 import type { Logger } from './log';
+import { runBacktest } from './metrics/backtest';
+import { flags, loadReports, saveReport } from './metrics/backtest-report';
 import { buildDataFile, selectPublishHouses, writeOutputs } from './publish/build';
 import { ensureStaticItems } from './static/items';
 import { refreshRecipeItems } from './static/recipe-items';
@@ -51,6 +54,7 @@ export type CollectorConfig = Pick<
   | 'OUTPUT_DIR'
   | 'BACKUP_DIR'
   | 'BACKUP_KEEP'
+  | 'BACKTEST_DAYS'
 >;
 
 export interface Status {
@@ -261,6 +265,7 @@ export class Collector {
       published = this.publish(now);
     }
     await this.maybeBackup(now);
+    await this.maybeBacktest(now);
     return { updated, published };
   }
 
@@ -324,6 +329,43 @@ export class Collector {
     }
   }
 
+  /**
+   * Weekly forecast backtest (every BACKTEST_DAYS, 0 = off) over the newest backup, so it reads a
+   * fixed copy and never holds the live database. Saves the report for /backtest and logs any
+   * findings. It pauses now and then so the HTTP server keeps answering; a failure retries in a
+   * day.
+   */
+  async maybeBacktest(now: number): Promise<void> {
+    const every = this.cfg.BACKTEST_DAYS;
+    if (!every) return;
+    const last = Number(getMeta(this.db, 'backtest_at') ?? 0);
+    const tried = Number(getMeta(this.db, 'backtest_attempted_at') ?? 0);
+    if (now - last < every * DAY || now - tried < DAY) return;
+    let files: string[];
+    try {
+      files = readdirSync(this.cfg.BACKUP_DIR).filter((f) => /^fahp-.*\.sqlite$/.test(f)).sort().reverse();
+    } catch {
+      files = [];
+    }
+    if (!files.length) return; // runs after the first backup
+    setMeta(this.db, 'backtest_attempted_at', String(now));
+    const started = Date.now();
+    let copy: Database.Database | null = null;
+    try {
+      copy = new Database(join(this.cfg.BACKUP_DIR, files[0]!), { readonly: true, fileMustExist: true });
+      const report = await runBacktest(copy, {}, now);
+      saveReport(this.cfg.OUTPUT_DIR, report);
+      setMeta(this.db, 'backtest_at', String(now));
+      const found = flags(loadReports(this.cfg.OUTPUT_DIR, 2));
+      this.log.info('backtest done', { from: files[0], houses: report.houses.length, ms: Date.now() - started, findings: found.length });
+      for (const f of found) this.log.info('backtest finding', { finding: f });
+    } catch (e) {
+      this.log.error('backtest failed; retrying in a day', { err: e as Error });
+    } finally {
+      copy?.close();
+    }
+  }
+
   /** Nightly SQLite backup to BACKUP_DIR, keeping the newest BACKUP_KEEP files. */
   async maybeBackup(now: number): Promise<void> {
     const last = Number(getMeta(this.db, 'last_backup_at') ?? 0);
@@ -331,10 +373,16 @@ export class Collector {
     mkdirSync(this.cfg.BACKUP_DIR, { recursive: true });
     const name = `fahp-${new Date(now * 1000).toISOString().slice(0, 10)}.sqlite`;
     try {
-      await this.db.backup(join(this.cfg.BACKUP_DIR, name));
+      const path = join(this.cfg.BACKUP_DIR, name);
+      await this.db.backup(path);
+      // One self-contained file: the copy inherits WAL mode, under which even a read-only open
+      // (the weekly backtest) leaves -wal/-shm files beside it.
+      const copy = new Database(path);
+      copy.pragma('journal_mode = DELETE');
+      copy.close();
       setMeta(this.db, 'last_backup_at', String(now));
       const old = readdirSync(this.cfg.BACKUP_DIR).filter((f) => /^fahp-.*\.sqlite$/.test(f)).sort().reverse().slice(this.cfg.BACKUP_KEEP);
-      for (const f of old) rmSync(join(this.cfg.BACKUP_DIR, f));
+      for (const f of old) for (const ext of ['', '-wal', '-shm']) rmSync(join(this.cfg.BACKUP_DIR, f + ext), { force: true });
       this.log.info('backup written', { file: name, removed: old.length });
     } catch (e) {
       this.log.error('backup failed', { err: e as Error });

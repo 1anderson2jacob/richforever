@@ -155,7 +155,7 @@ Houses are grouped by faction and ordered by id; area n of each faction gets the
 - `static_item`: name, quality, vendor sell, purchase price, stackable.
 - `recipe` **[impl]**: API recipe id, profession, name, crafted item (0 if none), quantity, reagents (JSON). Refetched weekly in full (about 2,500 requests, under a minute) and replaced in one transaction; a failed or mis-shaped refresh keeps the stored set, logs, and retries a day later without halting price publishing.
 - Raw JSON is never kept, so disk stays small (estimate under 2 GB/year; confirm after week one).
-- Nightly `db.backup()` to `BACKUP_DIR`, keeping 7. Copying backups off the VM is still to do (see roadmap).
+- Nightly `db.backup()` to `BACKUP_DIR`, keeping 7, each switched to `journal_mode = DELETE` so it is one self-contained file (a read-only open of a WAL-mode copy leaves -wal/-shm files beside it). **[impl]** Copying backups off the VM is still to do (see roadmap).
 
 **Sale-rate inference**
 
@@ -181,13 +181,26 @@ Cancellations and undercut-relists inflate sales, so treat them as an upper boun
 - Cross-house spread: same item in Alliance, Horde and Blackwater (the addon computes it from the houses in the file).
 - Static data: vendor sell price, vendor buy price (only for items in `shared/src/vendor-items.ts`), stackable, from `static-forever-us`, cached. Stack size comes from the client in game (`C_Item.GetItemMaxStackSizeByID`). **[impl]**
 
+**Forecast backtest [impl]** (9 Dec 2026, agreed with the user: measure before changing how prices or sale rates are forecast. Order: the backtest, a weekly automated run with findings, then a price trend and recent-weighted sale rates only once the backtest shows they win.)
+
+`pnpm --filter @fahp/collector backtest <copy of fahp.sqlite> [--house <key>] [--json <out>] [--html <out>]` replays the history as if it were each earlier UTC midnight T (with 3+ days of history before it), forecasts the next 1, 3 and 7 days with each candidate method using only data before T, and scores the forecasts against what happened. Engine in `src/metrics/backtest.ts`, maths in `src/metrics/forecast.ts` (shared with the published metrics once a method ships), report storage, findings and page in `src/metrics/backtest-report.ts`. Run it on a backup copy, never the live database.
+
+- Items count at T when they had a sale event in the 14 days before it, grouped by those events (1–4, 5–24, 25+). Errors are reported as factors: typical (median, from a histogram of 0.002 bins), mean, bias (average lean), and gold-weighted (weight: value × units sold in those 14 days).
+- **Units sold:** sale rate before T × covered days in [T, T+H) against units sold then; error ln((forecast + 1) / (actual + 1)). Windows: flat 14 days (published today), flat 7 and 3, half-lives of 1, 2, 3, 4, 6, 8 days over up to 28 days. Coverage per hour is the worst feed's, each diffed interval spread over the hours it spans. Sell-through: weighted mean absolute error. Both before `SOLD_DISCOUNT`.
+- **Price:** a value at T against the median hourly market value in [T, T+H). Values: the planner's (lower of the latest market value and its 72 h median), the latest alone, the median alone, their geometric mean. Trends carry the planner's value H/2 days: least squares on ln(mv) per day, over hourly points (3, 7, 14 days; standard error widened by the residuals' lag-1 autocorrelation) or daily medians (7, 14 days). Each applied raw, shrunk (slope × s² / (s² + se²), s² the spread of real trends across items with 5+ events, net of noise, found in a first pass), and as the chosen policy (shrunk, rising trends at half strength, decided with the user). Every projection is capped at ±25%.
+- **Do trends continue?** The least-squares multiplier on each trend's projected change that best fits the change that followed (1 continues, 0 says nothing, below 0 reverses), and how often a clear move's direction was right.
+- **Recent move as risk:** the share of the spread in |price error| explained by vol (which risk uses today), by the size of the recent move, and by both (two-predictor least squares).
+- **Weekly run:** every `BACKTEST_DAYS` (7; 0 = off) the collector backtests the newest nightly backup after writing it (retrying a failure a day later), pausing every 200 items so the HTTP server keeps answering. Reports are kept as `OUTPUT_DIR/backtest/<date>.json` (26, half a year). `/backtest` shows the newest with the findings and a run history; `/backtest.json` is the newest report. Both are public: aggregate error figures only. Memory stays flat as history grows (178 MB peak for 7 days of rp-alliance, Node included).
+- **Findings** (logged and shown on the page) need the newest two reports to agree, per house at its longest horizon with 3+ starting days: a sale window or price method whose gold-weighted error is at most 95% of today's both times; a trend multiplier of 0.3+ both times (prices continue their trend); a recent move adding 2+ points beyond vol both times (worth adding to risk). Nothing changes on its own: a finding is a prompt to decide.
+- **First results (9 Dec 2026, 7 days of rp-alliance, 3 starting days at 1 day ahead, 1 at 3):** every trend made prices worse (typical error 15% → 15–20% at 1 day, 25% → 28–32% at 3); prices reversed rather than continued (multipliers −0.24 to −0.56, direction right 44%). A recent move explains little beyond vol (7% → 8–9%). Sale windows were indistinguishable (flat 14 and flat 7 are the same with 7 days of history). The planner's value is the most cautious: more than 20% below the later market value for 34% of items at 3 days (27% for either price alone), more than 25% above for 16% (23–27%). Nothing shipped; revisit at 14 and 30 days of history.
+
 **Shape checks**
 
 Every response is validated with zod. More than 1% of auctions in a snapshot failing validation rejects that snapshot (nothing is written) and halts publishing for the run; `/healthz` reports it. The item fields seen on auctions are logged once at startup to spot value-changing fields.
 
 **Config (`.env`)**
 
-`BLIZZARD_CLIENT_ID`, `BLIZZARD_CLIENT_SECRET`, `REGION=us`, `RULESETS=all`, `PUBLISH_HOUSES`, `AREA_RULESETS`, `HOUSE_MAP`, `API_RULESET_ID`, `POLL_MINUTES=20`, `HOURLY_RETENTION_DAYS=30`, `SOLD_DISCOUNT=0.7`, `DB_PATH`, `OUTPUT_DIR`, `BACKUP_DIR`, `BACKUP_KEEP=7`, `SYNC_TOKEN` (≥ 24 chars), `PORT=8080`, `LOG_LEVEL`. See `deploy/.env.example`.
+`BLIZZARD_CLIENT_ID`, `BLIZZARD_CLIENT_SECRET`, `REGION=us`, `RULESETS=all`, `PUBLISH_HOUSES`, `AREA_RULESETS`, `HOUSE_MAP`, `API_RULESET_ID`, `POLL_MINUTES=20`, `HOURLY_RETENTION_DAYS=30`, `SOLD_DISCOUNT=0.7`, `DB_PATH`, `OUTPUT_DIR`, `BACKUP_DIR`, `BACKUP_KEEP=7`, `BACKTEST_DAYS=7`, `SYNC_TOKEN` (≥ 24 chars), `PORT=8080`, `LOG_LEVEL`. See `deploy/.env.example`.
 
 ## Data file
 

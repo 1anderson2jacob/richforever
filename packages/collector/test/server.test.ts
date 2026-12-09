@@ -6,6 +6,7 @@ import type { Server } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Status } from '../src/collector';
 import { silentLogger } from '../src/log';
+import { saveReport } from '../src/metrics/backtest-report';
 import { createAppServer } from '../src/server';
 
 const TOKEN = 't'.repeat(40);
@@ -64,6 +65,21 @@ describe('server', () => {
     status.halted = 'shape mismatch';
     expect((await fetch(`${base}/healthz`)).status).toBe(503);
     status.halted = null;
+  });
+
+  it('serves the backtest page and report without auth', async () => {
+    const empty = await fetch(`${base}/backtest`);
+    expect(empty.status).toBe(200);
+    expect(await empty.text()).toContain('No backtest has run yet');
+    expect((await fetch(`${base}/backtest.json`)).status).toBe(404);
+
+    saveReport(dir, { generatedAt: 1000, options: { horizons: [1], minHistoryDays: 3, minFutureCoverage: 0.5, cap: 0.25, rising: 0.5 }, houses: [] });
+    const page = await fetch(`${base}/backtest`);
+    expect(page.headers.get('content-type')).toMatch(/text\/html/);
+    expect(await page.text()).toContain('Latest run 1970-01-01');
+    const json = await fetch(`${base}/backtest.json`);
+    expect(json.status).toBe(200);
+    expect(await json.json()).toMatchObject({ generatedAt: 1000 });
   });
 
   it('404s unknown paths', async () => {

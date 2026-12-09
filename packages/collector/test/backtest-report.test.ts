@@ -1,0 +1,137 @@
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { DAY, HOUR } from '@fahp/shared';
+import type { BlizzardClient } from '../src/blizzard/client';
+import { Collector, type CollectorConfig } from '../src/collector';
+import { configSchema } from '../src/config';
+import { getMeta, openDb } from '../src/db/db';
+import { silentLogger } from '../src/log';
+import { BUCKETS, type BacktestReport, type Bucket, type HorizonReport, type MethodRow, type Score } from '../src/metrics/backtest';
+import { REPORT_DIR, flags, loadReports, renderHtml, saveReport } from '../src/metrics/backtest-report';
+
+const T0 = Date.UTC(2026, 10, 20) / 1000;
+
+const score = (gold: number): Record<Bucket, Score> =>
+  Object.fromEntries(BUCKETS.map((b) => [b, { n: 100, typical: gold, mean: gold, bias: 0, gold }])) as Record<Bucket, Score>;
+const row = (method: string, gold: number): MethodRow<Score> => ({ method, scores: score(gold) });
+
+/** A one-house report: today's sale window at 0.40, a half-life at `hl`; today's price at 0.20, a trend at 0.195. */
+function report(at: number, o: { hl?: number; multiplier?: number; r2Both?: number; cutoffs?: number } = {}): BacktestReport {
+  const horizon: HorizonReport = {
+    days: 3,
+    cutoffs: o.cutoffs ?? 5,
+    sales: [
+      { ...row('flat 14d', 0.4), sellThru: { n: 10, mae: 0.1 } },
+      { ...row('half-life 4d', o.hl ?? 0.39), sellThru: { n: 10, mae: 0.1 } },
+    ],
+    price: [row('no trend (today)', 0.2), row('daily 7d policy', 0.195)],
+    trend: [{ estimator: 'daily 7d', n: 100, multiplier: o.multiplier ?? -0.3, directionRight: 0.44, directionN: 50 }],
+    risk: [{ estimator: 'daily 7d', n: 100, r2Vol: 0.07, r2Move: 0.07, r2Both: o.r2Both ?? 0.08 }],
+  };
+  return {
+    generatedAt: at,
+    options: { horizons: [3], minHistoryDays: 3, minFutureCoverage: 0.5, cap: 0.25, rising: 0.5 },
+    houses: [{ key: 'rp-alliance', from: at - 20 * DAY, to: at, coveredDays: 20, items: 100, horizons: [horizon] }],
+  };
+}
+
+describe('backtest findings', () => {
+  it('needs two runs', () => {
+    expect(flags([report(T0, { hl: 0.3 })])).toEqual([]);
+  });
+
+  it('flags a challenger that wins clearly twice running', () => {
+    const found = flags([report(T0 + 7 * DAY, { hl: 0.3 }), report(T0, { hl: 0.35 })]);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatch(/half-life 4d.*beat.*flat 14d.*30% vs 40%/);
+  });
+
+  it('ignores small wins, one-off wins and thin horizons', () => {
+    expect(flags([report(T0 + 7 * DAY, { hl: 0.39 }), report(T0, { hl: 0.39 })])).toEqual([]);
+    expect(flags([report(T0 + 7 * DAY, { hl: 0.3 }), report(T0, { hl: 0.45 })])).toEqual([]);
+    expect(flags([report(T0 + 7 * DAY, { hl: 0.3, cutoffs: 2 }), report(T0, { hl: 0.3, cutoffs: 2 })])).toEqual([]);
+  });
+
+  it('flags trends that continue and moves that explain risk', () => {
+    const found = flags([report(T0 + 7 * DAY, { multiplier: 0.5, r2Both: 0.12 }), report(T0, { multiplier: 0.4, r2Both: 0.1 })]);
+    expect(found.some((f) => /continue their trend/.test(f))).toBe(true);
+    expect(found.some((f) => /beyond vol/.test(f))).toBe(true);
+  });
+});
+
+describe('backtest reports', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'fahp-bt-'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('keeps the newest reports and loads them newest first', () => {
+    for (let i = 0; i < 4; i++) saveReport(dir, report(T0 + i * 7 * DAY), 3);
+    expect(readdirSync(join(dir, REPORT_DIR))).toHaveLength(3);
+    const loaded = loadReports(dir);
+    expect(loaded.map((r) => r.generatedAt)).toEqual([T0 + 21 * DAY, T0 + 14 * DAY, T0 + 7 * DAY]);
+  });
+
+  it('renders a page with findings, history and tables', () => {
+    const html = renderHtml([report(T0 + 7 * DAY, { hl: 0.3 }), report(T0, { hl: 0.35 })]);
+    expect(html).toContain('<title>Forecast backtest</title>');
+    expect(html).toContain('rp-alliance');
+    expect(html).toMatch(/half-life 4d.*beat/);
+    expect(html).toContain('Run history');
+    expect(renderHtml([])).toContain('No backtest has run yet');
+  });
+});
+
+describe('weekly backtest in the collector', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'fahp-btc-'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('runs over the newest backup once a week', async () => {
+    const config: CollectorConfig = configSchema.parse({
+      BLIZZARD_CLIENT_ID: 'x', BLIZZARD_CLIENT_SECRET: 'y', SYNC_TOKEN: 'z'.repeat(32),
+      OUTPUT_DIR: join(dir, 'out'), BACKUP_DIR: join(dir, 'bk'),
+    });
+    // A backup with a few days of one selling item.
+    const backup = openDb(join(dir, 'bk', 'fahp-2026-11-25.sqlite'));
+    backup.prepare("INSERT INTO house (id, name, faction, area, ruleset, key, updated_at) VALUES (1, 'H', 'alliance', 4, 'rp', 'rp-alliance', 0)").run();
+    for (let i = 1; i < 6 * 24; i++) {
+      const h = T0 + i * HOUR;
+      backup.prepare("INSERT INTO snapshot (house_id, feed, fetched_at, last_modified, auctions, items, diffed_seconds) VALUES (1, 'items', ?, ?, 1, 1, ?)").run(h + HOUR, h + HOUR, HOUR);
+      backup.prepare("INSERT INTO item_hour (house_id, item_key, hour, mv, qty, listings) VALUES (1, '100', ?, 500, 5, 1)").run(h);
+      backup.prepare("INSERT INTO sales_hour (house_id, item_key, hour, sold, ambiguous, events) VALUES (1, '100', ?, 1, 0, 1)").run(h);
+    }
+    backup.close();
+
+    const db = openDb(':memory:');
+    const collector = new Collector({ db, client: {} as BlizzardClient, config, log: silentLogger });
+    const now = T0 + 6 * DAY;
+    await collector.maybeBacktest(now);
+    expect(getMeta(db, 'backtest_at')).toBe(String(now));
+    const [r] = loadReports(config.OUTPUT_DIR);
+    expect(r!.houses[0]!.key).toBe('rp-alliance');
+    expect(r!.houses[0]!.horizons.length).toBeGreaterThan(0);
+
+    // Not again within the week.
+    rmSync(join(config.OUTPUT_DIR, REPORT_DIR), { recursive: true });
+    await collector.maybeBacktest(now + 6 * DAY);
+    expect(existsSync(join(config.OUTPUT_DIR, REPORT_DIR))).toBe(false);
+    await collector.maybeBacktest(now + 7 * DAY);
+    expect(loadReports(config.OUTPUT_DIR)).toHaveLength(1);
+  });
+
+  it('is off at BACKTEST_DAYS=0 and waits for a backup', async () => {
+    const base = { BLIZZARD_CLIENT_ID: 'x', BLIZZARD_CLIENT_SECRET: 'y', SYNC_TOKEN: 'z'.repeat(32), OUTPUT_DIR: join(dir, 'out'), BACKUP_DIR: join(dir, 'none') };
+    for (const env of [{ ...base, BACKTEST_DAYS: '0' }, base]) {
+      const db = openDb(':memory:');
+      const c = new Collector({ db, client: {} as BlizzardClient, config: configSchema.parse(env), log: silentLogger });
+      await c.maybeBacktest(T0);
+      expect(getMeta(db, 'backtest_attempted_at')).toBeNull();
+    }
+  });
+});

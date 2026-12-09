@@ -1,11 +1,13 @@
-// HTTP server behind Caddy. Serves the published files to the sync (bearer token, ETag) and a
-// health endpoint. No framework: three routes.
+// HTTP server behind Caddy. Serves the published files to the sync (bearer token, ETag), a
+// health endpoint, and the weekly forecast backtest (public: aggregate error figures only). No
+// framework.
 
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import type { Status } from './collector';
+import { loadReports, renderHtml } from './metrics/backtest-report';
 import type { Logger } from './log';
 import { JSON_FILE, LUA_FILE } from './publish/build';
 
@@ -76,6 +78,13 @@ export function createAppServer(opts: ServerOptions): Server {
       const stale = s.lastPublishAt === null || now() - s.lastPublishAt > opts.staleAfterSeconds;
       const ok = !s.halted && !stale;
       return send(res, ok ? 200 : 503, JSON.stringify({ ok, stale, ...s }), { 'Content-Type': 'application/json' });
+    }
+
+    if (url.pathname === '/backtest' || url.pathname === '/backtest.json') {
+      const reports = loadReports(opts.outputDir);
+      if (url.pathname === '/backtest') return send(res, 200, renderHtml(reports), { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+      if (!reports.length) return send(res, 404, 'no backtest yet');
+      return send(res, 200, JSON.stringify(reports[0]), { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
     }
 
     const route = ROUTES[url.pathname];
