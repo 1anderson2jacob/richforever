@@ -1,6 +1,6 @@
 # Handoff: phase 2 in progress
 
-Updated 7 Dec 2026 (night): **location-aware planning Part B is built, not yet checked in game** (see "Part B" below and its checklist); Part A is built and checked in game (the user: "this all works"). Next: Part C, then "open to changing professions". The settings tab is built and checked in game; the VM was rebuilt 7 Dec 2026 ~22:00 UTC and publishes data minor 3 (workstation item 8 can now be checked). Earlier: phase 2 through **2d part 2's leveling is built and checked in game**. Done: 2a, 2b, 2s, per-item risk, 2c, 2d part 1 (scheduling, recurring cooldowns, learning cap; in use, no checklist report), and 2d part 2's AH recipes (data minor 2, deployed), trainer recording and leveling (with the Leveling tab). **Profession ranks in leveling (the last piece of 2d) are built and checked in game** (checklist items 1-3 and 6; 4 and 5 wait for Triage and a trainer offering a next rank). **Next: a settings tab** (a new milestone, where "open to changing professions" / new professions will go). Farming is deferred. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the **[impl]** notes for 2a, 2b, 2s, 2c and 2d part 1; "Investments" has 2d part 2's: AH recipes, trainer recording, leveling). It is a snapshot; the spec is the source of truth.
+Updated 9 Dec 2026: **location-aware planning Part B is built and checked in game** (items 1-5 and 7; item 6, a vendor in another city, waits for one to come up), plus fixes from that testing (below). Part A is done too. **Next: Part C, the Guide me button**; two design questions are open for the user (see "Next"). Then "open to changing professions". The settings tab is built and checked in game; the VM publishes data minor 3 (rebuilt 7 Dec 2026). Earlier: phase 2 through **2d part 2's leveling is built and checked in game**. Done: 2a, 2b, 2s, per-item risk, 2c, 2d part 1 (scheduling, recurring cooldowns, learning cap; in use, no checklist report), and 2d part 2's AH recipes (data minor 2, deployed), trainer recording and leveling (with the Leveling tab). **Profession ranks in leveling (the last piece of 2d) are built and checked in game** (checklist items 1-3 and 6; 4 and 5 wait for Triage and a trainer offering a next rank). **Next: a settings tab** (a new milestone, where "open to changing professions" / new professions will go). Farming is deferred. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the **[impl]** notes for 2a, 2b, 2s, 2c and 2d part 1; "Investments" has 2d part 2's: AH recipes, trainer recording, leveling). It is a snapshot; the spec is the source of truth.
 
 ## Where things stand
 
@@ -263,7 +263,7 @@ Decided with the user 7 Dec 2026: all three parts, in order A, B, C; record plac
 7. Disable Shortest Path Forever, `/reload`: one chat line with the CurseForge link (once ever), the Settings row says Not installed with the link in a box (click, Ctrl+C), plans show "round trip planned at 8 min" as before. Re-enable it.
 8. In combat or on a taxi, Replan: plans still build (they fall back to the round trip for legs it can't time).
 
-## Location-aware planning, Part B: built 7 Dec 2026, awaiting the in-game check
+## Location-aware planning, Part B: built 7 Dec 2026, checked in game 8-9 Dec 2026 (items 1-5, 7; item 6 untested)
 
 Spec: "Part B [impl]" in "Location-aware planning". 157 Lua tests, `pnpm check` green. On the real data file with made-up places (a vials vendor and Alchemy trainer in Ironforge, a bank in Stormwind) all four plans build in ~0.15 s in LuaJIT; Deadline and Leveling go to the Ironforge vendor and back.
 
@@ -289,9 +289,20 @@ Spec: "Part B [impl]" in "Location-aware planning". 157 Lua tests, `pnpm check` 
 6. If a reagent's only recorded seller is in another city: "Go to <vendor> in <city> (about N min)" before it, "Go back to the Alliance AH ..." before the next post; following it, opening the vendor finishes the trip.
 7. A Train step (Investments or Leveling) with the trainer recorded: "Go to <trainer> in <city>" before it (finishes when you talk to the trainer), the Train row says "from <trainer>".
 
+## Fixes and changes from Part B's in-game testing (8-9 Dec 2026, all committed)
+
+- **Collect first, with a trip to the bank**: Collect steps stay before the first AH trip, at the bank on the way to that AH, always behind a "Go to the bank in <city>" trip (finishes on opening the bank).
+- **Trainers always get a trip** ("Go to <trainer> in <city>"; one for several Train steps there); a trainer not recorded yet gets an untimed "Go to your <profession> trainer (not recorded yet ...)". The Train row says "from <trainer>" / "at your <profession> trainer". Trip panels say what finishes them (bank, vendor's goods, trainer, auctioneer); the panel redraws on arrival.
+- **Deadline counts vendor/trainer trips while choosing** (`Travel.Detours`); a far vendor is only used when the craft still pays within the session.
+- **Replan carries over only sales of what the plan bought or crafted** (`Run.Carries`, also the reserve): with "Use items in your bags" off, Replan had kept posts from the bags.
+- **Vendor prices from the game client**: Blizzard's API gives some Forever-only items a wrong vendor price (Bottled Screams 273131, Lich's Index Finger 273125: 2g 50s / 10g there, 50s in game); the planner prefers `C_Item.GetItemInfo`'s sell price (spec, "Vendor prices from the game client").
+- **Risk wording**: recipe steps say "Risk of the crafting it pays for", reagent buys "Risk of the craft it's for".
+- Secret values: Forever returns some unit values as secrets (`issecretvalue`); `Compat.Plain` drops them (merchant NPC names).
+
 ## Next: location-aware planning Part C, then open to changing professions, then phase 3
 
-- **Part C**: a Guide me button on the step panel sending the remaining stops to SPF's `API.NavigateRoute(owner, stops, options)` (up to 64 stops; also `API.Navigate`, `API.CurrentStop`, `API.Cancel`; refused in combat), advancing or resending as steps finish.
+- **Part C, Guide me** (proposed 7-8 Dec 2026, not built): an entry in the step panel's Menu sends the plan's remaining trip steps that have a recorded place (map, x, y: AHs via `placeId`, bank / vendor / trainer places; add coordinates to trip steps) to SPF's `API.NavigateRoute(owner, stops, options)` (up to 64 stops; also `API.Navigate`, `API.CurrentStop`, `API.Cancel`, `API.ObserveStops`; refused in combat, so resend after PLAYER_REGEN_ENABLED). The arrow moves on as a trip step finishes (resend or `SkipLeg`), Replan resends, Stop / plan finished cancels; greyed out without SPF. Trips without a place (an unrecorded trainer or Blackwater AH) are left out and the panel says so. Read SPF's `Core/API.lua` (NavigateRoute and the stop fields: map, x, y, title, kind) before building.
+- **Open questions for the user** (ask first): (1) turn guiding on only from the Menu, or automatically on Follow? (suggested: Menu only, the arrow takes over the screen); (2) a setting that stays on across plans, or one-off per plan? (suggested: stays on until switched off).
 
 Background from the design (7 Dec 2026):
 

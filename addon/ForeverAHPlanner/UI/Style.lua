@@ -112,12 +112,20 @@ end
 
 --- A step's risk in one line: "Risk: medium, 1g 20s: few sales seen, slow to sell (about 3
 --- days)." `risk` is the step's { level, amount, why } (Plans.ActionRisk); nil gives nil.
-function Style.RiskLine(risk)
+function Style.RiskLine(risk, step)
     if not risk then
         return nil
     end
+    -- A recipe (trained or bought) or a reagent carries the risk of the crafting it's for, not of
+    -- its own few silver (the user, 9 Dec 2026: "Risk: high, 10g 77s" on a 4s Train step).
+    local label = "Risk: "
+    if step and (step.type == "train" or (step.type == "buy" and step.teaches)) then
+        label = "Risk of the crafting it pays for: "
+    elseif step and (step.reagent or step.type == "vendorbuy") then
+        label = "Risk of the craft it's for: "
+    end
     local amount = risk.amount and risk.amount > 0 and (", " .. DataFile.FormatMoneyShort(risk.amount)) or ""
-    return "Risk: " .. Style.RiskTag(risk.level) .. Style.Gray(amount .. ": " .. table.concat(risk.why, ", ") .. ".")
+    return label .. Style.RiskTag(risk.level) .. Style.Gray(amount .. ": " .. table.concat(risk.why, ", ") .. ".")
 end
 
 --- "Alliance AH" / "Blackwater AH".

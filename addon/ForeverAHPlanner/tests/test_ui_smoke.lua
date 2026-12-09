@@ -1695,6 +1695,14 @@ return function(t)
             end
         end
         t.truthy(panelText():find("Risk: " .. level .. ", "), panelText())
+        -- A recipe or reagent says whose risk it is: the crafting it's for (9 Dec 2026).
+        local risk = { level = "high", amount = 107700, why = { "prices vary about 49% from day to day" } }
+        t.eq(plain(ns.Style.RiskLine(risk, { type = "train" })),
+            "Risk of the crafting it pays for: high, 10g 77s: prices vary about 49% from day to day.")
+        t.truthy(plain(ns.Style.RiskLine(risk, { type = "buy", teaches = 2330 })):find("^Risk of the crafting it pays for"))
+        t.truthy(plain(ns.Style.RiskLine(risk, { type = "buy", reagent = true })):find("^Risk of the craft it's for"))
+        t.truthy(plain(ns.Style.RiskLine(risk, { type = "vendorbuy" })):find("^Risk of the craft it's for"))
+        t.truthy(plain(ns.Style.RiskLine(risk, { type = "post" })):find("^Risk: high"))
         -- With 1 day of history, new plans say "learning" (a followed plan keeps what it had).
         ns.StepPanel.Stop()
         FAHP_Data.historyDays = 1

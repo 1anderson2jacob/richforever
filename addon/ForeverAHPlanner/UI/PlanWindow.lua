@@ -250,7 +250,7 @@ local function detailLines(step, travelMinutes)
         end
     end
     if step.risk then
-        lines[#lines + 1] = Style.RiskLine(step.risk)
+        lines[#lines + 1] = Style.RiskLine(step.risk, step)
     end
     return lines
 end

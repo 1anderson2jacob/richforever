@@ -756,7 +756,7 @@ local function planView()
     local body, list = messageLines(run, step, current)
     local view = { plan = plan, figures = figuresFor(step), body = body, list = list }
     if step.risk then
-        view.body[#view.body + 1] = Style.RiskLine(step.risk)
+        view.body[#view.body + 1] = Style.RiskLine(step.risk, step)
     end
     if step.type == "travel" then
         view.icon = ICON_TRAVEL
