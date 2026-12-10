@@ -168,8 +168,10 @@ export class Collector {
 
     const fetchedAt = this.now();
     const lastModified = res.lastModified ?? fetchedAt;
+    const started = Date.now();
     const norm = createNormalizer(feed);
     const total = await streamAuctions(res.body, (raw) => norm.add(raw));
+    const downloaded = Date.now();
 
     if (total > 0 && norm.invalid / total > MAX_INVALID_SHARE) {
       throw new ShapeError(path, `${norm.invalid}/${total} auctions failed validation; first: ${norm.firstIssue}`);
@@ -187,6 +189,7 @@ export class Collector {
         house: house.key, feed, before: prev.listings.length, after: norm.listings.length,
       });
     }
+    const diffStarted = Date.now();
     const diff = diffListings(prev, norm.listings, lastModified);
     const stats = aggregate(norm.listings);
     writeSnapshot(this.db, {
@@ -205,13 +208,25 @@ export class Collector {
       house: house.key, feed, auctions: total, items: stats.size,
       lastModified: new Date(lastModified * 1000).toISOString(),
       diffed: diff ? `${Math.round(diff.gapSeconds / 60)}m` : 'no',
+      // Download and parse; reading the previous listings; diff, aggregate and write.
+      ms: { download: downloaded - started, load: diffStarted - downloaded, write: Date.now() - diffStarted },
     });
     return true;
   }
 
-  async pollOnce(): Promise<{ updated: number; published: boolean }> {
+  async pollOnce(): Promise<{ updated: number; published: boolean; steps: Record<string, number> }> {
     const now = this.now();
     const shapeProblems: string[] = [];
+    // Milliseconds per step, logged with "poll done" (the VM's disk makes some steps slow).
+    const steps: Record<string, number> = {};
+    const timed = async <T>(name: string, f: () => T | Promise<T>): Promise<T> => {
+      const t = Date.now();
+      try {
+        return await f();
+      } finally {
+        steps[name] = (steps[name] ?? 0) + Date.now() - t;
+      }
+    };
 
     if (!this.houses.length || now - this.housesAt >= HOUSE_REFRESH_SECONDS) {
       try {
@@ -233,7 +248,7 @@ export class Collector {
 
     let updated = 0;
     const tasks = this.pollTargets().flatMap((h) => FEEDS.map((f) => [h, f] as const));
-    await pool(tasks, FEED_CONCURRENCY, async ([h, f]) => {
+    await timed('feeds', () => pool(tasks, FEED_CONCURRENCY, async ([h, f]) => {
       const id = `${h.id}/${f}`;
       try {
         if (await this.pollFeed(h, f)) updated++;
@@ -244,7 +259,7 @@ export class Collector {
         this.status.feedErrors[id] = (e as Error).message;
         this.log.error('feed failed', { house: h.key, feed: f, err: e as Error });
       }
-    });
+    }));
 
     this.status.lastPollAt = now;
     this.status.lastPollUpdatedFeeds = updated;
@@ -252,21 +267,27 @@ export class Collector {
 
     let published = false;
     if (updated > 0 || this.status.lastPublishAt === null) {
-      rollupDay(this.db, now);
-      rollupDay(this.db, now - DAY); // late snapshots for yesterday
-      pruneHourly(this.db, now, this.cfg.HOURLY_RETENTION_DAYS);
-      try {
-        await ensureStaticItems(this.db, this.deps.client, itemIdsMissingStatic(this.db, now - 2 * DAY, STATIC_LOOKUPS_PER_RUN), now, this.log);
-      } catch (e) {
-        this.log.warn('static item lookup failed; will retry next run', { err: e as Error });
-      }
-      await this.maybeRefreshRecipes(now);
-      await this.maybeRefreshRecipeItems(now);
-      published = this.publish(now);
+      await timed('rollup', () => {
+        rollupDay(this.db, now);
+        rollupDay(this.db, now - DAY); // late snapshots for yesterday
+      });
+      await timed('prune', () => pruneHourly(this.db, now, this.cfg.HOURLY_RETENTION_DAYS));
+      await timed('static', async () => {
+        try {
+          await ensureStaticItems(this.db, this.deps.client, itemIdsMissingStatic(this.db, now - 2 * DAY, STATIC_LOOKUPS_PER_RUN), now, this.log);
+        } catch (e) {
+          this.log.warn('static item lookup failed; will retry next run', { err: e as Error });
+        }
+      });
+      await timed('recipes', async () => {
+        await this.maybeRefreshRecipes(now);
+        await this.maybeRefreshRecipeItems(now);
+      });
+      published = await timed('publish', () => this.publish(now));
     }
-    await this.maybeBackup(now);
-    await this.maybeBacktest(now);
-    return { updated, published };
+    await timed('backup', () => this.maybeBackup(now));
+    await timed('backtest', () => this.maybeBacktest(now));
+    return { updated, published, steps };
   }
 
   publish(now = this.now()): boolean {
@@ -291,7 +312,6 @@ export class Collector {
       historyDays: data.historyDays,
       recipes: Object.keys(data.recipes).length,
     });
-    if (lua.bytes > 3 * 1024 * 1024) this.log.warn('data file is over the 3 MB target; narrow PUBLISH_HOUSES', { bytes: lua.bytes });
     return true;
   }
 

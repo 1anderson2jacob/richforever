@@ -10,7 +10,12 @@ import { createAppServer } from './server';
 loadDotEnv();
 const config = loadConfig();
 const log = createLogger(config.LOG_LEVEL);
+// Opening applies pending schema migrations; on the VM's slow disk one can take a long while
+// (migration 4 rebuilds the history tables), so say so before and after.
+log.info('opening database (a pending migration can take a while)', { path: config.DB_PATH });
+const opened = Date.now();
 const db = openDb(config.DB_PATH);
+log.info('database ready', { ms: Date.now() - opened });
 const client = new BlizzardClient({
   region: config.REGION,
   clientId: config.BLIZZARD_CLIENT_ID,

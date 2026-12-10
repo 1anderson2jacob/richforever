@@ -345,6 +345,60 @@ export function houseCoverage(db: DB, houseId: number): CoveredHour[] {
     .filter((c) => c.seconds > 0);
 }
 
+/** Price rows a batch holds at most, so memory stays bounded as history grows. */
+const BATCH_PRICE_ROWS = 1_000_000;
+
+function batchCount(db: DB, houseId: number): number {
+  const { n } = db.prepare('SELECT COUNT(*) AS n FROM item_hour WHERE house_id = ?').get(houseId) as { n: number };
+  return Math.max(1, Math.ceil(n / BATCH_PRICE_ROWS));
+}
+
+/** Stable hash of an item key into one of `n` batches. */
+function batchOf(key: string, n: number): number {
+  let h = 5381;
+  for (let i = 0; i < key.length; i++) h = ((h * 33) ^ key.charCodeAt(i)) >>> 0;
+  return h % n;
+}
+
+/**
+ * Every item with sales, with its sales and prices in hour order, a batch of items at a time.
+ * The history tables are keyed (house, hour, item), so each batch reads the house's rows in key
+ * order (sequential on disk) and keeps its own items; per-item lookups would jump all over the
+ * file, which the VM's disk can't afford.
+ */
+async function* itemBatches(
+  db: DB,
+  houseId: number,
+  batches: number,
+  yieldEvery: number,
+): AsyncGenerator<[string, { sales: SaleHour[]; prices: PricePoint[] }]> {
+  const salesQ = db.prepare('SELECT item_key AS k, hour, sold, ambiguous, events FROM sales_hour WHERE house_id = ?');
+  const priceQ = db.prepare('SELECT item_key AS k, hour, mv FROM item_hour WHERE house_id = ? AND mv IS NOT NULL');
+  const rowsPerPause = yieldEvery * 250;
+  for (let b = 0; b < batches; b++) {
+    const items = new Map<string, { sales: SaleHour[]; prices: PricePoint[] }>();
+    let n = 0;
+    for (const r of salesQ.iterate(houseId) as Iterable<{ k: string } & SaleHour>) {
+      if (++n % rowsPerPause === 0) await pause();
+      if (batches > 1 && batchOf(r.k, batches) !== b) continue;
+      let e = items.get(r.k);
+      if (!e) items.set(r.k, (e = { sales: [], prices: [] }));
+      e.sales.push({ hour: r.hour, sold: r.sold, ambiguous: r.ambiguous, events: r.events });
+    }
+    for (const r of priceQ.iterate(houseId) as Iterable<{ k: string; hour: number; mv: number }>) {
+      if (++n % rowsPerPause === 0) await pause();
+      const e = items.get(r.k); // only items with sales count
+      if (e) e.prices.push({ hour: r.hour, mv: r.mv });
+    }
+    for (const [key, e] of items) {
+      // Key order is (house, hour, item); keep each series in hour order regardless.
+      e.sales.sort((x, y) => x.hour - y.hour);
+      e.prices.sort((x, y) => x.hour - y.hour);
+      yield [key, e];
+    }
+  }
+}
+
 /** What one item looked like at one cutoff. */
 interface ItemAt {
   events: number;
@@ -389,17 +443,12 @@ async function backtestHouse(db: DB, house: { id: number; key: string }, o: type
   const report: HouseReport = { key: house.key, from, to, coveredDays: covered(from, to + HOUR), items: 0, horizons: [] };
   if (!cutoffs.length) return report;
 
-  const keys = (db.prepare('SELECT DISTINCT item_key AS k FROM sales_hour WHERE house_id = ?').all(house.id) as { k: string }[]).map((r) => r.k);
-  const salesQ = db.prepare('SELECT hour, sold, ambiguous, events FROM sales_hour WHERE house_id = ? AND item_key = ? ORDER BY hour');
-  const priceQ = db.prepare('SELECT hour, mv FROM item_hour WHERE house_id = ? AND item_key = ? AND mv IS NOT NULL ORDER BY hour');
-  const load = (key: string) => ({ sales: salesQ.all(house.id, key) as SaleHour[], prices: priceQ.all(house.id, key) as PricePoint[] });
-
+  const batches = batchCount(db, house.id);
   // Pass 1: the spread of real trends at each cutoff, from items with enough sales.
   const fits = new Map(cutoffs.map((c) => [c.t, TREND_ESTIMATORS.map(() => ({ slopes: [] as number[], ses: [] as number[] }))]));
   let done = 0;
-  for (const key of keys) {
+  for await (const [, { sales, prices }] of itemBatches(db, house.id, batches, yieldEvery)) {
     if (++done % yieldEvery === 0) await pause();
-    const { sales, prices } = load(key);
     for (const c of cutoffs) {
       const it = itemAt(sales, prices, c.t);
       if (!it || it.value <= 0 || it.events < SPREAD_MIN_EVENTS) continue;
@@ -434,9 +483,8 @@ async function backtestHouse(db: DB, house: { id: number; key: string }, o: type
   const maxDays = Math.max(...SALE_WINDOWS.map((w) => (w.kind === 'flat' ? w.days : w.maxDays)));
   const items = new Set<string>();
   done = 0;
-  for (const key of keys) {
+  for await (const [key, { sales, prices }] of itemBatches(db, house.id, batches, yieldEvery)) {
     if (++done % yieldEvery === 0) await pause();
-    const { sales, prices } = load(key);
     for (const c of cutoffs) {
       const it = itemAt(sales, prices, c.t);
       if (!it) continue;

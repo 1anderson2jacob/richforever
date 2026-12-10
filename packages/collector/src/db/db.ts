@@ -1,5 +1,6 @@
 // SQLite storage. Raw JSON is never kept: only per-item hourly stats (30 days), daily rollups
-// (forever), inferred sales, and the previous snapshot's listings for diffing.
+// (forever), inferred sales, and the previous snapshot's listings for diffing. The history
+// tables are keyed (house, time, item) since migration 4: read and write them by time range.
 
 import Database from 'better-sqlite3';
 import { mkdirSync } from 'node:fs';
@@ -7,7 +8,7 @@ import { dirname } from 'node:path';
 
 export type DB = Database.Database;
 
-const MIGRATIONS: string[] = [
+export const MIGRATIONS: string[] = [
   // 1: initial schema
   `
   CREATE TABLE house (
@@ -130,6 +131,65 @@ const MIGRATIONS: string[] = [
     skill_level INTEGER NOT NULL,
     fetched_at INTEGER NOT NULL
   );
+  `,
+  // 4: time-major keys for the history tables (10 Dec 2026). Keyed (house, item, time), each
+  // snapshot's ~22,000 rows landed on ~22,000 scattered pages, and the publish steps' time-range
+  // reads touched pages all over the table; on the VM's standard disk (about 22 random reads a
+  // second) a poll took 20-28 minutes, nearly all of it waiting on the disk. Keyed (house, time,
+  // item), a snapshot appends to the end (239 pages in the same test) and time ranges are
+  // contiguous. The old (house, time) indexes become the keys themselves. NOT INDEXED makes
+  // SQLite read each old table in its own order and sort, rather than walk it by time.
+  `
+  CREATE TABLE item_hour_new (
+    house_id INTEGER NOT NULL,
+    item_key TEXT NOT NULL,
+    hour INTEGER NOT NULL,
+    min_buyout INTEGER,
+    p10 INTEGER,
+    p25 INTEGER,
+    median INTEGER,
+    mv INTEGER,
+    qty INTEGER NOT NULL,
+    listings INTEGER NOT NULL,
+    PRIMARY KEY (house_id, hour, item_key)
+  ) WITHOUT ROWID;
+  INSERT INTO item_hour_new SELECT * FROM item_hour NOT INDEXED ORDER BY house_id, hour, item_key;
+  DROP TABLE item_hour;
+  ALTER TABLE item_hour_new RENAME TO item_hour;
+
+  CREATE TABLE sales_hour_new (
+    house_id INTEGER NOT NULL,
+    item_key TEXT NOT NULL,
+    hour INTEGER NOT NULL,
+    sold INTEGER NOT NULL,
+    ambiguous INTEGER NOT NULL,
+    events INTEGER NOT NULL,
+    PRIMARY KEY (house_id, hour, item_key)
+  ) WITHOUT ROWID;
+  INSERT INTO sales_hour_new SELECT * FROM sales_hour NOT INDEXED ORDER BY house_id, hour, item_key;
+  DROP TABLE sales_hour;
+  ALTER TABLE sales_hour_new RENAME TO sales_hour;
+
+  CREATE TABLE item_day_new (
+    house_id INTEGER NOT NULL,
+    item_key TEXT NOT NULL,
+    day INTEGER NOT NULL,
+    min_buyout INTEGER,
+    p10 INTEGER,
+    p25 INTEGER,
+    median INTEGER,
+    mv INTEGER,
+    qty INTEGER,
+    listings INTEGER,
+    samples INTEGER NOT NULL,
+    sold INTEGER NOT NULL,
+    ambiguous INTEGER NOT NULL,
+    events INTEGER NOT NULL,
+    PRIMARY KEY (house_id, day, item_key)
+  ) WITHOUT ROWID;
+  INSERT INTO item_day_new SELECT * FROM item_day NOT INDEXED ORDER BY house_id, day, item_key;
+  DROP TABLE item_day;
+  ALTER TABLE item_day_new RENAME TO item_day;
   `,
 ];
 

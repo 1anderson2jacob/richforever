@@ -170,3 +170,57 @@ describe('streaming parser', () => {
     await expect(streamAuctions(body, () => { throw new Error('boom'); })).rejects.toThrow('boom');
   });
 });
+
+describe('hourly retention', () => {
+  it('prunes old hourly rows of every house and keeps newer ones', async () => {
+    const { openDb } = await import('../src/db/db');
+    const { pruneHourly } = await import('../src/db/repo');
+    const db = openDb(':memory:');
+    const day = 86400;
+    const now = 100 * day;
+    for (const id of [1, 2]) {
+      db.prepare("INSERT INTO house (id, name, faction, area, key, updated_at) VALUES (?, 'H', 'alliance', 1, ?, 0)").run(id, `h${id}`);
+      for (const hour of [now - 31 * day, now - 29 * day]) {
+        db.prepare("INSERT INTO item_hour (house_id, item_key, hour, qty, listings) VALUES (?, '5', ?, 1, 1)").run(id, hour);
+        db.prepare("INSERT INTO sales_hour (house_id, item_key, hour, sold, ambiguous, events) VALUES (?, '5', ?, 1, 0, 1)").run(id, hour);
+      }
+    }
+    pruneHourly(db, now, 30);
+    for (const t of ['item_hour', 'sales_hour']) {
+      expect(db.prepare(`SELECT house_id, hour FROM ${t} ORDER BY house_id`).all()).toEqual([
+        { house_id: 1, hour: now - 29 * day },
+        { house_id: 2, hour: now - 29 * day },
+      ]);
+    }
+  });
+});
+
+describe('migration 4 (time-major history keys)', () => {
+  it('keeps every row and reorders the keys', async () => {
+    const Database = (await import('better-sqlite3')).default;
+    const { MIGRATIONS, migrate } = await import('../src/db/db');
+    const db = new Database(':memory:');
+    for (const m of MIGRATIONS.slice(0, 3)) db.exec(m);
+    db.pragma('user_version = 3');
+    for (const [key, hour] of [['9', 7200], ['5', 3600], ['5', 7200], ['9', 3600]] as const) {
+      db.prepare('INSERT INTO item_hour (house_id, item_key, hour, mv, qty, listings) VALUES (1, ?, ?, ?, 1, 1)').run(key, hour, hour + Number(key));
+      db.prepare('INSERT INTO sales_hour (house_id, item_key, hour, sold, ambiguous, events) VALUES (1, ?, ?, 2, 1, 1)').run(key, hour);
+      db.prepare('INSERT INTO item_day (house_id, item_key, day, samples, sold, ambiguous, events) VALUES (1, ?, ?, 1, 2, 1, 1)').run(key, hour);
+    }
+    migrate(db);
+    expect(db.pragma('user_version', { simple: true })).toBe(MIGRATIONS.length);
+    // A plain scan follows the key: hour first, then item.
+    expect(db.prepare('SELECT item_key, hour, mv FROM item_hour').all()).toEqual([
+      { item_key: '5', hour: 3600, mv: 3605 },
+      { item_key: '9', hour: 3600, mv: 3609 },
+      { item_key: '5', hour: 7200, mv: 7205 },
+      { item_key: '9', hour: 7200, mv: 7209 },
+    ]);
+    expect(db.prepare('SELECT item_key, hour FROM sales_hour').all().map((r: any) => `${r.hour}:${r.item_key}`)).toEqual(['3600:5', '3600:9', '7200:5', '7200:9']);
+    expect(db.prepare('SELECT item_key, day FROM item_day').all().map((r: any) => `${r.day}:${r.item_key}`)).toEqual(['3600:5', '3600:9', '7200:5', '7200:9']);
+    // Upserts still find the existing row through the reordered key.
+    db.prepare(`INSERT INTO sales_hour (house_id, item_key, hour, sold, ambiguous, events) VALUES (1, '5', 3600, 3, 0, 1)
+      ON CONFLICT (house_id, item_key, hour) DO UPDATE SET sold = sold + excluded.sold`).run();
+    expect(db.prepare("SELECT sold FROM sales_hour WHERE item_key = '5' AND hour = 3600").get()).toEqual({ sold: 5 });
+  });
+});

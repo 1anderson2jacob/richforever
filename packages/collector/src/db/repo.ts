@@ -77,7 +77,10 @@ export function writeSnapshot(db: DB, w: SnapshotWrite): void {
   })();
 }
 
-/** Recompute the daily rollup for the UTC day containing `t` from hourly rows. */
+/**
+ * Recompute the daily rollup for the UTC day containing `t` from hourly rows. The house list in
+ * each WHERE lets SQLite seek straight to the day in the (house, hour, item) keys.
+ */
 export function rollupDay(db: DB, t: number): void {
   const day = dayStart(t);
   const end = day + DAY;
@@ -88,9 +91,9 @@ export function rollupDay(db: DB, t: number): void {
       p.min_buyout, p.p10, p.p25, p.median, p.mv, p.qty, p.listings, COALESCE(p.samples, 0),
       COALESCE(s.sold, 0), COALESCE(s.ambiguous, 0), COALESCE(s.events, 0)
     FROM (
-      SELECT house_id, item_key FROM item_hour WHERE hour >= @day AND hour < @end
+      SELECT house_id, item_key FROM item_hour WHERE house_id IN (SELECT id FROM house) AND hour >= @day AND hour < @end
       UNION
-      SELECT house_id, item_key FROM sales_hour WHERE hour >= @day AND hour < @end
+      SELECT house_id, item_key FROM sales_hour WHERE house_id IN (SELECT id FROM house) AND hour >= @day AND hour < @end
     ) k
     LEFT JOIN (
       SELECT house_id, item_key,
@@ -102,26 +105,35 @@ export function rollupDay(db: DB, t: number): void {
         CAST(ROUND(AVG(qty)) AS INTEGER) AS qty,
         CAST(ROUND(AVG(listings)) AS INTEGER) AS listings,
         COUNT(*) AS samples
-      FROM item_hour WHERE hour >= @day AND hour < @end GROUP BY house_id, item_key
+      FROM item_hour WHERE house_id IN (SELECT id FROM house) AND hour >= @day AND hour < @end GROUP BY house_id, item_key
     ) p ON p.house_id = k.house_id AND p.item_key = k.item_key
     LEFT JOIN (
       SELECT house_id, item_key, SUM(sold) AS sold, SUM(ambiguous) AS ambiguous, SUM(events) AS events
-      FROM sales_hour WHERE hour >= @day AND hour < @end GROUP BY house_id, item_key
+      FROM sales_hour WHERE house_id IN (SELECT id FROM house) AND hour >= @day AND hour < @end GROUP BY house_id, item_key
     ) s ON s.house_id = k.house_id AND s.item_key = k.item_key`).run({ day, end });
 }
 
-/** Drop hourly rows older than the retention window (daily rollups are kept forever). */
+/**
+ * Drop hourly rows older than the retention window (daily rollups are kept forever). Per house,
+ * so the (house, hour, item) keys find the old rows directly: without the house, SQLite walked
+ * a whole index every publish (4.5 s on a fast SSD for 7 days of 3 houses, far longer on the
+ * VM's disk).
+ */
 export function pruneHourly(db: DB, now: number, retentionDays: number): void {
   const cutoff = hourStart(now) - retentionDays * DAY;
-  db.prepare('DELETE FROM item_hour WHERE hour < ?').run(cutoff);
-  db.prepare('DELETE FROM sales_hour WHERE hour < ?').run(cutoff);
+  const items = db.prepare('DELETE FROM item_hour WHERE house_id = ? AND hour < ?');
+  const sales = db.prepare('DELETE FROM sales_hour WHERE house_id = ? AND hour < ?');
+  for (const { id } of db.prepare('SELECT id FROM house').all() as { id: number }[]) {
+    items.run(id, cutoff);
+    sales.run(id, cutoff);
+  }
 }
 
 /** Item ids seen in recent hourly rows that have no static data yet. */
 export function itemIdsMissingStatic(db: DB, since: number, limit: number): number[] {
   const rows = db.prepare(`
     SELECT DISTINCT CAST(item_key AS INTEGER) AS id FROM item_hour
-    WHERE hour >= ? AND CAST(item_key AS INTEGER) NOT IN (SELECT item_id FROM static_item)
+    WHERE house_id IN (SELECT id FROM house) AND hour >= ? AND CAST(item_key AS INTEGER) NOT IN (SELECT item_id FROM static_item)
     LIMIT ?`).all(since, limit) as { id: number }[];
   return rows.map((r) => r.id);
 }

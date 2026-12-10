@@ -151,6 +151,7 @@ Houses are grouped by faction and ordered by id; area n of each faction gets the
 - `item_hour`: house, item key, hour, min buyout, p10/p25/median, market value, quantity, listing count. Prices are copper per unit, NULL when nothing had a buyout. Item key = item id, or `id:bonus.lists` (sorted) / `id:p<species>` where those change the item.
 - `sales_hour`: house, item key, hour, sold, ambiguous, events.
 - `item_day`: daily rollup of both, kept forever. Hourly rows kept 30 days.
+- **Time-major keys [impl]** (migration 4, 10 Dec 2026): `item_hour` and `sales_hour` are keyed (house, hour, item), `item_day` (house, day, item). Keyed by item first, each snapshot's ~22,000 rows landed on ~22,000 scattered pages and the publish steps' time-range reads touched pages all over the table; the VM's free standard disk manages about 22 random reads a second, so every poll with new data took 20–28 minutes, with the CPU idle and `vmstat` showing ~50% I/O wait (one of two CPUs blocked). Measured on a copy of the real database (7 days, 3 houses): one snapshot plus publish wrote 29,553 pages before, 617 after. Query these tables by time range (with the house, so the key is used); per-item reads scan a house in key order instead (the backtest batches items, a million price rows per batch). `poll done` logs milliseconds per step, and `snapshot stored` splits download, previous-state load and write.
 - `listing_state`: the previous snapshot's auctions per house and feed (id, item key, quantity, time left, first seen), gzip, used only for diffing; overwritten each run.
 - `static_item`: name, quality, vendor sell, purchase price, stackable.
 - `recipe` **[impl]**: API recipe id, profession, name, crafted item (0 if none), quantity, reagents (JSON). Refetched weekly in full (about 2,500 requests, under a minute) and replaced in one transaction; a failed or mis-shaped refresh keeps the stored set, logs, and retries a day later without halting price publishing.
@@ -204,7 +205,7 @@ Every response is validated with zod. More than 1% of auctions in a snapshot fai
 
 ## Data file
 
-Each run the collector writes `ForeverAHData.lua`, a plain Lua file the addon loads at login. It holds only the houses in `PUBLISH_HOUSES` plus the Blackwater house of each of their rulesets, and only items with a market in the last 14 days, to keep it small (target under 3 MB; ~60k item rows is about 3.3 MB).
+Each run the collector writes `ForeverAHData.lua`, a plain Lua file the addon loads at login. It holds only the houses in `PUBLISH_HOUSES` plus the Blackwater house of each of their rulesets, and only items with a market in the last 14 days (~60k item rows is about 3.3 MB). Size is not a concern (the user, 10 Dec 2026: many times larger is fine), so the collector no longer warns past 3 MB; Lua's per-function constant limit still applies (`chunkedFill`). **[impl]**
 
 Logical content (the JSON form at `/v1/data.json` is exactly this):
 

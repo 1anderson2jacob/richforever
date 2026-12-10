@@ -237,7 +237,8 @@ describe('Collector end to end', () => {
     await collector.pollOnce();
     now += 1200; // next poll, no new snapshot
     const r = await collector.pollOnce();
-    expect(r).toEqual({ updated: 0, published: false });
+    expect(r).toMatchObject({ updated: 0, published: false });
+    expect(r.steps.feeds).toBeGreaterThanOrEqual(0);
   });
 
   it('halts publishing when a snapshot does not match the expected shape', async () => {
