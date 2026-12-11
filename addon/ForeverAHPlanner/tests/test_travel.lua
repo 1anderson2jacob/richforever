@@ -237,7 +237,7 @@ return function(t)
         return list
     end
 
-    t.it("names a nearby vendor and bank, and leaves the steps where they are", function()
+    t.it("gives a nearby vendor and bank their own trips", function()
         local ns = t.fresh()
         local plan = { minutes = 10, steps = {
             { index = 1, type = "collect", where = "bank", depends = {} },
@@ -246,12 +246,12 @@ return function(t)
             { index = 4, type = "craft", where = "any", depends = { 1, 3 } },
         } }
         ns.Travel.PlaceSteps(partB(), plan)
-        -- The bank gets its own trip even this close (the user, 7 Dec 2026); the vendor by the AH
-        -- is only named.
-        t.eq(types(plan), { "travel:bank*@SW bank", "collect:bank@SW bank", "travel:own", "vendorbuy:vendor@Thread",
-            "craft:any" })
-        t.eq(plan.steps[4].npc, "Thread")
-        t.eq(plan.steps[5].depends, { 2, 4 })
+        -- The bank gets its own trip even this close (the user, 7 Dec 2026), and so does a vendor by
+        -- the AH (11 Dec 2026: one half a city away was only named on its step).
+        t.eq(types(plan), { "travel:bank*@SW bank", "collect:bank@SW bank", "travel:own", "travel:vendor*@Thread",
+            "vendorbuy:vendor@Thread", "craft:any" })
+        t.eq(plan.steps[5].npc, "Thread")
+        t.eq(plan.steps[6].depends, { 2, 5 })
     end)
 
     t.it("adds a trip to a vendor further away, and one back to an AH after it", function()

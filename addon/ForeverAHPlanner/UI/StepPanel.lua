@@ -164,6 +164,16 @@ local function announce(step, force)
     end
 end
 
+--- Link the step's item where a shift-click on an item would (Compat.InsertLink: chat, the box
+--- you're typing in, the AH's search); a Train step's recipe spell.
+local function linkStep(step)
+    if step and step.itemId then
+        Compat.InsertItemLink(step.itemId)
+    elseif step and step.type == "train" and step.spellId then
+        Compat.InsertLink(Compat.SpellLink(step.spellId))
+    end
+end
+
 --- Show the step's item in the auction window (its listings, as if you'd clicked it in the
 --- search results); the live check runs when they load.
 local function showInAH(step)
@@ -617,12 +627,13 @@ local function messageLines(run, step, current)
         lines[#lines + 1] = Style.Gray(string.format("Done when your %s maximum reaches %d.",
             Style.ProfessionName(step.skillLine), step.to))
     elseif step.type == "train" then
-        lines[#lines + 1] = string.format("Talk to your %s trainer and train it.", Style.ProfessionName(step.skillLine))
+        lines[#lines + 1] = step.named and string.format("Talk to %s and train it.", Style.NpcPlace(step))
+            or string.format("Talk to your %s trainer and train it.", Style.ProfessionName(step.skillLine))
         if step.perDay then
             lines[#lines + 1] = Style.Gray(Style.PaybackText(step))
         end
     elseif step.type == "learn" then
-        lines[#lines + 1] = "Take the recipe from your mailbox, then right-click it in your bags."
+        lines[#lines + 1] = Style.LearnHow(step)
         if step.perDay then
             lines[#lines + 1] = Style.Gray(Style.PaybackText(step))
         end
@@ -783,7 +794,12 @@ local function planView()
             or ("Your " .. Style.ProfessionName(step.skillLine) .. " trainer")
     elseif step.type == "learn" or step.type == "train" then
         view.icon = step.itemId
-        view.head = Style.Action(step.type) .. " " .. Style.RecipeName(step.spellId, step.type == "learn" and step.itemId or nil)
+        -- A link, like other steps' items, so a click puts it in chat or the box you're typing in
+        -- (the AH's search): the recipe item to learn from, or a trainer's recipe spell.
+        local link = step.type == "learn" and step.itemId and Compat.ItemLink(step.itemId)
+            or step.type == "train" and step.spellId and Compat.SpellLink(step.spellId)
+        view.head = Style.Action(step.type) .. " "
+            .. (link or Style.RecipeName(step.spellId, step.type == "learn" and step.itemId or nil))
         view.sub = step.type == "learn" and SUBS.learn or Style.NpcPlace(step)
             or ("Your " .. Style.ProfessionName(step.skillLine) .. " trainer")
     else
@@ -910,7 +926,7 @@ local function listRow(i)
     row:SetScript("OnLeave", Compat.HideTooltip)
     row:SetScript("OnClick", function(self)
         if self.itemId and Compat.ShiftDown() then
-            Compat.InsertLink(Compat.ItemLink(self.itemId))
+            Compat.InsertItemLink(self.itemId)
         end
     end)
     frame.listRows[i] = row
@@ -928,6 +944,15 @@ render = function()
     iconItemId = type(v.icon) == "number" and v.icon or nil
     frame.icon.tex:SetTexture(iconItemId and Compat.ItemIcon(v.icon) or v.icon)
     frame.head:SetText(v.head)
+    -- The headline's button covers its text, only when the step has something to link.
+    local linkable = iconItemId or (shownStep() and shownStep().type == "train")
+    frame.headButton:SetWidth(math.max(1, math.min(frame.head.GetStringWidth and frame.head:GetStringWidth() or 0,
+        WIDTH - 72)))
+    if linkable then
+        frame.headButton:Show()
+    else
+        frame.headButton:Hide()
+    end
     frame.sub:SetText(v.sub ~= "" and Style.Gray(v.sub) or "")
     for i, fig in ipairs(frame.figures) do
         fig.label:SetText(v.figures[i] and Style.Gray(v.figures[i][1]) or "")
@@ -1167,14 +1192,22 @@ local function create()
         if iconItemId then
             -- The item's own tooltip, then what a click does.
             Compat.ShowTooltip(self, iconItemId, { Style.Gray(ahOpen and "Click: show its listings in the auction window."
-                or "At the AH, click to show its listings.") })
+                or "At the AH, click to show its listings."),
+                Style.Gray("Shift-click: link it (chat, the box you're typing in, or the AH's search).") })
         else
             Compat.ShowTooltip(self, nil, { StepPanel.Title(), StepPanel.View().head }) -- a trip, or no plan
         end
     end)
     icon:SetScript("OnLeave", Compat.HideTooltip)
     icon:SetScript("OnClick", function()
-        showInAH((shownStep()))
+        local step = shownStep()
+        -- Shift-click links the item, as on an item in your bags (11 Dec 2026, the user: shift-
+        -- clicking the recipe's icon never linked it; the icon only showed its listings).
+        if Compat.ShiftDown() then
+            linkStep(step)
+            return
+        end
+        showInAH(step)
     end)
     f.icon = icon
 
@@ -1184,6 +1217,26 @@ local function create()
     head:SetJustifyH("LEFT")
     head:SetWordWrap(false)
     f.head = head
+    -- A button over the headline (sized to its text in render): a click, Shift or not, links the
+    -- step's item; hovering shows the item. The headline's own hyperlink (below) never got its
+    -- clicks in game (11 Dec 2026, the user: shift-clicking [Recipe: Elixir of Minor Agility] in
+    -- the title never linked it, the icon did), likely as the panel takes the mouse for dragging.
+    local headButton = CreateFrame("Button", nil, f)
+    headButton:SetPoint("TOPLEFT", head, "TOPLEFT", 0, 2)
+    headButton:SetSize(WIDTH - 72, 20)
+    headButton:SetScript("OnClick", function()
+        linkStep((shownStep()))
+    end)
+    headButton:SetScript("OnEnter", function(self)
+        if iconItemId then
+            Compat.ShowTooltip(self, iconItemId, { Style.Gray("Click: link it (chat, the box you're typing in,"
+                .. " or the AH's search).") })
+        else
+            Compat.ShowTooltip(self, nil, { StepPanel.Title(), Style.Gray("Click: link its recipe in chat.") })
+        end
+    end)
+    headButton:SetScript("OnLeave", Compat.HideTooltip)
+    f.headButton = headButton
     -- The item name in the headline is its link: click it to put the link where a shift-click
     -- would (the chat box you're typing in, a search box), as with items in your bags.
     if f.SetHyperlinksEnabled then
@@ -1582,11 +1635,56 @@ function handlers.AUCTION_HOUSE_CLOSED()
     end
 end
 
+--- What the steps after trip `step` buy from a vendor, up to the next trip: { itemId, ... }.
+local function tripItems(run, step)
+    local items = {}
+    for i = step.index + 1, #run.steps do
+        local s = run.steps[i]
+        if s.type == "travel" then
+            break
+        elseif s.type == "vendorbuy" or (s.type == "rank" and s.where == "vendor") then
+            items[#items + 1] = s.itemId
+        end
+    end
+    return items
+end
+
+local wrongVendorSaid = false -- once per merchant visit
+
+--- Whether the open merchant is the one a vendor trip leads to: it sells an item the steps
+--- after the trip buy there (11 Dec 2026, the user: another cooking vendor than the plan's
+--- finished the trip to it). Nil while its goods haven't loaded (MERCHANT_UPDATE asks again);
+--- a trip whose steps buy nothing here (or a merchant whose goods can't be read) counts any vendor.
+local function rightVendor(run, step)
+    local wanted = tripItems(run, step)
+    if #wanted == 0 then
+        return true
+    end
+    local sells = Compat.MerchantItems()
+    if not sells then
+        return true
+    elseif not next(sells) then
+        return nil
+    end
+    for _, id in ipairs(wanted) do
+        if sells[id] then
+            return true
+        end
+    end
+    if not wrongVendorSaid then
+        wrongVendorSaid = true
+        Compat.Print(string.format("This vendor doesn't sell %s. The plan's is %s.", Style.ItemText(wanted[1], true),
+            step.npc and (step.npc .. (step.place and (" in " .. step.place) or "")) or "another vendor"))
+    end
+    return false
+end
+
 --- A trip to a vendor, trainer or bank (location-aware planning, Part B) is done when you open
---- one of that kind there.
+--- one of that kind there; a vendor trip, when it's the vendor that sells what comes next.
 local function arriveAt(kind)
     local step, run = currentStep()
-    if step and step.type == "travel" and step.detour and step.where == kind then
+    if step and step.type == "travel" and step.detour and step.where == kind
+        and (kind ~= "vendor" or rightVendor(run, step)) then
         ns.Run.Complete(run, step)
         advanced()
         -- advanced() doesn't redraw the panel (7 Dec 2026: the bank trip looked unfinished
@@ -1596,10 +1694,17 @@ local function arriveAt(kind)
 end
 
 function handlers.MERCHANT_SHOW()
-    merchantOpen = true
+    merchantOpen, wrongVendorSaid = true, false
     arriveAt("vendor")
     rebase((currentStep()))
     render()
+end
+
+--- A merchant's goods can load after it opens: check the trip again then.
+function handlers.MERCHANT_UPDATE()
+    if merchantOpen then
+        arriveAt("vendor")
+    end
 end
 
 function handlers.TRAINER_SHOW()
@@ -1801,6 +1906,8 @@ function handlers.GET_ITEM_INFO_RECEIVED(itemId)
             Compat.Print("Item: " .. link)
             render()
         end
+    elseif step and step.itemId == itemId and frame and frame:IsShown() then
+        render() -- its name in the headline becomes its link
     end
 end
 

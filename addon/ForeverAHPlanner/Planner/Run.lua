@@ -12,7 +12,9 @@ local COPY = { "type", "where", "key", "itemId", "qty", "price", "minPrice", "va
     "back", "place", "minutes", "estimated", "placeId", "npc", "detour",
     "risk", "spellId", "perCraft", "makes", "cooldown", "reagents", "items", "reagent", "recurring", "readyAt",
     "teaches", "level", "perDay", "payback", "skillLine", "from", "to", "segments", "tier", "how", "costKnown", "rank",
-    "castNo", "casts", "later" }
+    "castNo", "casts", "later",
+    -- Recipe sources (11 Dec 2026): a named NPC, an untimed trip, list prices, stock, a held recipe.
+    "named", "unknown", "listed", "limited", "held", "zone", "bought" }
 
 --- Start following `plan` (from Plans.BuildAll). Only plain data is kept, for SavedVariables.
 function Run.New(plan, now)

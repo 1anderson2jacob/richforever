@@ -209,7 +209,10 @@ end
 --- when the plan was made), or for a Blackwater trip it couldn't time, the settings tab's round
 --- trip (`roundTrip`, minutes). Nil when there's nothing to say.
 function Style.TravelTime(step, roundTrip)
-    if step.detour and step.unknown and step.npc then
+    if step.detour and step.unknown and step.npc and step.minutes then
+        return string.format("about %d min to the zone; their spot isn't recorded yet",
+            math.max(1, math.floor(step.minutes + 0.5)))
+    elseif step.detour and step.unknown and step.npc then
         return "travel time not known: once you've talked to them, plans know where"
     elseif step.detour and not step.place then
         return "not recorded yet: talk to the trainer once and plans will know where"
@@ -223,6 +226,21 @@ function Style.TravelTime(step, roundTrip)
         return "Booty Bay, Gadgetzan or Everlook" .. (trip and ("; " .. trip) or "")
     end
     return nil
+end
+
+--- How to learn a Learn step's recipe, from where its recipe item is: only AH purchases come by
+--- mail (11 Dec 2026, the user: a recipe bought from Kendor Kabonka said to take it from the
+--- mailbox). Steps saved before `bought` were AH ones.
+function Style.LearnHow(step)
+    if step.held and step.held ~= "bags" then
+        return string.format("You have it (%s): take it out, then right-click it in your bags.",
+            Style.CollectPlace(step.held))
+    elseif step.held then
+        return "You have it: right-click it in your bags."
+    elseif step.bought == "vendor" then
+        return "Right-click the recipe in your bags."
+    end
+    return "Take the recipe from your mailbox, then right-click it in your bags."
 end
 
 --- A recipe's name: its spell's ("Transmute: Arcanite"), else the item that teaches it.

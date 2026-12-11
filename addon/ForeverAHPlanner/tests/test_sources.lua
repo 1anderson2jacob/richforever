@@ -92,7 +92,7 @@ return function(t)
         t.eq({ buy.itemId, buy.price, buy.teaches, buy.npc, buy.place, buy.listed }, { 12958, 50000, 17187,
             "Alchemist Pestlezugg", "Tanaris", true })
         t.truthy(buy.payback > 0)
-        t.eq({ learn.spellId, learn.depends }, { 17187, { 2 } })
+        t.eq({ learn.spellId, learn.depends, learn.bought }, { 17187, { 2 }, "vendor" })
         -- Recorded there: the trip is to the merchant you saw, and named by it.
         local places = { merchant = { { npc = "Alchemist Pestlezugg", name = "Gadgetzan", map = 1446, x = 0.5, y = 0.5,
             items = { [12958] = 45000 } } } }
@@ -106,6 +106,56 @@ return function(t)
             end
         end
         t.eq({ vendorStep.price, vendorStep.npc, vendorStep.place, unknownTrip }, { 45000, "Alchemist Pestlezugg", "Gadgetzan", false })
+    end)
+
+    t.it("visits vendors nearest first, timing trips to NPCs not recorded to their zone's middle", function()
+        local ns, data = t.fresh()
+        -- Two vendor recipes: the potion (quicker payback, so first by payback) from a vendor in
+        -- Tanaris, far away; Arcanite from Kendor in Stormwind, where you stand.
+        data.recipeSources["2330"] = { learn = 1, item = 99001,
+            vendors = { { npc = "Alchemist Pestlezugg", zone = "Tanaris", price = 100 } } }
+        data.recipeSources["17187"].vendors = { { npc = "Kendor Kabonka", zone = "Stormwind City", price = 50000 } }
+        local maps = { ["Stormwind City"] = 1453, Tanaris = 1446 }
+        local function minutes(from, to)
+            local a = from and from.map or 1453 -- you stand in Stormwind
+            return a == to.map and 1 or 30
+        end
+        local e = env(data, { professions = { [171] = 280 }, paybackDays = 14,
+            travel = { places = {}, here = {}, between = {}, estimate = minutes },
+            zonePlace = function(zone) return maps[zone] and { map = maps[zone], x = 0.5, y = 0.5, name = zone } end })
+        local invest = ns.Plans.BuildAll(e).invest
+        local trips = {}
+        for _, st in ipairs(invest.steps) do
+            if st.type == "travel" and st.detour then
+                trips[#trips + 1] = { st.npc, st.minutes, st.zone }
+            end
+        end
+        t.eq(trips, { { "Kendor Kabonka", 1, true }, { "Alchemist Pestlezugg", 30, true } })
+        t.truthy(invest.minutes >= 31, "the trips count toward your time")
+    end)
+
+    t.it("orders whole stops nearest first: a recorded vendor beside you before the AH", function()
+        local ns, data = t.fresh()
+        -- Arcanite from the AH; the potion's recipe from Kendor, recorded beside you in Stormwind.
+        data.recipeSources = nil
+        data.recipeItems["99001"] = { 2330, 1 }
+        local kendor = { npc = "Kendor Kabonka", name = "Stormwind City", map = 1453, x = 0.50, y = 0.50,
+            items = { [99001] = 100 } }
+        local ah = { id = "ah1", side = "own", map = 1453, x = 0.60, y = 0.70, name = "Stormwind City" }
+        local function minutes(from, to)
+            if not from then
+                return to == kendor and 0.2 or 2 -- you stand by Kendor
+            end
+            return 1
+        end
+        local e = env(data, { professions = { [171] = 280 }, paybackDays = 14, merchants = { kendor },
+            places = { merchant = { kendor } },
+            travel = { places = { ah }, here = { ah1 = 2 }, between = {}, estimate = minutes } })
+        local kinds = {}
+        for _, st in ipairs(ns.Plans.BuildAll(e).invest.steps) do
+            kinds[#kinds + 1] = st.type .. (st.npc and (":" .. st.npc) or "")
+        end
+        t.eq(kinds, { "travel:Kendor Kabonka", "vendorbuy:Kendor Kabonka", "learn", "travel", "buy", "learn" })
     end)
 
     t.it("plans train a recipe at a trainer's list price, and learn one you hold without buying it", function()
@@ -124,6 +174,19 @@ return function(t)
             held = held })).invest
         t.eq(#invest.steps, 1)
         t.eq({ invest.steps[1].type, invest.steps[1].held, invest.steps[1].depends }, { "learn", "bags", {} })
+    end)
+
+    t.it("a followed plan keeps the steps' recipe-source details", function()
+        local ns = t.fresh()
+        local run = ns.Run.New({ kind = "invest", title = "Investments", steps = {
+            { index = 1, type = "travel", where = "vendor", detour = true, npc = "Alchemist Pestlezugg", place = "Tanaris",
+                unknown = true, gold = 0 },
+            { index = 2, type = "vendorbuy", where = "vendor", itemId = 12958, qty = 1, price = 50000, named = true,
+                listed = true, limited = true, gold = -50000 },
+            { index = 3, type = "learn", where = "bags", itemId = 12958, qty = 1, spellId = 17187, held = "bank", gold = 0 },
+        } }, 0)
+        t.eq({ run.steps[1].unknown, run.steps[2].named, run.steps[2].listed, run.steps[2].limited, run.steps[3].held },
+            { true, true, true, true, "bank" })
     end)
 
     t.it("describes a recipe's sources: trainers, vendors of your faction, quests, likeliest drops", function()

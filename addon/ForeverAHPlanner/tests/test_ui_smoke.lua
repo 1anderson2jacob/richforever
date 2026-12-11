@@ -352,6 +352,8 @@ return function(t)
                 return false
             end,
             OpenChat = function(text) world.chatOpened = text end,
+            -- The chat box you're typing in (world.typing), or nil.
+            GetActiveWindow = function() return world.typing and {} or nil end,
         }
         IsShiftKeyDown = function() return world.shift == true end
         Minimap = stub("Minimap")
@@ -1652,7 +1654,18 @@ return function(t)
         icon.scripts.OnClick(icon)
         t.eq(world.shown, { browse = { itemID = 4338, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } })
         icon.scripts.OnEnter(icon)
-        t.truthy(plain(GameTooltip.lines[#GameTooltip.lines]):find("Click: show its listings"))
+        local tip = plain(table.concat(GameTooltip.lines, " "))
+        t.truthy(tip:find("Click: show its listings") and tip:find("Shift%-click: link it"), tip)
+        -- Shift-click links it instead (11 Dec 2026: the icon only ever showed listings): at the AH,
+        -- into its search box; typing in chat, into chat.
+        world.shown, world.searchText, world.shift = nil, nil, true
+        AuctionHouseFrame.IsShown = function() return true end
+        icon.scripts.OnClick(icon)
+        t.eq({ world.searchText, world.shown }, { "Mageweave Cloth", nil })
+        world.typing, world.inserted = true, nil
+        icon.scripts.OnClick(icon)
+        t.truthy(world.inserted and world.inserted:find("|Hitem:4338", 1, true), tostring(world.inserted))
+        world.typing, world.shift, world.searchText = false, false, nil
         -- Key info not loaded yet: shown once it arrives.
         world.shown, world.keyInfoMissing = nil, true
         t.eq(menu("Show in the AH").enabled, true)
@@ -1682,10 +1695,19 @@ return function(t)
         ns.StepPanel.ShowStep(buy.index)
         local panel = find("Frame", function(f) return f.name == "ForeverAHPlannerStep" end)
         t.truthy(panel.head.text:find("|Hitem:4338", 1, true), "the headline holds the item's link")
+        -- In game the headline's hyperlink never got the click (11 Dec 2026): a button over the
+        -- headline links the step's item, plain click or Shift.
+        local headButton = rawget(panel, "headButton")
+        world.typing, world.inserted = true, nil
+        headButton.scripts.OnClick(headButton)
+        t.truthy(world.inserted and world.inserted:find("|Hitem:4338", 1, true), tostring(world.inserted))
+        headButton.scripts.OnEnter(headButton)
+        t.truthy(plain(table.concat(GameTooltip.lines, " ")):find("Click: link it"))
         world.typing = true
         panel.scripts.OnHyperlinkClick(panel, "item:4338", MAGEWEAVE, "LeftButton")
         t.eq(world.inserted, MAGEWEAVE)
         world.typing = false
+        AuctionHouseFrame.IsShown = function() return false end -- away from the AH
         panel.scripts.OnHyperlinkClick(panel, "item:4338", MAGEWEAVE, "LeftButton")
         t.eq(world.chatOpened, MAGEWEAVE, "no box to take it: chat opens with it")
         panel.scripts.OnHyperlinkEnter(panel, "item:4338")
@@ -1910,8 +1932,19 @@ return function(t)
         t.eq({ trip.type, trip.where, trip.npc }, { "travel", "vendor", "Gerrig" })
         t.truthy(panelText():find("Done when you open a vendor's goods there"), panelText())
         t.truthy(not panelText():find("auctioneer"), "not the AH's wording")
-        world.npcName = "Gerrig"
+        -- Another vendor (no vials) doesn't finish it, and says whose it is (11 Dec 2026: a
+        -- different cooking vendor than the plan's finished the trip).
+        world.npcName, world.merchant = "Someone Else", { { 2320, 10, 1 } }
         fire("MERCHANT_SHOW")
+        t.eq(trip.status, "todo")
+        t.truthy(chatHas(chat, "This vendor doesn't sell .*%. The plan's is Gerrig in Ironforge%."))
+        fire("MERCHANT_CLOSED")
+        -- Gerrig, whose goods load after the window opens: done once they have.
+        world.npcName, world.merchant = "Gerrig", nil
+        fire("MERCHANT_SHOW")
+        t.eq(trip.status, "todo", "goods not loaded yet")
+        world.merchant = { { 3371, 20, 5 }, { 2320, 10, 1 } }
+        fire("MERCHANT_UPDATE")
         t.eq(trip.status, "done")
         t.eq(ns.Run.Current(run, GetServerTime()).type, "vendorbuy")
         -- A bank trip finishes on opening the bank, and the panel shows the next step at once
@@ -2140,6 +2173,41 @@ return function(t)
         local tip = plain(table.concat(GameTooltip.lines, " "))
         t.truthy(tip:find("its list price: reputation may lower it"), tip)
         t.truthy(tip:find("Where it's learned:"), tip)
+        -- Bought from a vendor, the recipe is in your bags, not the mailbox (11 Dec 2026).
+        local learn = rowWith(planRows(), "Learn.*Transmute: Arcanite")
+        learn.row.scripts.OnEnter(learn.row)
+        tip = plain(table.concat(GameTooltip.lines, " "))
+        t.truthy(tip:find("Right%-click the recipe in your bags%.") and not tip:find("mailbox"), tip)
+        -- Shift-click links the recipe into the box you're typing in (the AH's search), even one
+        -- the client hasn't loaded yet: asked for, then linked once it has (11 Dec 2026).
+        local RECIPE = "|cffffffff|Hitem:12958::::::::60:::::::::|h[Recipe: Transmute Arcanite]|h|r"
+        local asked, getInfo = 0, C_Item.GetItemInfo
+        C_Item.GetItemInfo = function(id)
+            if id == 12958 then
+                asked = asked + 1
+                return asked > 2 and "Recipe: Transmute Arcanite" or nil, asked > 2 and RECIPE or nil
+            end
+            return getInfo(id)
+        end
+        world.typing, world.inserted, world.shift = true, nil, true
+        learn.row.scripts.OnClick(learn.row)
+        t.eq(world.inserted, RECIPE)
+        -- At the AH, not typing in chat: the addon puts its name in the AH's search box itself
+        -- (the client's handler didn't, in game), on the Buy tab.
+        local shown, mode = AuctionHouseFrame.IsShown, nil
+        AuctionHouseFrame.IsShown = function() return true end
+        AuctionHouseFrame.GetDisplayMode = function() return AuctionHouseFrameDisplayMode.CommoditiesSell end
+        AuctionHouseFrame.SetDisplayMode = function(_, m) mode = m end
+        world.typing, world.inserted, world.searchText = false, nil, nil
+        learn.row.scripts.OnClick(learn.row)
+        t.eq({ world.searchText, world.inserted, mode }, { "Recipe: Transmute Arcanite", nil, AuctionHouseFrameDisplayMode.Buy })
+        -- Typing in chat at the AH: the link goes to chat.
+        world.typing, world.searchText = true, nil
+        learn.row.scripts.OnClick(learn.row)
+        t.eq({ world.inserted, world.searchText }, { RECIPE, nil })
+        world.shift = false
+        AuctionHouseFrame.IsShown = shown
+        C_Item.GetItemInfo = getInfo
     end)
 
     t.it("investments: the tab, buying a recipe, learning it, then crafting with it", function()

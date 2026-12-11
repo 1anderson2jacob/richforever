@@ -531,23 +531,79 @@ function Compat.ShowInAuctionHouse(itemId, exact, price)
     return "searched"
 end
 
---- Put an item link where a shift-click on an item would: the chat box you're typing in, the
---- macro editor, the professions or auction house search box (ChatFrameUtil.InsertLink, the
---- client's own handler). With no box to take it, chat opens with the link in it. Returns
---- "inserted", "chat", or nil.
+--- With the auction window open: put a link's item name in the Buy tab's search box (switching
+--- to the Buy tab from a Sell one), as AuctionHouseFrame:SetSearchText does for "Show in the AH".
+--- Returns "search", or nil (no window, not an item link, or the window refused).
+local function auctionSearch(link)
+    local f = AuctionHouseFrame
+    local itemId = tonumber(string.match(link, "|Hitem:(%d+)"))
+    if not (itemId and f and f:IsShown() and f.SetSearchText) then
+        return nil
+    end
+    local name = Compat.ItemName(itemId) or string.match(link, "|h%[(.-)%]|h")
+    if not name then
+        return nil
+    end
+    local buy = AuctionHouseFrameDisplayMode and AuctionHouseFrameDisplayMode.Buy
+    if buy and f.SetDisplayMode and not (f.GetDisplayMode and f:GetDisplayMode() == buy) then
+        pcall(f.SetDisplayMode, f, buy)
+    end
+    local ok, set = pcall(f.SetSearchText, f, name)
+    return ok and set ~= false and "search" or nil
+end
+
+--- Put an item link where a shift-click on an item would. Typing in chat: there
+--- (ChatFrameUtil.InsertLink, the client's own handler, which also fills the macro editor and
+--- the professions search). Else with the auction window open: its search box (11 Dec 2026, the
+--- user: a recipe shift-clicked from the step panel didn't reach the AH search; the addon now
+--- fills it itself). Else chat opens with the link. Returns "inserted", "search", "chat", or nil.
 function Compat.InsertLink(link)
     if type(link) ~= "string" then
         return nil
     end
     local util = ChatFrameUtil
-    if util and util.InsertLink then
+    local chatting = util and util.GetActiveWindow and util.GetActiveWindow()
+    local result
+    if not chatting then
+        result = auctionSearch(link)
+    end
+    if not result and util and util.InsertLink then
         local ok, taken = pcall(util.InsertLink, link)
         if ok and taken then
-            return "inserted"
+            result = "inserted"
+        elseif util.OpenChat and pcall(util.OpenChat, link) then
+            result = "chat"
         end
-        if util.OpenChat and pcall(util.OpenChat, link) then
-            return "chat"
-        end
+    end
+    if ns.debug then
+        Compat.Print(string.format("|cff9d9d9ddebug:|r link %s: %s (typing in chat: %s, AH open: %s)", link,
+            tostring(result), tostring(chatting ~= nil and chatting ~= false),
+            tostring(AuctionHouseFrame ~= nil and AuctionHouseFrame:IsShown() == true)))
+    end
+    return result
+end
+
+--- Put an item's link where a shift-click from your bags would (Compat.InsertLink). An item the
+--- client hasn't loaded has no link yet: it's asked for, and tried again for a few seconds
+--- (11 Dec 2026, the user: shift-clicking a recipe did nothing, while items seen this session
+--- worked).
+function Compat.InsertItemLink(itemId, tries)
+    local link = Compat.ItemLink(itemId)
+    if link then
+        return Compat.InsertLink(link)
+    end
+    tries = tries or 15
+    if tries > 0 then
+        Compat.After(0.2, function() Compat.InsertItemLink(itemId, tries - 1) end)
+    end
+    return nil
+end
+
+--- A spell's chat link (a recipe taught by a trainer), or nil.
+function Compat.SpellLink(spellId)
+    if C_Spell and C_Spell.GetSpellLink then
+        local ok, link = pcall(C_Spell.GetSpellLink, spellId)
+        return ok and type(link) == "string" and link or nil
     end
     return nil
 end
@@ -834,6 +890,31 @@ function Compat.PlayerPosition()
     local info = C_Map.GetMapInfo and C_Map.GetMapInfo(map)
     local sub = GetSubZoneText and plain(GetSubZoneText()) or nil
     return { map = map, x = x, y = y, name = info and info.name or nil, sub = sub ~= "" and sub or nil }
+end
+
+--- A zone's map id from its name ("Tanaris" -> 1446), from the client's map list (every map
+--- under Azeroth, else under the two continents), built once. Zones win over other maps of the
+--- same name. Nil when not found. Recipe sources name an NPC's zone only, so a trip to one you
+--- haven't recorded is timed to the zone's middle (11 Dec 2026).
+local zoneIndex
+function Compat.ZoneMapId(name)
+    if not (name and C_Map and C_Map.GetMapChildrenInfo) then
+        return nil
+    end
+    if not zoneIndex then
+        zoneIndex = {}
+        local kinds = {}
+        for _, root in ipairs({ 947, 1414, 1415 }) do -- Azeroth; Kalimdor, Eastern Kingdoms
+            local ok, list = pcall(C_Map.GetMapChildrenInfo, root, nil, true)
+            for _, m in ipairs(ok and type(list) == "table" and list or {}) do
+                local n = plain(m.name)
+                if type(n) == "string" and m.mapID and (not zoneIndex[n] or (m.mapType == 3 and kinds[n] ~= 3)) then
+                    zoneIndex[n], kinds[n] = m.mapID, m.mapType
+                end
+            end
+        end
+    end
+    return zoneIndex[name]
 end
 
 --- The NPC you're talking to (a merchant, trainer, auctioneer), or nil (none, or its name is a

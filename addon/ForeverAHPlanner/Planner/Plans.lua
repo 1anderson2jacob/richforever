@@ -795,11 +795,14 @@ function Plans.RecipeVendorStep(l, risk)
 end
 
 --- A Learn step: use recipe item of learn entry `l`, after `depends` (its buy); `held`: where a
---- recipe item you already have is ("bags", "bank", "mail", "warband").
+--- recipe item you already have is ("bags", "bank", "mail", "warband"); `bought`: "ah" (it comes
+--- by mail) or "vendor" (straight into your bags).
 function Plans.LearnStep(l, depends)
+    local held = l.how == "held"
     return { type = "learn", where = "bags", key = l.key, itemId = l.itemId, qty = 1, spellId = l.spellId,
         level = l.level, perDay = l.perDay, payback = l.payback, gold = 0,
-        held = l.how == "held" and (l.held or "bags") or nil, depends = depends }
+        held = held and (l.held or "bags") or nil, bought = not held and (l.how == "vendor" and "vendor" or "ah") or nil,
+        depends = depends }
 end
 
 Plans.LEVEL_BUY_STRETCH = 1.25 -- the most to pay for a leveling reagent: its value plus a quarter
@@ -905,20 +908,25 @@ end
 --- each recipe and what leveling needs; learn the recipes once out of the mailbox; buy vendor
 --- reagents; then for each leveling bundle, level (learning recipes on the way) and learn what
 --- it unlocks. Crafting with them is left to the other plans, which use what you know.
-local function investSteps(plan)
+local function investSteps(plan, env)
     local steps = {}
     local function add(step)
         steps[#steps + 1] = step
         step.index = #steps
         return step.index
     end
-    local fromAH, bundles = {}, {}
+    -- Stops (11 Dec 2026, the user: next to Kendor Kabonka, the plan bought his recipe at step 8,
+    -- after the AH): each trainer, the AH visit (its recipes, ranks' books and leveling reagents,
+    -- then learning its recipes), each vendor, ordered nearest first from where you stand when
+    -- travel can be estimated (Travel.NearestFirst; else trainers, the AH, vendors, as before).
+    -- Recipes you hold are learned first, anywhere; leveling comes last, once everything is bought.
+    local fromAH, bundles, trainCs = {}, {}, {}
     local vendorRecipes, heldRecipes = {}, {}
     for _, c in ipairs(plan.actions) do
         if c.leveling then
             bundles[#bundles + 1] = c
         elseif c.learn.trainer then
-            add(Plans.TrainStep(c))
+            trainCs[#trainCs + 1] = c
         elseif c.learn.how == "vendor" then
             vendorRecipes[#vendorRecipes + 1] = c.learn
         elseif c.learn.how == "held" then
@@ -970,31 +978,40 @@ local function investSteps(plan)
     end
     local buyOf, reagentSteps = {}, {}
     local after
-    if #recipeBuys > 0 or #reagentOrder > 0 or #rankBuys > 0 then
-        after = add({ type = "travel", where = "own", start = true, gold = 0 })
-        -- A rank's book: worth up to the AH stretch over its vendor's price (else the vendor).
-        for _, r in ipairs(rankBuys) do
-            buyOf[rankKey(r)] = add({ type = "buy", where = "own", key = r.key, itemId = r.itemId, qty = 1,
-                price = math.max(r.price, ns.Ranks.BOOK_AH_STRETCH * (r.vendorPrice or r.price)), avgBuy = r.price,
-                gold = -r.price, rank = r.tier })
-        end
-        for _, l in ipairs(recipeBuys) do
-            buyOf[l.spellId] = add({ type = "buy", where = "own", key = l.key, itemId = l.itemId, qty = 1,
-                price = l.maxBuy or math.floor(ns.Candidates.RECIPE_STRETCH * l.price), avgBuy = l.price, gold = -l.price,
-                teaches = l.spellId, level = l.level, perDay = l.perDay, payback = l.payback })
-        end
-        for _, r in ipairs(reagentOrder) do
-            local units = math.ceil(r.units)
-            reagentSteps[#reagentSteps + 1] = add({ type = "buy", where = "own", key = r.key, itemId = tonumber(r.key),
-                qty = units, price = math.ceil(Plans.LEVEL_BUY_STRETCH * r.price), avgBuy = r.price,
-                gold = -units * r.price, reagent = true })
-        end
+    for _, l in ipairs(heldRecipes) do
+        add(Plans.LearnStep(l, {}))
     end
-    for _, c in ipairs(fromAH) do
-        add(Plans.LearnStep(c.learn, { buyOf[c.learn.spellId] }))
+    local stops = {}
+    for _, c in ipairs(trainCs) do
+        stops[#stops + 1] = { place = function() return env and ns.Travel.WhereToTrain(env, c.learn) end,
+            emit = function() add(Plans.TrainStep(c)) end }
     end
-    -- Recipes from vendors (bought there, learned at once unless leveling needs them later), and
-    -- ones you already hold.
+    if #recipeBuys > 0 or #reagentOrder > 0 or #rankBuys > 0 or #fromAH > 0 then
+        stops[#stops + 1] = { place = function() return env and ns.Travel.NearestAuction(env, "own") end, emit = function()
+            after = add({ type = "travel", where = "own", start = true, gold = 0 })
+            -- A rank's book: worth up to the AH stretch over its vendor's price (else the vendor).
+            for _, r in ipairs(rankBuys) do
+                buyOf[rankKey(r)] = add({ type = "buy", where = "own", key = r.key, itemId = r.itemId, qty = 1,
+                    price = math.max(r.price, ns.Ranks.BOOK_AH_STRETCH * (r.vendorPrice or r.price)), avgBuy = r.price,
+                    gold = -r.price, rank = r.tier })
+            end
+            for _, l in ipairs(recipeBuys) do
+                buyOf[l.spellId] = add({ type = "buy", where = "own", key = l.key, itemId = l.itemId, qty = 1,
+                    price = l.maxBuy or math.floor(ns.Candidates.RECIPE_STRETCH * l.price), avgBuy = l.price,
+                    gold = -l.price, teaches = l.spellId, level = l.level, perDay = l.perDay, payback = l.payback })
+            end
+            for _, r in ipairs(reagentOrder) do
+                local units = math.ceil(r.units)
+                reagentSteps[#reagentSteps + 1] = add({ type = "buy", where = "own", key = r.key, itemId = tonumber(r.key),
+                    qty = units, price = math.ceil(Plans.LEVEL_BUY_STRETCH * r.price), avgBuy = r.price,
+                    gold = -units * r.price, reagent = true })
+            end
+            for _, c in ipairs(fromAH) do
+                add(Plans.LearnStep(c.learn, { buyOf[c.learn.spellId] }))
+            end
+        end }
+    end
+    -- Recipes from vendors: bought there, learned at once unless leveling needs them later.
     local simpleVendor = {}
     for _, c in ipairs(plan.actions) do
         if not c.leveling and c.learn and c.learn.how == "vendor" then
@@ -1002,13 +1019,18 @@ local function investSteps(plan)
         end
     end
     for _, l in ipairs(vendorRecipes) do
-        buyOf[l.spellId] = add(Plans.RecipeVendorStep(l))
-        if simpleVendor[l] then
-            add(Plans.LearnStep(l, { buyOf[l.spellId] }))
-        end
+        stops[#stops + 1] = { place = function() return env and ns.Travel.WhereToLearn(env, l) end, emit = function()
+            buyOf[l.spellId] = add(Plans.RecipeVendorStep(l))
+            if simpleVendor[l] then
+                add(Plans.LearnStep(l, { buyOf[l.spellId] }))
+            end
+        end }
     end
-    for _, l in ipairs(heldRecipes) do
-        add(Plans.LearnStep(l, {}))
+    if env then
+        stops = ns.Travel.NearestFirst(env, stops, function(stop) return stop.place() end)
+    end
+    for _, stop in ipairs(stops) do
+        stop.emit()
     end
     for _, v in ipairs(vendorOrder) do
         local units = math.ceil(v.units)
@@ -1087,7 +1109,7 @@ local function finish(kind, plan, env, extra)
         c.riskInfo = Plans.ActionRisk(c, env)
     end
     if kind == "invest" then
-        plan.steps = investSteps(plan)
+        plan.steps = investSteps(plan, env)
         plan.riskLevel = riskLevel(plan)
         plan.strengths, plan.mainRisk = describeInvest(plan, env)
         return plan

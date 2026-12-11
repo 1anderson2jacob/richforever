@@ -691,6 +691,11 @@ function ns.BuildPlans(force)
         -- your standing with the factions recipe items ask reputation of.
         merchants = ForeverAHPlannerDB.places and ForeverAHPlannerDB.places.merchant or {},
         standings = standingsFor(data),
+        -- Where a zone is (its middle), for trips to NPCs the recipe sources name by zone only.
+        zonePlace = function(zone)
+            local map = Compat.ZoneMapId(zone)
+            return map and { map = map, x = 0.5, y = 0.5, name = zone } or nil
+        end,
     }
     local parts = { string.format("Data %s old, %d day%s of history", DataFile.FormatAge(check.age),
         env.historyDays, env.historyDays == 1 and "" or "s") }

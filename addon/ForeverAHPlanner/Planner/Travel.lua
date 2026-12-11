@@ -338,6 +338,86 @@ function Travel.Needs(env, step)
     return nil
 end
 
+--- The middle of zone `zone` ({ map, x, y, name }), when the client knows it (env.zonePlace), or nil.
+function Travel.ZonePlace(env, zone)
+    return zone and env.zonePlace and env.zonePlace(zone) or nil
+end
+
+--- Where a learn entry's NPC is: a recorded merchant selling its recipe item, else the middle of
+--- the zone the recipe sources name; nil when neither is known.
+function Travel.WhereToLearn(env, l)
+    return sellersOf(env, l.itemId)[1] or Travel.ZonePlace(env, l.zone)
+end
+
+--- Where a trainer recipe (a learn entry) is taught: the named trainer if recorded, else the
+--- middle of its zone; for "any trainer", the first recorded trainer of the profession. Nil when
+--- none is known.
+function Travel.WhereToTrain(env, l)
+    local list = trainersOf(env, l.skillLine)
+    if l.npc then
+        for _, p in ipairs(list) do
+            if p.npc == l.npc then
+                return p
+            end
+        end
+        return Travel.ZonePlace(env, l.zone)
+    end
+    return list[1]
+end
+
+--- The recorded AH of `side` ("own", "neutral") nearest where you stand, or nil.
+function Travel.NearestAuction(env, side)
+    local list = {}
+    for _, p in ipairs(env.travel and env.travel.places or {}) do
+        if p.side == side then
+            list[#list + 1] = p
+        end
+    end
+    local best, bestMinutes
+    for _, p in ipairs(list) do
+        local minutes = Travel.Minutes(env, nil, p)
+        if minutes and (not bestMinutes or minutes < bestMinutes) then
+            best, bestMinutes = p, minutes
+        end
+    end
+    return best
+end
+
+--- `list` reordered nearest first from where you stand, each next one nearest to the one
+--- before (by estimate); `placeOf(e)` is where an entry is. Entries whose place or time isn't
+--- known keep their order, after the rest. Without travel estimates the list is unchanged.
+function Travel.NearestFirst(env, list, placeOf)
+    if not (env.travel and env.travel.estimate) or #list < 2 then
+        return list
+    end
+    local left, out, unknown = {}, {}, {}
+    for _, e in ipairs(list) do
+        local p = placeOf(e)
+        if p and Travel.Minutes(env, nil, p) then
+            left[#left + 1] = { e = e, p = p }
+        else
+            unknown[#unknown + 1] = e
+        end
+    end
+    local from
+    while #left > 0 do
+        local bestI, bestMinutes
+        for i, x in ipairs(left) do
+            local minutes = Travel.Minutes(env, from, x.p) or math.huge
+            if not bestMinutes or minutes < bestMinutes then
+                bestI, bestMinutes = i, minutes
+            end
+        end
+        local x = table.remove(left, bestI)
+        out[#out + 1] = x.e
+        from = x.p
+    end
+    for _, e in ipairs(unknown) do
+        out[#out + 1] = e
+    end
+    return out
+end
+
 --- The place of `list` quickest to reach from `from` (by estimate, else the first on `from`'s
 --- map, else the first), with its minutes and whether estimated.
 local function nearestOf(env, from, list)
@@ -498,14 +578,24 @@ function Travel.PlaceSteps(env, plan)
             after = after + (s.minutes or 0)
         elseif kind and #list == 0 then
             -- Somewhere not recorded: your <profession> trainer, or an NPC the recipe sources name
-            -- in its zone (`unknown`: the trip can't be timed).
+            -- in its zone (`unknown`). The latter is timed to the zone's middle when the client
+            -- knows the zone (`zone`: an estimate to the zone, the NPC's spot not recorded), and
+            -- the next trip from there (11 Dec 2026: four untimed trips across the continent
+            -- showed as 15 minutes of play).
             local where = s.named and (s.npc .. "@" .. tostring(s.place)) or s.skillLine
+            local zone = s.named and Travel.ZonePlace(env, s.place)
             if unknownAt ~= where then
+                local minutes, estimated
+                if zone and here ~= LOST then
+                    minutes, estimated = Travel.Minutes(env, here, zone)
+                end
                 add({ type = "travel", where = kind, detour = true, skillLine = s.skillLine, gold = 0, depends = {},
-                    npc = s.named and s.npc or nil, place = s.named and s.place or nil, unknown = true })
+                    npc = s.named and s.npc or nil, place = s.named and s.place or nil, unknown = true,
+                    minutes = minutes, estimated = estimated or nil, zone = minutes and true or nil })
+                after = after + (minutes or 0)
                 unknownAt = where
             end
-            here, away = LOST, true
+            here, away = zone or LOST, true
         elseif kind then
             unknownAt = nil
             local p, minutes, estimated = nearestOf(env, here, list)
@@ -513,11 +603,11 @@ function Travel.PlaceSteps(env, plan)
                 p, minutes, estimated = onTheWay(env, list, steps, i, byId)
             end
             s.npc, s.place = p.npc, p.name
-            -- The bank and a trainer always get their trip, near or not: every other change of
-            -- place has one (the user, 7 Dec 2026, for both). Vendors by the AH are only named
-            -- on their step.
-            -- Already there (a second Train step at the same trainer): no trip.
-            if p ~= here and (kind == "bank" or kind == "trainer" or not Travel.Near(env, here, p)) then
+            -- Every change of place gets its trip, near or not: the bank and a trainer (the user,
+            -- 7 Dec 2026, for both) and a vendor (11 Dec 2026, the user: Kendor Kabonka, half of
+            -- Stormwind from the AH, was only named on his Buy step: under 2 minutes counted as
+            -- "near"). Already there (a second step at the same place): no trip.
+            if p ~= here then
                 add({ type = "travel", where = kind, detour = true, npc = p.npc, place = p.name, minutes = minutes,
                     estimated = estimated or nil, gold = 0, depends = {} })
                 after = after + (minutes or 0)

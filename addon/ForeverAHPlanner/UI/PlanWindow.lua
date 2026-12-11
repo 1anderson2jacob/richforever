@@ -195,14 +195,7 @@ local function detailLines(step, travelMinutes)
             lines[#lines + 1] = gray(Style.PaybackText(step))
         end
     elseif step.type == "learn" then
-        if step.held and step.held ~= "bags" then
-            lines[#lines + 1] = gray(string.format("You have it (%s): take it out, then right-click it in your bags.",
-                Style.CollectPlace(step.held)))
-        elseif step.held then
-            lines[#lines + 1] = gray("You have it: right-click it in your bags.")
-        else
-            lines[#lines + 1] = gray("Take the recipe from your mailbox (or your bags, from a vendor), then right-click it.")
-        end
+        lines[#lines + 1] = gray(Style.LearnHow(step))
     elseif step.type == "level" then
         for _, sg in ipairs(step.segments or {}) do
             lines[#lines + 1] = gray(string.format("%d-%d: %s, about %d casts", sg.from, sg.to,
@@ -465,7 +458,10 @@ local function onRowClick(row)
     end
     -- Shift-click links the item, as in your bags.
     if Compat.ShiftDown() and entry.step.itemId then
-        Compat.InsertLink(Compat.ItemLink(entry.step.itemId))
+        Compat.InsertItemLink(entry.step.itemId)
+        return
+    elseif Compat.ShiftDown() and entry.step.type == "train" and entry.step.spellId then
+        Compat.InsertLink(Compat.SpellLink(entry.step.spellId)) -- a trainer's recipe has no item
         return
     end
     if row.followed then
