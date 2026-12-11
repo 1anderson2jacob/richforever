@@ -34,6 +34,15 @@ interface DayRow {
   events: number;
 }
 
+/** One item's daily history in the window, kept small: its market values by day, and sums. */
+interface DayHistory {
+  mvDays: number[];
+  mvs: number[];
+  sold: number;
+  ambiguous: number;
+  events: number;
+}
+
 const mean = (xs: number[]) => xs.reduce((s, x) => s + x, 0) / xs.length;
 
 /** Hours of snapshot-diff coverage for a house since `from`, by feed, taking the worst feed. */
@@ -76,14 +85,22 @@ export function deriveHouse(db: DB, houseId: number, opts: DeriveOptions): House
 
   const today = dayStart(opts.now);
   const windowStart = today - (WINDOW_DAYS - 1) * DAY;
-  const days = new Map<string, DayRow[]>();
+  // Read row by row into per-item sums (11 Dec 2026: loading all 14 days' rows at once, about
+  // 560,000 objects, took most of the 250 MB a publish needed and ran the collector out of heap).
+  const days = new Map<string, DayHistory>();
   const dayRows = db.prepare(`
     SELECT item_key, day, mv, sold, ambiguous, events FROM item_day
-    WHERE house_id = ? AND day >= ? ORDER BY day`).all(houseId, windowStart) as DayRow[];
+    WHERE house_id = ? AND day >= ? ORDER BY day`).iterate(houseId, windowStart) as Iterable<DayRow>;
   for (const r of dayRows) {
-    let l = days.get(r.item_key);
-    if (!l) days.set(r.item_key, (l = []));
-    l.push(r);
+    let h = days.get(r.item_key);
+    if (!h) days.set(r.item_key, (h = { mvDays: [], mvs: [], sold: 0, ambiguous: 0, events: 0 }));
+    if (r.mv !== null) {
+      h.mvDays.push(r.day);
+      h.mvs.push(r.mv);
+    }
+    h.sold += r.sold;
+    h.ambiguous += r.ambiguous;
+    h.events += r.events;
   }
 
   const mvMed = medianHourlyMv(db, houseId, latestHour - (MEDIAN_WINDOW_HOURS - 1) * HOUR);
@@ -95,15 +112,14 @@ export function deriveHouse(db: DB, houseId: number, opts: DeriveOptions): House
   const items: Record<string, ItemRow> = {};
   for (const key of new Set([...latest.keys(), ...days.keys()])) {
     const now = latest.get(key);
-    const hist = days.get(key) ?? [];
-    const mvSeries = hist.filter((h) => h.mv !== null);
-    const mv = now?.mv ?? mvSeries[mvSeries.length - 1]?.mv ?? null;
+    const hist = days.get(key);
+    const series = hist?.mvs ?? [];
+    const mv = now?.mv ?? series[series.length - 1] ?? null;
     if (mv === null) continue; // no market in the window
 
-    const series = mvSeries.map((h) => h.mv!);
     let trendPct = 0;
     if (series.length >= 4) {
-      const recent = mvSeries.filter((h) => h.day >= today - 2 * DAY).map((h) => h.mv!);
+      const recent = series.filter((_, i) => hist!.mvDays[i]! >= today - 2 * DAY);
       if (recent.length) trendPct = (mean(recent) / mean(series) - 1) * 100;
     }
     let vol = 0;
@@ -112,9 +128,9 @@ export function deriveHouse(db: DB, houseId: number, opts: DeriveOptions): House
       vol = m > 0 ? Math.sqrt(mean(series.map((x) => (x - m) ** 2))) / m : 0;
     }
 
-    const sold = hist.reduce((s, h) => s + h.sold, 0);
-    const ambiguous = hist.reduce((s, h) => s + h.ambiguous, 0);
-    const events = hist.reduce((s, h) => s + h.events, 0);
+    const sold = hist?.sold ?? 0;
+    const ambiguous = hist?.ambiguous ?? 0;
+    const events = hist?.events ?? 0;
     const soldPerDay = covDays >= 0.25 ? (sold / covDays) * d : 0;
     const sellThru = sold + ambiguous > 0 ? (d * sold) / (sold + ambiguous) : 0;
     const conf = coverageFrac * (1 - Math.exp(-events / 10));
