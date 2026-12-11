@@ -65,6 +65,7 @@ read_globals = {
   "GetSpellCooldown",
   "GetTime",
   "IsLoggedIn",
+  "IsPlayerSpell",
   "IsShiftKeyDown",
   "Menu",
   "MenuUtil",

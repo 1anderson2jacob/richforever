@@ -119,6 +119,81 @@ return function(t)
         t.eq({ list[1].spellId, list[1].left }, { 17559, 0 }, "ready first")
     end)
 
+    t.it("reads known recipes from the spell API, keeping a window's recipes the data file lacks", function()
+        local ns, data = t.fresh()
+        local H = ns.Holdings
+        local state = { professions = { at = 0, list = {
+            { name = "Alchemy", skillLine = 171, rank = 280, max = 300 },
+            { name = "Herbalism", skillLine = 182, rank = 300, max = 300 },
+            { name = "Engineering", skillLine = 202, rank = 100, max = 150 } } } }
+        local knows = { [17187] = true }
+        local asked = {}
+        local function isKnown(id)
+            asked[#asked + 1] = id
+            return knows[id] == true
+        end
+        -- No window opened: Alchemy's and Engineering's lists come from the spell API alone;
+        -- Herbalism crafts nothing; Enchanting (333) isn't yours, so its recipes aren't asked about.
+        t.eq(H.ReadKnownSpells(state, data, isKnown, 100), true)
+        table.sort(asked)
+        t.eq(asked, { 2330, 3931, 17187 })
+        t.eq(state.recipes["171"], { name = "Alchemy", at = 100, ids = { 17187 }, rank = 280, max = 300, inFile = 1 })
+        t.eq(state.recipes["202"].ids, {}, "a crafting profession with no recipes known is still read")
+        t.eq(state.recipes["182"], nil)
+        t.eq(H.ProfessionRanks(state)[171], 280, "read, so plans may suggest recipes to learn")
+        -- Nothing new: no change (plans aren't rebuilt).
+        t.eq(H.ReadKnownSpells(state, data, isKnown, 200), false)
+        -- A window's reading also listed a recipe the data file doesn't have: it stays.
+        H.SaveRecipes(state, data, { skillLine = 171, name = "Alchemy", rank = 285, max = 300,
+            known = { 17187, 99999 } }, 300)
+        knows[2330] = true -- learned while the addon was off
+        t.eq(H.ReadKnownSpells(state, data, isKnown, 400), true)
+        t.eq(state.recipes["171"], { name = "Alchemy", at = 400, ids = { 2330, 17187, 99999 }, rank = 285, max = 300,
+            inFile = 2 })
+        -- The client can't say: nothing changes.
+        t.eq(H.ReadKnownSpells(state, data, function() return nil end, 500), false)
+        t.eq(state.recipes["171"].at, 400)
+    end)
+
+    t.it("refreshes bank counts away from the bank: the last reading's items and known reagents", function()
+        local ns, data = t.fresh()
+        local H = ns.Holdings
+        local state = { bank = { at = 50, items = {
+            ["4338"] = { n = 40, b = 2, c = 7 },
+            ["4561:12721"] = { n = 1, b = 0, c = 2 },
+            ["2589"] = { n = 10, b = 0, c = 7 } } } }
+        H.SaveRecipes(state, data, { skillLine = 171, name = "Alchemy", known = { 2330 } }, 0)
+        local bank = { [4338] = 40, [2589] = 10 }
+        local asked = {}
+        local function count(id)
+            asked[#asked + 1] = id
+            return bank[id] or 0
+        end
+        local function classOf() return 7 end
+        t.eq(H.RefreshBank(state, data, count, classOf, 100), false, "nothing changed")
+        table.sort(asked)
+        t.eq(asked, { 765, 2447, 2589, 3371, 4338 }, "the reading's plain items and Minor Healing Potion's reagents")
+        -- Taken out and put in while the addon was off.
+        bank[4338], bank[2589], bank[2447] = 1, nil, 20
+        t.eq(H.RefreshBank(state, data, count, classOf, 200), true)
+        t.eq(state.bank, { at = 50, items = {
+            ["4338"] = { n = 1, b = 1, c = 7 },
+            ["4561:12721"] = { n = 1, b = 0, c = 2 },
+            ["2447"] = { n = 20, b = 0, c = 7 } } })
+        -- The client can't say: nothing changes.
+        t.eq(H.RefreshBank(state, data, function() return nil end, classOf, 300), false)
+        t.eq(state.bank.items["4338"].n, 1)
+        -- Never visited: a reagent the game counts there makes a reading.
+        local fresh = {}
+        H.SaveRecipes(fresh, data, { skillLine = 171, name = "Alchemy", known = { 2330 } }, 0)
+        t.eq(H.RefreshBank(fresh, data, function(id) return id == 765 and 5 or 0 end, classOf, 400), true)
+        t.eq(fresh.bank, { at = 400, items = { ["765"] = { n = 5, b = 0, c = 7 } } })
+        -- `extra` items (the login sweep's) are asked about too.
+        t.eq(H.RefreshBank(fresh, data, function(id) return (id == 765 or id == 4338) and 5 or 0 end, classOf, 500,
+            { 4338 }), true)
+        t.eq(fresh.bank.items["4338"], { n = 5, b = 0, c = 7 })
+    end)
+
     t.it("reads cooldowns from the spell API: the game's reading wins", function()
         local ns, data = t.fresh()
         local H = ns.Holdings

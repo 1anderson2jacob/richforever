@@ -211,11 +211,78 @@ function Detect.ReadSpellCooldowns()
     return changed > 0
 end
 
---- At login (Core.lua's PLAYER_LOGIN): gold, bags, professions.
+--- What plans, /fahp status and /fahp recipes need from the game, read when they're used:
+--- professions, known recipes (the spell API: no profession window needed, and recipes learned
+--- while the addon was off count), their cooldowns, and bank counts (no bank visit needed).
+function Detect.ReadFromGame()
+    Detect.ReadProfessions()
+    local s, now = state(), Compat.Now()
+    if ns.Holdings.ReadKnownSpells(s, FAHP_Data, Compat.KnowsSpell, now) then
+        Detect.version = Detect.version + 1
+        debug("known recipes changed (read from the spell API)")
+    end
+    Detect.ReadSpellCooldowns()
+    if ns.Holdings.RefreshBank(s, FAHP_Data, Compat.BankCount, Compat.ItemClass, now) then
+        Detect.version = Detect.version + 1
+        debug("bank counts changed (read away from the bank)")
+    end
+end
+
+--- Every data-file item's bank count, once after login, a few hundred items a frame (7,096
+--- items took 103 ms in one go, measured in game 11 Dec 2026: too slow for every plan). That
+--- catches anything deposited while the addon was off; within a session the bank only changes
+--- while it's open, and the addon reads it then.
+Detect.SWEEP_PER_FRAME = 500
+function Detect.SweepBank()
+    local data = FAHP_Data
+    if not (data and data.static) then
+        return
+    end
+    local ids = {}
+    for key in pairs(data.static) do
+        ids[#ids + 1] = tonumber(key)
+    end
+    local counts, i = {}, 0
+    local function step()
+        for _ = 1, Detect.SWEEP_PER_FRAME do
+            i = i + 1
+            local id = ids[i]
+            if not id then
+                local changed = ns.Holdings.RefreshBank(state(), data, function(item)
+                    if counts[item] ~= nil then
+                        return counts[item]
+                    end
+                    return Compat.BankCount(item)
+                end, Compat.ItemClass, Compat.Now(), ids)
+                local found = 0
+                for _, n in pairs(counts) do
+                    found = found + (n > 0 and 1 or 0)
+                end
+                debug(string.format("bank counted after login: %d items asked, %d kinds in the bank%s", #ids, found,
+                    changed and ", counts changed" or ", no change"))
+                if changed then
+                    Detect.version = Detect.version + 1
+                end
+                return
+            end
+            local n = Compat.BankCount(id)
+            if n == nil then
+                debug("bank not counted: the client can't say")
+                return
+            end
+            counts[id] = n
+        end
+        Compat.After(0, step) -- the next frame
+    end
+    step()
+end
+
+--- At login (Core.lua's PLAYER_LOGIN): gold, bags, professions; the bank's counts soon after.
 function Detect.OnLogin()
     Detect.ReadGold()
     Detect.ReadBags()
     Detect.ReadProfessions()
+    Compat.After(5, Detect.SweepBank) -- once the client has settled after login
 end
 
 local handlers = {}

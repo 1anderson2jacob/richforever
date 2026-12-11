@@ -174,6 +174,118 @@ function Holdings.SaveRecipes(state, data, reading, now)
     return inFile
 end
 
+--- Known recipes from the spell API (`isKnown(spellId)`: true, false, or nil when the client
+--- can't say), read when plans, /fahp status and /fahp recipes use them, so no profession
+--- window is needed: for each profession you have that crafts, the data file's recipes in it
+--- you know. A window's reading keeps the ids the data file doesn't have (only the data file's
+--- are asked about), and its name, rank and max. Returns true when a list changed.
+function Holdings.ReadKnownSpells(state, data, isKnown, now)
+    local col
+    for i, name in ipairs(data and data.recipeFields or {}) do
+        if name == "skillLine" then
+            col = i
+        end
+    end
+    local mine = {}
+    for _, p in ipairs(state.professions and state.professions.list or {}) do
+        if tonumber(p.skillLine) then
+            mine[tonumber(p.skillLine)] = p
+        end
+    end
+    if not (col and next(mine)) then
+        return false
+    end
+    local found = {}
+    for key, row in pairs(data.recipes or {}) do
+        local sl, id = row[col], tonumber(key)
+        if id and mine[sl] then
+            local known = isKnown(id)
+            if known == nil then
+                return false -- nothing saved: the client can't say
+            end
+            found[sl] = found[sl] or {}
+            if known then
+                found[sl][#found[sl] + 1] = id
+            end
+        end
+    end
+    state.recipes = state.recipes or {}
+    local changed = false
+    for sl, ids in pairs(found) do -- professions that craft (have recipes in the data file)
+        local key, p = tostring(sl), mine[sl]
+        local old = state.recipes[key]
+        local inFile = #ids
+        for _, id in ipairs(old and old.ids or {}) do
+            if not data.recipes[tostring(id)] then
+                ids[#ids + 1] = id
+            end
+        end
+        table.sort(ids)
+        local same = old ~= nil and #old.ids == #ids
+        for i = 1, same and #ids or 0 do
+            same = same and old.ids[i] == ids[i]
+        end
+        changed = changed or not same
+        state.recipes[key] = { name = old and old.name or p.name, at = now, ids = ids,
+            rank = old and old.rank or p.rank, max = old and old.max or p.max, inFile = inFile }
+    end
+    return changed
+end
+
+--- Bank counts from the game, read when plans, /fahp status and /fahp recipes use them: the
+--- client knows your bank away from it (checked in game 10 Dec 2026, after a relog without
+--- visiting it) but only answers per item (`bankCount(itemId)`: units, or nil when it can't
+--- say). So it's asked about the last bank reading's items and your known recipes' reagents: a
+--- withdrawal, or a reagent deposited while the addon was off, counts; anything else deposited
+--- shows at your next bank visit, or after the next login (`extra`: more item ids to ask about,
+--- Detect.SweepBank's every item in the data file). Variant keys (bonus ids, pets) keep the
+--- reading's count; a new item's class comes from `classOf(itemId)`. Returns true when a count
+--- changed.
+function Holdings.RefreshBank(state, data, bankCount, classOf, now, extra)
+    local old = state.bank and state.bank.items or {}
+    local ask = {}
+    for _, id in ipairs(extra or {}) do
+        ask[id] = true
+    end
+    for key in pairs(old) do
+        if tonumber(key) then
+            ask[tonumber(key)] = true
+        end
+    end
+    for id in pairs(Holdings.Known(state)) do
+        local r = Holdings.Recipe(data, id)
+        for item in pairs(r and r.reagents or {}) do
+            if tonumber(item) then
+                ask[tonumber(item)] = true
+            end
+        end
+    end
+    local items, changed = {}, false
+    for key, e in pairs(old) do
+        if not tonumber(key) then
+            items[key] = e
+        end
+    end
+    for id in pairs(ask) do
+        local n = bankCount(id)
+        if n == nil then
+            return false -- nothing saved: the client can't say
+        end
+        local key = tostring(id)
+        local was = old[key]
+        if n > 0 then
+            items[key] = { n = n, b = math.min(was and was.b or 0, n), c = was and was.c or classOf(id) }
+        end
+        if (was and was.n or 0) ~= n then
+            changed = true
+        end
+    end
+    if changed then
+        state.bank = { at = state.bank and state.bank.at or now, items = items }
+    end
+    return changed
+end
+
 --- A recipe just learned (NEW_RECIPE_LEARNED): add it to its profession's list when that list
 --- has been read. Returns true when added.
 function Holdings.Learned(state, data, spellId)

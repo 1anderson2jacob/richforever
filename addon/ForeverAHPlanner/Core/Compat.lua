@@ -126,6 +126,25 @@ function Compat.ItemCount(itemId)
     return 0
 end
 
+--- Units of an item in your bank (its tabs, not the warband bank), from anywhere: the client
+--- knows the bank's contents away from it (checked in game 10 Dec 2026). nil when it can't say.
+function Compat.BankCount(itemId)
+    if not (C_Item and C_Item.GetItemCount) then
+        return nil
+    end
+    local ok, all = pcall(C_Item.GetItemCount, itemId, true, false, false, false)
+    if not (ok and type(all) == "number") then
+        return nil
+    elseif all == 0 then
+        return 0 -- most items: one call
+    end
+    local okBags, bags = pcall(C_Item.GetItemCount, itemId)
+    if not (okBags and type(bags) == "number") then
+        return nil
+    end
+    return math.max(0, all - bags)
+end
+
 --- The item's class (Enum.ItemClass: 0 Consumable, 2 Weapon, 4 Armor, 7 Tradegoods, ...), from
 --- static client data (no cache load needed), or nil.
 function Compat.ItemClass(itemId)
@@ -306,6 +325,20 @@ function Compat.SpellCooldown(spellId)
     end
     local ok, left = pcall(read)
     return ok and left or nil
+end
+
+--- Whether the character knows a spell (recipes are spells: IsPlayerSpell agreed with all 121
+--- recipes read from the profession windows, checked in game 10 Dec 2026), or nil when the
+--- client can't say.
+function Compat.KnowsSpell(spellId)
+    if not IsPlayerSpell then
+        return nil
+    end
+    local ok, known = pcall(IsPlayerSpell, spellId)
+    if not ok then
+        return nil
+    end
+    return known == true
 end
 
 --- True once the character is in the world: the addon was loaded after login (PLAYER_LOGIN

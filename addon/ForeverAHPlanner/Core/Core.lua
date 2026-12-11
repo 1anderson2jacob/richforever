@@ -270,6 +270,7 @@ end
 --- What this character holds and can craft (2c detection), for /fahp status. `own` is the
 --- house plans use (for valuing what you hold), or nil.
 local function holdingsLines(own)
+    ns.Detect.ReadFromGame()
     local H, s, data = ns.Holdings, charState(), FAHP_Data
     local money = DataFile.FormatMoneyShort
     local lines = {}
@@ -318,7 +319,6 @@ local function holdingsLines(own)
         end
     end
     local cds = {}
-    ns.Detect.ReadSpellCooldowns()
     for _, c in ipairs(H.Cooldowns(s, data, Compat.Now())) do
         cds[#cds + 1] = cooldownText(c)
     end
@@ -390,8 +390,10 @@ local function printHeld(filter)
     end
 end
 
---- /fahp recipes: the recipes read from your profession windows, and their cooldowns.
+--- /fahp recipes: your known recipes (from the game, plus any a profession window listed that the
+--- data file doesn't have), and their cooldowns.
 local function printRecipes()
+    ns.Detect.ReadFromGame()
     local H, s, data = ns.Holdings, charState(), FAHP_Data
     local any = false
     for _, read in pairs(s.recipes or {}) do
@@ -414,7 +416,6 @@ local function printRecipes()
         return
     end
     local cds = {}
-    ns.Detect.ReadSpellCooldowns()
     for _, c in ipairs(H.Cooldowns(s, data, Compat.Now())) do
         cds[#cds + 1] = cooldownText(c)
     end
@@ -573,6 +574,9 @@ function ns.BuildPlans(force)
     end
     local data = FAHP_Data
     local settings = ForeverAHPlannerDB.settings
+    -- Professions, known recipes and their cooldowns, from the game now: no profession window
+    -- needed, and what changed while the addon was off counts.
+    ns.Detect.ReadFromGame()
     -- Buys you skipped stay out of new plans until a data file built after you skipped them
     -- loads, or a scan of that house: the data that planned them showed listings that were
     -- gone when you looked. Keys are "item@own" / "item@neutral".
@@ -604,9 +608,7 @@ function ns.BuildPlans(force)
     end
     table.sort(reserveKeys)
     local now = Compat.Now()
-    -- Recipes on cooldown: plans may cast them once ready, within their window (2d). Read from
-    -- the game now (the spell API), so a cast made while the addon was off counts.
-    ns.Detect.ReadSpellCooldowns()
+    -- Recipes on cooldown: plans may cast them once ready, within their window (2d).
     local readyAt, readyKeys = {}, {}
     for _, c in ipairs(ns.Holdings.Cooldowns(state, data, now)) do
         if c.left and c.left > 0 then
@@ -1079,6 +1081,7 @@ local function handleSlash(msg)
         ns.MinimapButton.Toggle()
     elseif cmd == "debug" then
         ns.debug = not ns.debug
+        ForeverAHPlannerDB.debug = ns.debug or nil -- kept across logins, for what runs at login
         Compat.Print("Debug output " .. (ns.debug and "on" or "off") .. ".")
         local unknown = {}
         for _, list in ipairs({ ns.StepPanel.unregistered, ns.Detect.unregistered }) do
@@ -1151,6 +1154,7 @@ frame:SetScript("OnEvent", function(self, event, arg1)
                 saved[k] = v
             end
         end
+        ns.debug = ForeverAHPlannerDB.debug == true
         self:UnregisterEvent("ADDON_LOADED")
         if Compat.IsLoggedIn() then
             onLogin()

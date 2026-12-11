@@ -6,7 +6,7 @@
 -- luacheck: globals ForeverAHPlannerDB SLASH_FOREVERAHPLANNER1 UnitExists C_AuctionHouse AuctionHouseFrame MenuUtil
 -- luacheck: globals GameTooltip C_UI Minimap GetCursorPosition AuctionHouseFrameDisplayMode ChatFrameUtil
 -- luacheck: globals IsShiftKeyDown C_Container C_TradeSkillUI C_Spell GetInboxNumItems GetInboxHeaderInfo GetInboxItem
--- luacheck: globals GetInboxItemLink GetProfessions GetProfessionInfo GetTime IsLoggedIn
+-- luacheck: globals GetInboxItemLink GetProfessions GetProfessionInfo GetTime IsLoggedIn IsPlayerSpell
 -- luacheck: globals GetNumTrainerServices GetTrainerServiceInfo GetTrainerServiceCost GetTrainerServiceSkillReq
 -- luacheck: globals GetTrainerServiceTypeFilter GetTrainerServiceStepIndex IsTradeskillTrainer debugprofilestop
 -- luacheck: globals C_Map C_AddOns ShortestPathForever GetMerchantNumItems GetMerchantItemID GetMerchantItemInfo
@@ -175,6 +175,7 @@ return function(t)
             end }
         GetTime = function() return 500 end
         IsLoggedIn = function() return opts.lateLoad == true end
+        IsPlayerSpell = nil -- a test sets it to read known recipes without the profession window
         C_GameRules = { IsGameRuleActive = function() return false end } -- Normal ruleset
         C_Item = {
             GetItemNameByID = function(id) return id == 4338 and "Mageweave Cloth" or nil end,
@@ -184,7 +185,17 @@ return function(t)
                     return "Mageweave Cloth", "|cffffffff|Hitem:4338::::::::60:::::::::|h[Mageweave Cloth]|h|r"
                 end
             end,
-            GetItemCount = function(id) return world.bags[id] or 0 end,
+            -- With includeBank: plus the bank tabs' units (containers 6-14), open or not, as
+            -- the game counts them.
+            GetItemCount = function(id, includeBank)
+                local n = world.bags[id] or 0
+                for bag = 6, includeBank and 14 or 0 do
+                    for _, slot in ipairs(world.containers[bag] or {}) do
+                        n = n + (slot.itemID == id and slot.stackCount or 0)
+                    end
+                end
+                return n
+            end,
             DoesItemExistByID = function(id) return id ~= 404 end,
             -- Item classes: 4338 Mageweave and 2589 Linen are trade goods (7), 15226 a green (4).
             GetItemInfoInstant = function(id)
@@ -1740,7 +1751,6 @@ return function(t)
         fire("BANKFRAME_OPENED")
         t.eq(state.bank.items["4338"].n, 40)
         fire("BANKFRAME_CLOSED")
-        world.containers[6] = nil
         fire("BAG_UPDATE_DELAYED")
         t.eq(state.bank.items["4338"].n, 40, "the last reading stays when the bank closes")
         -- The mailbox: an AH purchase and a sale's gold; a COD mail is left out.
@@ -1760,6 +1770,11 @@ return function(t)
         t.truthy(chatHas(chat, "Held: bags 121 %(3 kinds%); bank 40 %(1 kind%), 0m ago; mailbox 5 items and 2g 50s, 0m ago%."),
             "held summary")
         t.truthy(chatHas(chat, "Trade goods and consumables: 3 kinds, worth about"), "the green isn't for sale")
+        -- Away from the bank, the game still counts it: 15 taken out while the addon was off.
+        world.containers[6] = { item(4338, 25) }
+        SlashCmdList.FOREVERAHPLANNER("status")
+        t.truthy(chatHas(chat, "bank 25 %(1 kind%)"), "bank counted away from the bank")
+        world.containers[6] = { item(4338, 40) } -- put back
         t.truthy(chatHas(chat, "Professions: Alchemy 280/300, Herbalism 300/300, Cooking 75/150%."))
         t.truthy(chatHas(chat, "Alchemy recipes: open its window once so plans know them%."))
         t.truthy(not chatHas(chat, "Herbalism recipes"), "gathering has no recipes")
@@ -1795,6 +1810,33 @@ return function(t)
         SlashCmdList.FOREVERAHPLANNER("held mage")
         t.eq(#chat, before + 1, "a name filter lists only the matches")
         t.truthy(plain(chat[#chat]):find("60 x .*Mageweave"))
+    end)
+
+    t.it("reads known recipes from the game, no profession window opened", function()
+        local _, chat = setup(100 * 10000)
+        world.professions = { indices = { 1 }, { "Alchemy", 280, 300, 171 } }
+        IsPlayerSpell = function(id) return id == 17187 end
+        world.spellCooldowns[17187] = 3600
+        SlashCmdList.FOREVERAHPLANNER("recipes")
+        local state = ForeverAHPlannerDB.chars["Tester-"]
+        t.eq(state.recipes["171"].ids, { 17187 })
+        t.eq(state.cooldowns[17187], FAHP_Data.generatedAt + 600 + 3600)
+        t.truthy(chatHas(chat, "Alchemy %(skill 280/300, 1 known, read 0m ago%): Transmute: Arcanite%."))
+        SlashCmdList.FOREVERAHPLANNER("status")
+        t.truthy(chatHas(chat, "Alchemy recipes: 1 known %(1 in the data file%), read 0m ago%."))
+        t.truthy(not chatHas(chat, "open its window once"))
+    end)
+
+    t.it("counts the bank after login without visiting it: every item in the data file", function()
+        local ns = setup(100 * 10000)
+        -- Deposited while the addon was off: not a reagent, never in a bank reading.
+        world.containers[6] = { { itemID = 4338, stackCount = 40, isBound = false,
+            hyperlink = "|cffffffff|Hitem:4338::::::::60:::::::::|h[x]|h|r" } }
+        ns.Detect.SWEEP_PER_FRAME = 2 -- several frames (the C_Timer stub runs each at once)
+        local before = ns.Detect.version
+        ns.Detect.SweepBank()
+        t.eq(ForeverAHPlannerDB.chars["Tester-"].bank.items["4338"], { n = 40, b = 0, c = 7 })
+        t.truthy(ns.Detect.version > before, "plans are rebuilt")
     end)
 
     t.it("loaded after login (no PLAYER_LOGIN): its login work runs at ADDON_LOADED", function()
