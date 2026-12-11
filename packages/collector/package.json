@@ -8,6 +8,7 @@
     "dev": "tsx watch src/main.ts",
     "start": "tsx src/main.ts",
     "probe": "tsx src/probe.ts",
+    "sources": "tsx src/sources-cli.ts",
     "snapshot:wago": "tsx scripts/snapshot-wago.ts",
     "backtest": "tsx scripts/backtest.ts",
     "build": "node build.mjs",

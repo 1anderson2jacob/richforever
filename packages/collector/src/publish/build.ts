@@ -24,6 +24,7 @@ import type { Region } from '../blizzard/client';
 import type { DB } from '../db/db';
 import { deriveHouse } from '../metrics/derive';
 import { publishedRecipeItems } from '../static/recipe-items';
+import { publishedRecipeSources, sourcesCredit } from '../static/recipe-sources';
 import { publishedRecipes } from '../static/recipes';
 
 export const LUA_FILE = 'ForeverAHData.lua';
@@ -65,6 +66,13 @@ export function buildDataFile(db: DB, houses: House[], opts: BuildOptions): Data
   };
   // Recipe items that teach a published recipe (minor 2): what a character could buy and learn.
   out.recipeItems = publishedRecipeItems(db, out.recipes);
+  // Where each published recipe is learned (minor 4), from AKForeverRecipes, with its notice.
+  const sources = publishedRecipeSources(db, new Set(Object.keys(out.recipes).map(Number)));
+  if (Object.keys(sources).length) {
+    out.recipeSources = sources;
+    const credit = sourcesCredit(db);
+    if (credit) out.credits = [credit];
+  }
 
   const itemIds = new Set<number>();
   for (const h of houses) {

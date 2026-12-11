@@ -30,7 +30,8 @@ import { flags, loadReports, saveReport } from './metrics/backtest-report';
 import { buildDataFile, selectPublishHouses, writeOutputs } from './publish/build';
 import { ensureStaticItems } from './static/items';
 import { refreshRecipeItems } from './static/recipe-items';
-import { refreshRecipes } from './static/recipes';
+import { refreshSources, sourcesStatus, type SourcesStatus } from './static/recipe-sources';
+import { publishedRecipes, refreshRecipes } from './static/recipes';
 
 /** Share of auctions in a snapshot allowed to fail validation before the snapshot is rejected. */
 const MAX_INVALID_SHARE = 0.01;
@@ -40,6 +41,9 @@ const FEED_CONCURRENCY = 3;
 /** Recipes change only with game patches; refetch weekly, and retry a failed refresh daily. */
 const RECIPE_REFRESH_SECONDS = 7 * DAY;
 const RECIPE_RETRY_SECONDS = DAY;
+/** Recipe sources (AKForeverRecipes) change often: checked daily, a failed check retried in 6 h. */
+const SOURCES_CHECK_SECONDS = DAY;
+const SOURCES_RETRY_SECONDS = 6 * 3600;
 
 export type CollectorConfig = Pick<
   Config,
@@ -55,6 +59,7 @@ export type CollectorConfig = Pick<
   | 'BACKUP_DIR'
   | 'BACKUP_KEEP'
   | 'BACKTEST_DAYS'
+  | 'SOURCES_REPO'
 >;
 
 export interface Status {
@@ -67,6 +72,8 @@ export interface Status {
   halted: string | null;
   /** Latest error per "houseId/feed", cleared on success. */
   feedErrors: Record<string, string>;
+  /** The recipe sources in use, and a newer version held back by the review (doesn't halt publishing). */
+  recipeSources: SourcesStatus;
 }
 
 export interface CollectorDeps {
@@ -76,6 +83,8 @@ export interface CollectorDeps {
   log: Logger;
   /** Unix seconds. */
   now?: () => number;
+  /** For the recipe sources' GitHub downloads (tests pass a fake). */
+  fetch?: typeof fetch;
 }
 
 async function pool<T>(items: T[], n: number, fn: (x: T) => Promise<void>): Promise<void> {
@@ -105,6 +114,7 @@ export class Collector {
       lastPublishBytes: null,
       halted: null,
       feedErrors: {},
+      recipeSources: sourcesStatus(deps.db),
     };
   }
 
@@ -282,6 +292,7 @@ export class Collector {
       await timed('recipes', async () => {
         await this.maybeRefreshRecipes(now);
         await this.maybeRefreshRecipeItems(now);
+        await this.maybeRefreshSources(now);
       });
       published = await timed('publish', () => this.publish(now));
     }
@@ -347,6 +358,26 @@ export class Collector {
     } catch (e) {
       this.log.error('recipe item refresh failed; keeping the stored ones, retrying in a day', { err: e as Error });
     }
+  }
+
+  /**
+   * Daily recipe-source check (static/recipe-sources.ts): a new upstream version is downloaded and
+   * reviewed, then accepted or held back. A failure keeps what was accepted and retries in 6 h; it
+   * never halts price publishing.
+   */
+  async maybeRefreshSources(now: number): Promise<void> {
+    if (!this.cfg.SOURCES_REPO) return;
+    const last = Number(getMeta(this.db, 'sources_checked_at') ?? 0);
+    const tried = Number(getMeta(this.db, 'sources_attempted_at') ?? 0);
+    if (now - last < SOURCES_CHECK_SECONDS || now - tried < SOURCES_RETRY_SECONDS) return;
+    setMeta(this.db, 'sources_attempted_at', String(now));
+    try {
+      const published = new Set(Object.keys(publishedRecipes(this.db)).map(Number));
+      await refreshSources(this.db, this.deps.fetch ?? globalThis.fetch, published, now, this.log, this.cfg.SOURCES_REPO);
+    } catch (e) {
+      this.log.error('recipe source check failed; keeping the accepted ones, retrying in 6 h', { err: e as Error });
+    }
+    this.status.recipeSources = sourcesStatus(this.db);
   }
 
   /**

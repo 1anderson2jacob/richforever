@@ -3,7 +3,7 @@
 import { build } from 'esbuild';
 
 await build({
-  entryPoints: ['src/main.ts', 'src/probe.ts'],
+  entryPoints: ['src/main.ts', 'src/probe.ts', 'src/sources-cli.ts'],
   outdir: 'dist',
   bundle: true,
   platform: 'node',

@@ -89,4 +89,19 @@ export const sampleData: DataFile = {
     // Recipe: Transmute Arcanite (listed on the Alliance AH): teaches 17187, needs Alchemy 275.
     '12958': [17187, 275],
   },
+  // Minor 4: where each recipe is learned (AKForeverRecipes, list prices before any discount).
+  recipeSources: {
+    // A vendor recipe: Alchemist Pestlezugg (Tanaris, both factions) sells it for 5g.
+    '17187': { learn: 275, item: 12958, vendors: [{ npc: 'Alchemist Pestlezugg', zone: 'Tanaris', price: 50000 }] },
+    // Any Alchemy trainer teaches it for 1s.
+    '2330': { learn: 1, trainer: true, cost: 100 },
+    // Only drops and a quest teach it: information only for plans; its source is Classic's.
+    '7428': {
+      learn: 80, item: 6342, classic: true, quests: [{ name: 'A Cleansing Draught', zone: 'Ashenvale', side: 'A', level: 22 }],
+      drops: [{ npc: 'Defias Pillager', zone: 'Westfall', chance: 0.8 }], world: [15, 30],
+    },
+    // An Alliance-only vendor with limited stock and no known price.
+    '3931': { learn: 90, item: 4410, vendors: [{ npc: 'Jubie Gadgetspring', zone: 'Azshara', side: 'A', limited: true }] },
+  },
+  credits: ['Recipe sources: AKForeverRecipes, https://github.com/ajkatz/AKForeverRecipes (commit 190b079).\nMIT License'],
 };

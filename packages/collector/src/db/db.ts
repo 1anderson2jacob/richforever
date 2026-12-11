@@ -191,6 +191,15 @@ export const MIGRATIONS: string[] = [
   DROP TABLE item_day;
   ALTER TABLE item_day_new RENAME TO item_day;
   `,
+  // 5: recipe sources (where each recipe is learned) from AKForeverRecipes, the last version
+  // that passed review, replaced as a whole when a new one does (static/recipe-sources.ts).
+  `
+  CREATE TABLE recipe_source (
+    spell_id INTEGER PRIMARY KEY,
+    skill_line INTEGER NOT NULL,
+    data TEXT NOT NULL -- JSON RecipeSource (@fahp/shared)
+  );
+  `,
 ];
 
 export function openDb(path: string): DB {

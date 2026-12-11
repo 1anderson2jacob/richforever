@@ -11,6 +11,7 @@ import { openDb, type DB } from '../src/db/db';
 import { silentLogger } from '../src/log';
 import { LUA_FILE } from '../src/publish/build';
 import { refreshRecipeItems } from '../src/static/recipe-items';
+import { acceptVersion, readVersion } from '../src/static/recipe-sources';
 import { FakeApi, HOUSE_INDEX, auction, itemAuction } from './fake-api';
 import { LUA_BIN, runLua } from '../../shared/test/lua-runtime';
 
@@ -81,6 +82,7 @@ describe('Collector end to end', () => {
   let dir: string;
   let now: number;
   let collector: Collector;
+  let config: CollectorConfig;
 
   beforeEach(() => {
     api = new FakeApi();
@@ -90,8 +92,9 @@ describe('Collector end to end', () => {
     const env = configSchema.parse({
       BLIZZARD_CLIENT_ID: 'x', BLIZZARD_CLIENT_SECRET: 'y', SYNC_TOKEN: 'z'.repeat(32),
       RULESETS: 'normal', PUBLISH_HOUSES: 'normal-alliance', OUTPUT_DIR: join(dir, 'out'), BACKUP_DIR: join(dir, 'bk'),
+      SOURCES_REPO: '', // the recipe-source test turns it on with a fake GitHub
     });
-    const config: CollectorConfig = env;
+    config = env;
     api.staticItems.set(2589, { id: 2589, name: 'Linen Cloth', sell_price: 13, purchase_price: 0, is_stackable: true });
     api.staticItems.set(3371, { id: 3371, name: 'Empty Vial', sell_price: 1, purchase_price: 20, is_stackable: true });
     api.classicEraItems.set(19019, { id: 19019, name: 'Thunderfury', sell_price: 255355, is_stackable: false });
@@ -222,6 +225,43 @@ describe('Collector end to end', () => {
     await collector.pollOnce();
     const json = dataFileSchema.parse(JSON.parse(readFileSync(join(dir, 'out', 'data.json'), 'utf8')));
     expect(json.recipeItems).toEqual({ '12958': [17187, 275] });
+  });
+
+  it('publishes accepted recipe sources with their notice, and checks GitHub daily', async () => {
+    const calls: string[] = [];
+    const github = (async (url: string) => {
+      calls.push(url);
+      return new Response('rate limited', { status: 403 }); // a failed check keeps what was accepted
+    }) as typeof fetch;
+    collector = new Collector({ db, client: makeClient(api), config: { ...config, SOURCES_REPO: 'ajkatz/AKForeverRecipes' },
+      log: silentLogger, now: () => now, fetch: github });
+    acceptVersion(db, readVersion('c'.repeat(40), 'MIT License\n\nCopyright (c) 2026 Purrdee\n', {
+      'Data/Alchemy.lua': 'local _, ns = ...\nns.Data.Register({ line = 171 }, function(R, I)\n'
+        + 'R({ spell = 17187, name = "Arcanite Bar", learn = 275, recipe = { id = 12958, name = "Recipe: Transmute Arcanite" },'
+        + ' vendors = { { npc = "Alchemist Pestlezugg", zone = "Tanaris", price = 50000 } } })\n'
+        + 'R({ spell = 99999, name = "Not published", learn = 1, trainer = true })\nend)\n',
+    }), now);
+    hour(0, 500);
+    await collector.pollOnce();
+    expect(calls).toEqual(['https://api.github.com/repos/ajkatz/AKForeverRecipes/commits/HEAD']);
+    const json = dataFileSchema.parse(JSON.parse(readFileSync(join(dir, 'out', 'data.json'), 'utf8')));
+    expect(json.recipeSources).toEqual({
+      '17187': { learn: 275, item: 12958, vendors: [{ npc: 'Alchemist Pestlezugg', zone: 'Tanaris', price: 50000 }] },
+    });
+    expect(json.credits?.[0]).toMatch(/^Recipe sources: AKForeverRecipes.*\nMIT License/);
+    expect(collector.status.recipeSources).toMatchObject({ commit: 'c'.repeat(40), held: null });
+    const lua = readFileSync(join(dir, 'out', LUA_FILE), 'utf8');
+    expect(lua).toContain('-- MIT License');
+    if (LUA_BIN) {
+      expect(runLua(lua + '\nprint(FAHP_Data.recipeSources["17187"].vendors[1].price, FAHP_Data.credits[1]:sub(1, 15))').trim())
+        .toBe('50000\tRecipe sources:');
+    }
+    hour(1, 490);
+    await collector.pollOnce();
+    expect(calls).toHaveLength(1); // retried after 6 h, not every poll
+    hour(7, 480);
+    await collector.pollOnce();
+    expect(calls).toHaveLength(2);
   });
 
   it('splits a recipe-item search the API caps', async () => {
