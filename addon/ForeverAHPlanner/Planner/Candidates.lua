@@ -96,7 +96,9 @@ end
 --- readyAt ({ [spellId] = time } for recipes on cooldown) with now, sessionMinutes (cooldown
 --- casts), historyDays and learningDays (the sell cap shrinks while learning), skip (buys left
 --- out), minProfit (copper after risk an action must make; default MIN_PROFIT), stations (false:
---- leave out recipes that need an uncommon workstation, Candidates.NeedsStation).
+--- leave out recipes that need an uncommon workstation, Candidates.NeedsStation), merchants
+--- (recorded merchants, places.merchant: recipe items they sell) and standings ({ [faction id] =
+--- standing, 0 Hated .. 7 Exalted }: reputation recipe sources ask for).
 function Candidates.Context(data, own, neutral, days, opts)
     opts = opts or {}
     local houses = { own = own }
@@ -135,6 +137,8 @@ function Candidates.Context(data, own, neutral, days, opts)
         skip = opts.skip or {},
         minProfit = opts.minProfit or Candidates.MIN_PROFIT,
         stations = opts.stations ~= false,
+        merchants = opts.merchants or {},
+        standings = opts.standings or {},
     }
 end
 
@@ -685,39 +689,137 @@ end
 Candidates.LEARN_MINUTES = 0.5 -- take the recipe from the mailbox and use it
 Candidates.RECIPE_STRETCH = 2 -- the most to pay for a recipe: twice its lowest listing
 
---- Recipes this character could learn now, for a profession whose known recipes were read (so
---- "not known" is certain), at a skill it has: from a recipe item in the data file
---- (`recipeItems`) listed on its faction AH, or from a trainer it has seen (`ctx.trainers`).
---- One entry per recipe, the cheapest source. Returns { { key, itemId, spellId, level, price,
---- trainer (true for a trainer's), skillLine } }, by spell id.
---- `skillOf(skillLine)` (optional) is the skill to test a recipe's level against: by default your
---- rank; leveling (Planner/Leveling.lua) passes your maximum to find what leveling unlocks.
-function Candidates.Learnable(ctx, skillOf)
-    local Market, H = ns.Market, ns.Holdings
-    skillOf = skillOf or function(skillLine) return ctx.professions[skillLine] end
-    local best = {}
-    for itemKey, row in pairs(ctx.data.recipeItems or {}) do
+--- Every way this character could learn each recipe it doesn't know: { [spellId] = { entries,
+--- cheapest first } }, at any skill (Candidates.BestSource picks one a skill allows). An entry:
+--- { spellId, skillLine, level, price, how, trainer (how == "trainer"), key and itemId (its
+--- recipe item: held, AH or vendor), npc and zone (a named NPC: a vendor, or the one trainer of
+--- several that teaches it), recorded (the price was seen in game), listed (a list price from the
+--- data file's recipe sources), limited (limited stock), held (where a held recipe item is:
+--- "bags", "bank", ...) }. `how`: "held" (a recipe item you have: free), "ah" (on your
+--- faction's AH), "trainer" (one you recorded, or the data file's list price), "vendor" (one you
+--- recorded selling it, or one of your faction the data file names). Left out: sources needing a
+--- reputation you don't have, a specialization, Merchant's Favor, or a trainer that's only a guess.
+function Candidates.LearnSources(ctx)
+    if ctx.learnSources then
+        return ctx.learnSources -- once per context: Leveling asks per profession
+    end
+    local H, Market, Sources = ns.Holdings, ns.Market, ns.Sources
+    local data = ctx.data
+    local all = {}
+    ctx.learnSources = all
+    local function offer(spellId, e)
+        if not spellId or ctx.known[spellId] then
+            return
+        end
+        local r = H.Recipe(data, spellId)
+        if not r then
+            return
+        end
+        e.spellId, e.skillLine = spellId, r.skillLine
+        e.trainer = e.how == "trainer" or nil
+        all[spellId] = all[spellId] or {}
+        table.insert(all[spellId], e)
+    end
+    for itemKey, row in pairs(data.recipeItems or {}) do
         local spellId, level = row[1], row[2]
-        local r = H.Recipe(ctx.data, spellId)
-        local rank = r and ctx.professions[r.skillLine] and skillOf(r.skillLine)
-        if rank and rank >= level and not ctx.known[spellId] and not ctx.skip[itemKey .. "@own"] then
+        local held = ctx.held[itemKey]
+        if held and (held.n or 0) > 0 then
+            local where = "bags"
+            for _, place in ipairs(H.PLACES) do
+                if (held[place] or 0) > 0 then
+                    where = place
+                    break
+                end
+            end
+            offer(spellId, { how = "held", price = 0, level = level, key = itemKey, itemId = tonumber(itemKey),
+                recorded = true, held = where })
+        end
+        if not ctx.skip[itemKey .. "@own"] then
             local it = Market.View(ctx.fields, ctx.houses.own, itemKey)
-            if it and it.min > 0 and it.qty > 0 and (not best[spellId] or it.min < best[spellId].price) then
-                best[spellId] = { key = itemKey, itemId = Market.ItemId(itemKey), spellId = spellId, level = level,
-                    price = it.min, skillLine = r.skillLine }
+            if it and it.min > 0 and it.qty > 0 then
+                offer(spellId, { how = "ah", price = it.min, level = level, key = itemKey, itemId = Market.ItemId(itemKey),
+                    recorded = true })
             end
         end
     end
     for spellId, t in pairs(ctx.trainers) do
-        local r = H.Recipe(ctx.data, spellId)
-        local rank = r and ctx.professions[r.skillLine] and skillOf(r.skillLine)
-        if rank and rank >= t.level and not ctx.known[spellId] and (not best[spellId] or t.cost < best[spellId].price) then
-            best[spellId] = { spellId = spellId, level = t.level, price = t.cost, trainer = true, skillLine = r.skillLine }
+        offer(spellId, { how = "trainer", price = t.cost, level = t.level, recorded = true })
+    end
+    for _, m in ipairs(ctx.merchants) do
+        for itemId, price in pairs(m.items or {}) do
+            local row = data.recipeItems and data.recipeItems[tostring(itemId)]
+            if row and price > 0 then
+                offer(row[1], { how = "vendor", price = price, level = row[2], key = tostring(itemId), itemId = itemId,
+                    npc = m.npc, zone = m.name, recorded = true })
+            end
         end
     end
+    local side = Sources.SIDES[ctx.faction or ""]
+    for key, s in pairs(data.recipeSources or {}) do
+        local spellId = tonumber(key)
+        if spellId and not ctx.known[spellId] and not s.spec and Sources.RepMet(s, ctx.standings) then
+            if s.cost and s.teachers then
+                for _, t in ipairs(s.teachers) do
+                    if Sources.ForSide(t, side) and not t.faction then
+                        offer(spellId, { how = "trainer", price = s.cost, level = s.learn, npc = t.npc, zone = t.zone,
+                            listed = true })
+                    end
+                end
+            elseif s.cost and s.trainer and not s.unsure then
+                offer(spellId, { how = "trainer", price = s.cost, level = s.learn, listed = true })
+            end
+            for _, v in ipairs(s.vendors or {}) do
+                if s.item and v.price and v.price > 0 and Sources.ForSide(v, side) and not v.faction then
+                    offer(spellId, { how = "vendor", price = v.price, level = s.learn, key = tostring(s.item),
+                        itemId = s.item, npc = v.npc, zone = v.zone, limited = v.limited, listed = true })
+                end
+            end
+        end
+    end
+    -- Cheapest first; at the same price, one seen in game, then the lower skill.
+    for _, list in pairs(all) do
+        table.sort(list, function(a, b)
+            if a.price ~= b.price then
+                return a.price < b.price
+            elseif (a.recorded or false) ~= (b.recorded or false) then
+                return a.recorded == true
+            end
+            return a.level < b.level
+        end)
+    end
+    return all
+end
+
+--- The cheapest of a recipe's sources (a LearnSources list) that skill `skill` allows; any
+--- level when `skill` is nil. Nil when none.
+function Candidates.BestSource(list, skill)
+    for _, e in ipairs(list or {}) do
+        if not skill or e.level <= skill then
+            return e
+        end
+    end
+    return nil
+end
+
+--- Whether a learn entry's recipe item is bought on the AH (entries saved before `how` were AH
+--- ones unless trained).
+function Candidates.FromAH(l)
+    return l.how == "ah" or (l.how == nil and not l.trainer)
+end
+
+--- Recipes this character could learn now (Candidates.LearnSources), for a profession whose
+--- known recipes were read (so "not known" is certain), at a skill it has. A list by spell id.
+--- `skillOf(skillLine)` (optional) is the skill to test a recipe's level against: by default your
+--- rank; leveling (Planner/Leveling.lua) passes your maximum to find what leveling unlocks.
+function Candidates.Learnable(ctx, skillOf)
+    skillOf = skillOf or function(skillLine) return ctx.professions[skillLine] end
     local list = {}
-    for _, e in pairs(best) do
-        list[#list + 1] = e
+    for _, sources in pairs(Candidates.LearnSources(ctx)) do
+        local skillLine = sources[1].skillLine
+        local e = ctx.professions[skillLine] and Candidates.BestSource(sources, skillOf(skillLine))
+        if e then
+            list[#list + 1] = e
+        end
     end
     table.sort(list, function(a, b) return a.spellId < b.spellId end)
     return list
@@ -741,12 +843,15 @@ function Candidates.EvaluateLearn(ctx, recipe, sink, maxCrafts, state, mustPay)
         return nil
     end
     c.learn = { key = recipe.key, itemId = recipe.itemId, spellId = recipe.spellId, level = recipe.level,
-        price = recipe.price, perDay = perDay, payback = recipe.price / perDay, trainer = recipe.trainer,
-        skillLine = recipe.skillLine }
+        price = recipe.price, perDay = perDay, payback = recipe.price > 0 and recipe.price / perDay or 0,
+        trainer = recipe.trainer, how = recipe.how, npc = recipe.npc, zone = recipe.zone, listed = recipe.listed,
+        limited = recipe.limited, held = recipe.held, skillLine = recipe.skillLine }
     c.profit = c.profit - recipe.price
     c.capital = c.capital + recipe.price
-    -- A trainer recipe is one stop (the trip there isn't counted); an AH one a buy and a use.
-    c.minutes = c.minutes + (recipe.trainer and Candidates.LEARN_MINUTES or (Candidates.BUY_MINUTES + Candidates.LEARN_MINUTES))
+    -- A trainer recipe is one stop and a held one a use (the trip isn't counted); one bought on
+    -- the AH or from a vendor a buy and a use.
+    local oneStop = recipe.trainer or recipe.how == "held"
+    c.minutes = c.minutes + (oneStop and Candidates.LEARN_MINUTES or (Candidates.BUY_MINUTES + Candidates.LEARN_MINUTES))
     local slack = net - recipe.price - ctx.minProfit
     if mustPay and slack < 0 then
         return nil

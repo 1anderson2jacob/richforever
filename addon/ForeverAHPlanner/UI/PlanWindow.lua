@@ -195,7 +195,14 @@ local function detailLines(step, travelMinutes)
             lines[#lines + 1] = gray(Style.PaybackText(step))
         end
     elseif step.type == "learn" then
-        lines[#lines + 1] = gray("Take the recipe from your mailbox, then right-click it in your bags.")
+        if step.held and step.held ~= "bags" then
+            lines[#lines + 1] = gray(string.format("You have it (%s): take it out, then right-click it in your bags.",
+                Style.CollectPlace(step.held)))
+        elseif step.held then
+            lines[#lines + 1] = gray("You have it: right-click it in your bags.")
+        else
+            lines[#lines + 1] = gray("Take the recipe from your mailbox (or your bags, from a vendor), then right-click it.")
+        end
     elseif step.type == "level" then
         for _, sg in ipairs(step.segments or {}) do
             lines[#lines + 1] = gray(string.format("%d-%d: %s, about %d casts", sg.from, sg.to,
@@ -218,12 +225,18 @@ local function detailLines(step, travelMinutes)
     elseif step.type == "train" then
         lines[#lines + 1] = gray(Style.PaybackText(step))
         lines[#lines + 1] = gray((step.npc and (step.npc .. (step.place and (" in " .. step.place) or ""))
-            or ("Your " .. Style.ProfessionName(step.skillLine) .. " trainer")) .. " teaches it (cost as recorded there).")
+            or ("Your " .. Style.ProfessionName(step.skillLine) .. " trainer")) .. " teaches it ("
+            .. (step.listed and "its list price: reputation may lower it" or "cost as recorded there") .. ").")
     elseif step.type == "post" then
         lines[#lines + 1] = gray(string.format("Post for %d h. Below %s the sale loses money.", step.hours or 24,
             plainMoney(step.minPrice or 0)))
     elseif step.type == "vendor" then
         lines[#lines + 1] = gray("Any vendor buys it.")
+    elseif step.type == "vendorbuy" and step.teaches then
+        lines[#lines + 1] = gray(Style.PaybackText(step))
+        lines[#lines + 1] = gray(string.format("Sold by %s%s (%s)%s.", step.npc or "a vendor",
+            step.place and (" in " .. step.place) or "", step.listed and "its list price: reputation may lower it"
+            or "seen there", step.limited and "; limited stock" or ""))
     elseif step.type == "vendorbuy" then
         lines[#lines + 1] = gray(string.format("%s in all. A reagent for a craft below.%s", plainMoney(step.price * step.qty),
             step.npc and string.format(" Sold by %s%s (seen there).", step.npc, step.place and (" in " .. step.place) or "")
@@ -251,6 +264,17 @@ local function detailLines(step, travelMinutes)
     end
     if step.risk then
         lines[#lines + 1] = Style.RiskLine(step.risk, step)
+    end
+    -- Where else the recipe is learned (the data file's recipe sources; drops and quests are
+    -- information only).
+    local spellId = (step.type == "learn" or step.type == "train") and step.spellId or step.teaches
+    local src = spellId and ns.Sources.Get(FAHP_Data, spellId)
+    if src then
+        lines[#lines + 1] = "Where it's learned:"
+        for _, line in ipairs(ns.Sources.Describe(src, ns.Sources.SIDES[Compat.PlayerFaction() or ""],
+            DataFile.FormatMoneyShort)) do
+            lines[#lines + 1] = gray(line)
+        end
     end
     return lines
 end
@@ -340,7 +364,7 @@ local function fillRow(row, entry, run, current)
     row.num:SetText(gray(tostring(s.index)))
     if s.type == "travel" then
         row.heading:SetPoint("LEFT", row, "LEFT", 46, 0)
-        local time = (s.estimated or (s.detour and not s.place)) and Style.TravelTime(s)
+        local time = (s.estimated or (s.detour and (s.unknown or not s.place))) and Style.TravelTime(s)
         row.heading:SetText(Style.TravelText(s) .. (time and gray("  " .. time) or "")
             .. (s.status == "skipped" and gray("  skipped") or ""))
         return
@@ -378,7 +402,7 @@ local function fillRow(row, entry, run, current)
     end
     if s.status == "skipped" then
         row.extra:SetText(gray("skipped"))
-    elseif (s.type == "buy" or s.type == "train") and s.payback then
+    elseif (s.type == "buy" or s.type == "train" or (s.type == "vendorbuy" and s.teaches)) and s.payback then
         row.extra:SetText(gray(string.format("%d d back", math.ceil(s.payback)))) -- a recipe: its payback
     elseif s.type == "buy" then
         row.extra:SetText(gray("max"))

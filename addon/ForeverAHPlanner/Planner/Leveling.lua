@@ -67,9 +67,9 @@ function Leveling.CastCost(ctx, r)
     return reagents - resale, reagents, units
 end
 
---- The recipes of profession `skillLine` a path may use: known ones, and ones a trainer or the
---- AH can teach (Candidates.Learnable's sources, at any level), each with { spellId, r, cost
---- (net per cast), learn = nil or { price, level, trainer, key, itemId } }.
+--- The recipes of profession `skillLine` a path may use: known ones, and ones you could learn
+--- (Candidates.LearnSources, at any level), each with { spellId, r, cost (net per cast), learn =
+--- nil or a LearnSources entry }.
 local function options(ctx, skillLine)
     local H = ns.Holdings
     local list, seen = {}, {}
@@ -99,19 +99,10 @@ local function options(ctx, skillLine)
     for spellId in pairs(ctx.known) do
         add(spellId, nil)
     end
-    for spellId, t in pairs(ctx.trainers or {}) do
-        if not ctx.known[spellId] then
-            add(spellId, { price = t.cost, level = t.level, trainer = true })
-        end
-    end
-    local Market = ns.Market
-    for itemKey, row in pairs(ctx.data.recipeItems or {}) do
-        local spellId, level = row[1], row[2]
-        if not ctx.known[spellId] then
-            local it = Market.View(ctx.fields, ctx.houses.own, itemKey)
-            if it and it.min > 0 and it.qty > 0 then
-                add(spellId, { price = it.min, level = level, key = itemKey, itemId = Market.ItemId(itemKey) })
-            end
+    -- What you could learn (held, the AH, trainers, vendors: Candidates.LearnSources), at any level.
+    for spellId, sources in pairs(ns.Candidates.LearnSources(ctx)) do
+        if sources[1].skillLine == skillLine then
+            add(spellId, sources[1])
         end
     end
     table.sort(list, function(a, b) return a.spellId < b.spellId end)
@@ -262,6 +253,7 @@ function Leveling.Path(ctx, skillLine, from, to)
             learned[s.spellId] = true
             local l = s.e.learn
             path.learn[#path.learn + 1] = { spellId = s.spellId, price = l.price, level = l.level, trainer = l.trainer,
+                how = l.how, npc = l.npc, zone = l.zone, listed = l.listed, limited = l.limited, held = l.held,
                 key = l.key, itemId = l.itemId, skillLine = skillLine, at = s.from }
             path.cost = path.cost + l.price
             path.spend = path.spend + l.price

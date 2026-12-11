@@ -94,6 +94,7 @@ function t.fresh()
     loadAddonFile("Planner/Holdings.lua", ns)
     loadAddonFile("Planner/Ranks.lua", ns)
     loadAddonFile("Planner/Leveling.lua", ns)
+    loadAddonFile("Planner/Sources.lua", ns)
     FAHP_Data = nil
     dofile("tests/fixtures/ForeverAHData.lua")
     return ns, FAHP_Data
@@ -101,7 +102,7 @@ end
 
 local files = { "tests/test_datafile.lua", "tests/test_market.lua", "tests/test_planner.lua", "tests/test_live.lua",
     "tests/test_scan.lua", "tests/test_holdings.lua", "tests/test_crafting.lua", "tests/test_travel.lua",
-    "tests/test_ui_smoke.lua" }
+    "tests/test_sources.lua", "tests/test_ui_smoke.lua" }
 for _, f in ipairs(files) do
     local register = dofile(f)
     register(t)

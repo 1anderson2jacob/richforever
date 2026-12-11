@@ -341,6 +341,23 @@ function Compat.KnowsSpell(spellId)
     return known == true
 end
 
+--- Your standing with a faction, counted as recipe items count it: 0 Hated .. 3 Neutral, 4 Friendly
+--- .. 7 Exalted (the client's `reaction` - 1); nil when the client can't say.
+function Compat.FactionStanding(factionId)
+    local reaction
+    if C_Reputation and C_Reputation.GetFactionDataByID then
+        local ok, d = pcall(C_Reputation.GetFactionDataByID, factionId)
+        reaction = ok and type(d) == "table" and d.reaction or nil
+    elseif GetFactionInfoByID then
+        local ok, _, _, standing = pcall(GetFactionInfoByID, factionId)
+        reaction = ok and standing or nil
+    end
+    if type(reaction) ~= "number" or (issecretvalue and issecretvalue(reaction)) or reaction < 1 or reaction > 8 then
+        return nil
+    end
+    return reaction - 1
+end
+
 --- True once the character is in the world: the addon was loaded after login (PLAYER_LOGIN
 --- has already fired, so Core runs its login work at ADDON_LOADED instead).
 function Compat.IsLoggedIn()

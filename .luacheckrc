@@ -29,6 +29,8 @@ read_globals = {
   "IsTradeskillTrainer",
   "C_Container",
   "C_Spell",
+  "C_Reputation",
+  "GetFactionInfoByID",
   "C_TradeSkillUI",
   "GetInboxHeaderInfo",
   "GetInboxItem",

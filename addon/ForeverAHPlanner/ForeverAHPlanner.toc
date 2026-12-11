@@ -23,6 +23,7 @@ Planner\Run.lua
 Planner\Holdings.lua
 Planner\Ranks.lua
 Planner\Leveling.lua
+Planner\Sources.lua
 UI\Style.lua
 UI\PlanWindow.lua
 UI\StepPanel.lua

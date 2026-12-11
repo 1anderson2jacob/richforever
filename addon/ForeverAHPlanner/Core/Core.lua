@@ -552,6 +552,24 @@ end
 -- Vendor prices as the game client has them (Compat.ItemSellPrice), kept for the session: they
 -- don't change, and the data file's are wrong for some Forever items.
 local sellPrices = {}
+--- Your standing ({ [faction id] = 0 Hated .. 7 Exalted }) with each faction a recipe source in
+--- the data file asks reputation of.
+local function standingsFor(data)
+    local out = {}
+    for _, src in pairs(data.recipeSources or {}) do
+        local id = src.rep and src.rep[1]
+        if id and out[id] == nil then
+            out[id] = Compat.FactionStanding(id) or false
+        end
+    end
+    for id, v in pairs(out) do
+        if v == false then
+            out[id] = nil
+        end
+    end
+    return out
+end
+
 local function clientSellPrice(itemId, load)
     local price = sellPrices[itemId]
     if price == nil then
@@ -669,6 +687,10 @@ function ns.BuildPlans(force)
         minProfit = settings.minProfitCopper,
         stations = settings.stations ~= false,
         vendorPrice = clientSellPrice,
+        -- Recipe sources (data file minor 4): merchants you recorded (their recipe items), and
+        -- your standing with the factions recipe items ask reputation of.
+        merchants = ForeverAHPlannerDB.places and ForeverAHPlannerDB.places.merchant or {},
+        standings = standingsFor(data),
     }
     local parts = { string.format("Data %s old, %d day%s of history", DataFile.FormatAge(check.age),
         env.historyDays, env.historyDays == 1 and "" or "s") }
@@ -1042,6 +1064,52 @@ local function setRuleset(arg)
     Compat.Print("Unknown ruleset. Choose one of: " .. table.concat(RULESETS, ", ") .. ", or auto")
 end
 
+local SOURCE_MAX = 3 -- recipes described in full by /fahp source; more are only named
+
+--- /fahp source <recipe>: where recipes whose name contains `query` are learned (the data file's
+--- recipe sources: trainers, vendors, quests, drops), for your faction.
+local function printSource(query)
+    local data = FAHP_Data
+    if query == "" then
+        Compat.Print("Usage: /fahp source <recipe name>, e.g. /fahp source arcanite")
+        return
+    elseif not (data and data.recipeSources) then
+        Compat.Print("This data file has no recipe sources yet (it needs a newer collector; sync again later).")
+        return
+    end
+    local q = string.lower(query)
+    local matches = {}
+    for key, src in pairs(data.recipeSources) do
+        local spellId = tonumber(key)
+        local name = spellId and Compat.SpellName(spellId)
+        if name and string.find(string.lower(name), q, 1, true) then
+            matches[#matches + 1] = { spellId = spellId, name = name, src = src }
+        end
+    end
+    table.sort(matches, function(a, b) return a.name < b.name end)
+    if #matches == 0 then
+        Compat.Print("No recipe's name contains \"" .. query .. "\".")
+        return
+    end
+    local known = ns.Holdings.Known(charState())
+    local side = ns.Sources.SIDES[Compat.PlayerFaction() or ""]
+    for i = 1, math.min(#matches, SOURCE_MAX) do
+        local m = matches[i]
+        Compat.Print(ns.Style.RecipeName(m.spellId, m.src.item) .. (known[m.spellId] and " (you know it)" or "") .. ":")
+        for _, line in ipairs(ns.Sources.Describe(m.src, side, DataFile.FormatMoneyShort)) do
+            Compat.Print("  " .. line)
+        end
+    end
+    if #matches > SOURCE_MAX then
+        local names = {}
+        for i = SOURCE_MAX + 1, math.min(#matches, SOURCE_MAX + 10) do
+            names[#names + 1] = matches[i].name
+        end
+        Compat.Print(string.format("%d more: %s%s. Type more of the name to see one.", #matches - SOURCE_MAX,
+            table.concat(names, ", "), #matches > SOURCE_MAX + 10 and ", ..." or ""))
+    end
+end
+
 local function handleSlash(msg)
     local cmd, arg = string.match(msg or "", "^%s*(%S*)%s*(.-)%s*$")
     cmd = string.lower(cmd or "")
@@ -1054,6 +1122,8 @@ local function handleSlash(msg)
         printHeld(string.lower(arg))
     elseif cmd == "recipes" then
         printRecipes()
+    elseif cmd == "source" then
+        printSource(arg)
     elseif cmd == "level" then
         levelCommand(arg)
     elseif cmd == "skillups" then
@@ -1096,7 +1166,7 @@ local function handleSlash(msg)
         ForeverAHPlannerDB = defaults()
         Compat.Print("Saved settings reset.")
     else
-        Compat.Print("Commands: /fahp status | /fahp plans [chat] | /fahp held [name] | /fahp recipes"
+        Compat.Print("Commands: /fahp status | /fahp plans [chat] | /fahp held [name] | /fahp recipes | /fahp source <recipe>"
             .. " | /fahp level <profession> [skill] [follow] | /fahp skillups | /fahp scan"
             .. " | /fahp step | /fahp stop | /fahp set"
             .. " | /fahp minimap | /fahp coins | /fahp ruleset <name|auto> | /fahp debug | /fahp reset")

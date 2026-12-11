@@ -34,7 +34,7 @@ function Travel.Sides(c)
     if c.src == "own" or c.src == "neutral" then
         buy = c.src
     elseif c.kind == "craft" then
-        if c.learn and not c.learn.trainer then
+        if c.learn and ns.Candidates.FromAH(c.learn) then
             buy = "own"
         end
         for _, g in ipairs(c.reagents or {}) do
@@ -315,13 +315,24 @@ function Travel.Needs(env, step)
         kind, list = "vendor", sellersOf(env, step.itemId)
     elseif step.type == "train" or (step.type == "rank" and step.where == "trainer") then
         kind, list = "trainer", trainersOf(env, step.skillLine)
+        if step.named then
+            -- Only some trainers teach it (the recipe sources name them): that one, if recorded.
+            local named = {}
+            for _, p in ipairs(list) do
+                if p.npc == step.npc then
+                    named[#named + 1] = p
+                end
+            end
+            list = named
+        end
     elseif step.type == "collect" and step.where == "bank" then
         kind, list = "bank", env.places and env.places.bank or {}
     end
     -- A trainer not recorded yet still means going somewhere (an empty list): the step gets an
     -- untimed trip to "your <profession> trainer" (the user, 7 Dec 2026: a Train step with no
-    -- place read as taught by the trainer before it).
-    if kind and (#list > 0 or kind == "trainer") then
+    -- place read as taught by the trainer before it); so does a vendor the recipe sources name
+    -- (`named`: "Alchemist Pestlezugg in Tanaris", the user's choice 11 Dec 2026).
+    if kind and (#list > 0 or kind == "trainer" or step.named) then
         return kind, list
     end
     return nil
@@ -428,6 +439,8 @@ function Travel.Detours(env, route, c)
     end
     if c.learn and c.learn.trainer then
         need("trainer", trainersOf(env, c.learn.skillLine))
+    elseif c.learn and c.learn.how == "vendor" then
+        need("vendor", sellersOf(env, c.learn.itemId))
     end
     return out
 end
@@ -484,9 +497,13 @@ function Travel.PlaceSteps(env, plan)
             here, away, unknownAt = stop or (here ~= LOST and here or nil), false, nil
             after = after + (s.minutes or 0)
         elseif kind and #list == 0 then
-            if unknownAt ~= s.skillLine then
-                add({ type = "travel", where = kind, detour = true, skillLine = s.skillLine, gold = 0, depends = {} })
-                unknownAt = s.skillLine
+            -- Somewhere not recorded: your <profession> trainer, or an NPC the recipe sources name
+            -- in its zone (`unknown`: the trip can't be timed).
+            local where = s.named and (s.npc .. "@" .. tostring(s.place)) or s.skillLine
+            if unknownAt ~= where then
+                add({ type = "travel", where = kind, detour = true, skillLine = s.skillLine, gold = 0, depends = {},
+                    npc = s.named and s.npc or nil, place = s.named and s.place or nil, unknown = true })
+                unknownAt = where
             end
             here, away = LOST, true
         elseif kind then

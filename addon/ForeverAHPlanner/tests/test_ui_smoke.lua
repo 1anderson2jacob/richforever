@@ -1849,6 +1849,7 @@ return function(t)
 
     t.it("records where vendors are and what they sell; a plan goes to the one that has its reagent", function()
         local ns, chat = setup(100 * 10000)
+        FAHP_Data.recipeSources = nil -- reagent vendors only (recipe sources: their own test)
         local function item(id, count)
             return { itemID = id, stackCount = count, isBound = false,
                 hyperlink = "|cffffffff|Hitem:" .. id .. "::::::::60:::::::::|h[x]|h|r" }
@@ -2116,8 +2117,34 @@ return function(t)
         t.truthy(at, "a Later heading")
         t.truthy(rows[at + 1].text:find("^" .. casts[2].index .. " Craft"), rows[at + 1].text)
     end)
+    t.it("recipe sources: /fahp source, and a vendor's recipe on the Investments tab with an untimed trip", function()
+        local _, chat = setup(100 * 10000)
+        world.professions = { indices = { 1 }, { "Alchemy", 280, 300, 171 } }
+        fire("SKILL_LINES_CHANGED")
+        world.trade = { skillLine = 171, name = "Alchemy", rank = 280, max = 300, recipes = { [2330] = true } }
+        fire("TRADE_SKILL_SHOW")
+        SlashCmdList.FOREVERAHPLANNER("source arcanite")
+        t.truthy(chatHas(chat, "Transmute: Arcanite:"), "the recipe")
+        t.truthy(chatHas(chat, "Vendor: Alchemist Pestlezugg, Tanaris, "), "its vendor")
+        SlashCmdList.FOREVERAHPLANNER("source nothing like it")
+        t.truthy(chatHas(chat, "No recipe's name contains"))
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        click("Investments")
+        local trip = rowWith(planRows(), "Go to Alchemist Pestlezugg in Tanaris")
+        t.truthy(trip, "an untimed trip to the vendor")
+        t.truthy(plain(trip.text):find("travel time not known"), trip.text)
+        local row = rowWith(planRows(), "Buy 1 x item 12958")
+        t.truthy(row and plain(row.text):find("from Alchemist Pestlezugg"), "bought from the vendor")
+        t.truthy(plain(row.row.extra.text):find("%d+ d back"), "with its payback")
+        row.row.scripts.OnEnter(row.row)
+        local tip = plain(table.concat(GameTooltip.lines, " "))
+        t.truthy(tip:find("its list price: reputation may lower it"), tip)
+        t.truthy(tip:find("Where it's learned:"), tip)
+    end)
+
     t.it("investments: the tab, buying a recipe, learning it, then crafting with it", function()
         local ns, chat = setup(100 * 10000)
+        FAHP_Data.recipeSources = nil -- the AH's recipe (recipe sources: their own test)
         world.professions = { indices = { 1 }, { "Alchemy", 280, 300, 171 } }
         fire("SKILL_LINES_CHANGED")
         world.trade = { skillLine = 171, name = "Alchemy", rank = 280, max = 300, recipes = { [2330] = true } }

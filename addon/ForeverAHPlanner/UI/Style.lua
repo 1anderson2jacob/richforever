@@ -23,7 +23,7 @@ Style.ACTION_COLORS = {
 Style.ACTION_WORDS = { buy = "Buy", vendorbuy = "Buy", post = "Post", vendor = "Sell", travel = "Go", craft = "Craft",
     collect = "Get", learn = "Learn", train = "Train", level = "Level" } -- "Collect" didn't fit the plan window's action column
 
-local PLACES = { bank = "your bank", mail = "your mailbox" }
+local PLACES = { bank = "your bank", mail = "your mailbox", warband = "the warband bank" }
 
 -- The word both windows show by their spinner while plans build (one word for both, the user).
 Style.PLANNING = "Planning..."
@@ -209,7 +209,9 @@ end
 --- when the plan was made), or for a Blackwater trip it couldn't time, the settings tab's round
 --- trip (`roundTrip`, minutes). Nil when there's nothing to say.
 function Style.TravelTime(step, roundTrip)
-    if step.detour and not step.place then
+    if step.detour and step.unknown and step.npc then
+        return "travel time not known: once you've talked to them, plans know where"
+    elseif step.detour and not step.place then
         return "not recorded yet: talk to the trainer once and plans will know where"
     elseif step.estimated and step.minutes then
         return step.minutes < 1 and "under a minute away" or string.format("about %d min", math.floor(step.minutes + 0.5))
@@ -321,7 +323,8 @@ function Style.StepText(step, opts)
             Style.ProfessionName(step.skillLine), money(step.price or 0), at and ("  " .. Style.Gray("(" .. at .. ")")) or "")
     elseif step.type == "learn" then
         return string.format("%s %s from %s  %s", Style.Action("learn"), Style.RecipeName(step.spellId, step.itemId), item,
-            Style.Gray("(right-click it in your bags)"))
+            Style.Gray(step.held and step.held ~= "bags" and ("(you have it: " .. Style.CollectPlace(step.held) .. ")")
+                or step.held and "(you have it: right-click it in your bags)" or "(right-click it in your bags)"))
     elseif step.type == "buy" then
         local about = step.avgBuy and (", about " .. plainMoney(step.avgBuy) .. " each") or ""
         return string.format("%s up to %d x %s at %s or less  %s", Style.Action("buy"), step.qty, item,

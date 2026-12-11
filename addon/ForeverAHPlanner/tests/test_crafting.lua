@@ -361,6 +361,7 @@ return function(t)
 
     t.it("finds recipes to learn from the AH: known professions, enough skill, not known, listed", function()
         local ns, data = t.fresh()
+        data.recipeSources = nil -- AH and recorded trainers only (sources: test_sources.lua)
         local function learnable(opts)
             return ns.Candidates.Learnable(context(ns, data, opts))
         end
@@ -381,6 +382,7 @@ return function(t)
 
     t.it("the Investments plan buys and learns recipes that pay back in time, quickest first", function()
         local ns, data = t.fresh()
+        data.recipeSources = nil -- AH and recorded trainers only (sources: test_sources.lua)
         local e = env(data, { professions = { [171] = 280 }, known = { [2330] = true }, paybackDays = 14 })
         local invest = ns.Plans.BuildAll(e).invest
         t.eq(#invest.actions, 1)
@@ -407,6 +409,7 @@ return function(t)
 
     t.it("the Most gold plan learns a recipe when crafting pays it back within its window", function()
         local ns, data = t.fresh()
+        data.recipeSources = nil -- AH and recorded trainers only (sources: test_sources.lua)
         local short = ns.Plans.BuildAll(env(data, { professions = { [171] = 280 }, windowDays = 3 })).most
         for _, c in ipairs(short.actions) do
             t.truthy(not c.learn, "3 days of transmutes don't repay the recipe")
@@ -470,6 +473,7 @@ return function(t)
 
     t.it("trainer recipes: learnable at your skill, trained in one step, first in the Investments plan", function()
         local ns, data = t.fresh()
+        data.recipeSources = nil -- AH and recorded trainers only (sources: test_sources.lua)
         local trainers = { [2330] = { cost = 100, level = 1 }, [17187] = { cost = 50000, level = 285 } }
         local list = ns.Candidates.Learnable(context(ns, data, { professions = { [171] = 280 }, trainers = trainers,
             known = { [17187] = true } }))

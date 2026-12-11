@@ -502,7 +502,7 @@ local function layoutSteps(plan, held, now, sessionMinutes)
         -- mailbox trip).
         each(function(c) return side and c.src == side and buyAt[c] == v end, buy)
         -- Recipes to learn (2d part 2): bought with the rest, learned once out of the mailbox.
-        each(function(c) return c.learn ~= nil and not c.learn.trainer and here(c) end, function(c)
+        each(function(c) return c.learn ~= nil and ns.Candidates.FromAH(c.learn) and here(c) end, function(c)
             local l = c.learn
             recipeBuy[c] = add({ type = "buy", where = "own", key = l.key, itemId = l.itemId, qty = 1,
                 price = l.maxBuy, avgBuy = l.price, gold = -l.price, teaches = l.spellId, level = l.level,
@@ -522,9 +522,10 @@ local function layoutSteps(plan, held, now, sessionMinutes)
         each(function(c) return c.learn ~= nil and here(c) end, function(c)
             if c.learn.trainer then
                 learnStep[c] = add(Plans.TrainStep(c))
+            elseif c.learn.how == "vendor" then
+                learnStep[c] = add(Plans.LearnStep(c.learn, { add(Plans.RecipeVendorStep(c.learn, c.riskInfo)) }))
             else
-                learnStep[c] = add({ type = "learn", where = "bags", key = c.learn.key, itemId = c.learn.itemId,
-                    qty = 1, spellId = c.learn.spellId, level = c.learn.level, gold = 0, depends = { recipeBuy[c] } })
+                learnStep[c] = add(Plans.LearnStep(c.learn, { recipeBuy[c] }))
             end
         end)
         for _, vi in ipairs(vendorReagents) do
@@ -773,12 +774,32 @@ function Plans.ActionRisk(c, env)
 end
 
 --- A Train step: learn a recipe at its profession's trainer, paying there (bought and learned in
---- one step, per the spec).
+--- one step, per the spec). A trainer the recipe sources name (only some teach it) is `npc` in
+--- `place` (its zone) until Travel finds it recorded; `listed`: the price is the list price.
 function Plans.TrainStep(c)
     local l = c.learn
     return { type = "train", where = "trainer", key = c.key, itemId = c.itemId, qty = 1, spellId = l.spellId,
         skillLine = l.skillLine, level = l.level, price = l.price, perDay = l.perDay, payback = l.payback,
-        gold = -l.price, risk = c.riskInfo }
+        gold = -l.price, risk = c.riskInfo, npc = l.npc, place = l.zone, named = l.npc and true or nil,
+        listed = l.listed }
+end
+
+--- A Buy from vendor step for a recipe item (learn entry `l`, how = "vendor"): at a merchant you
+--- recorded selling it, or the NPC the recipe sources name (`npc` in `place`, its zone, until
+--- Travel finds it recorded). `listed`: the list price; `limited`: limited stock.
+function Plans.RecipeVendorStep(l, risk)
+    return { type = "vendorbuy", where = "vendor", key = l.key, itemId = l.itemId, qty = 1, price = l.price,
+        gold = -l.price, teaches = l.spellId, level = l.level, perDay = l.perDay, payback = l.payback,
+        skillLine = l.skillLine, npc = l.npc, place = l.zone, named = l.npc and true or nil, listed = l.listed,
+        limited = l.limited, risk = risk }
+end
+
+--- A Learn step: use recipe item of learn entry `l`, after `depends` (its buy); `held`: where a
+--- recipe item you already have is ("bags", "bank", "mail", "warband").
+function Plans.LearnStep(l, depends)
+    return { type = "learn", where = "bags", key = l.key, itemId = l.itemId, qty = 1, spellId = l.spellId,
+        level = l.level, perDay = l.perDay, payback = l.payback, gold = 0,
+        held = l.how == "held" and (l.held or "bags") or nil, depends = depends }
 end
 
 Plans.LEVEL_BUY_STRETCH = 1.25 -- the most to pay for a leveling reagent: its value plus a quarter
@@ -788,12 +809,14 @@ Plans.LEVEL_BUY_STRETCH = 1.25 -- the most to pay for a leveling reagent: its va
 local function learnStepFor(l, buyIndex, after)
     local depends = { after }
     if l.trainer then
-        return { type = "train", where = "trainer", qty = 1, spellId = l.spellId, skillLine = l.skillLine,
-            level = l.level, price = l.price, gold = -l.price, depends = depends }
+        local train = Plans.TrainStep({ learn = l })
+        train.perDay, train.payback, train.depends = nil, nil, depends
+        return train
     end
     depends[#depends + 1] = buyIndex
-    return { type = "learn", where = "bags", key = l.key, itemId = l.itemId, qty = 1, spellId = l.spellId,
-        level = l.level, gold = 0, depends = depends }
+    local learn = Plans.LearnStep(l, depends)
+    learn.perDay, learn.payback = nil, nil
+    return learn
 end
 
 --- The key of the step buying a rank's book (`buyOf`).
@@ -890,11 +913,16 @@ local function investSteps(plan)
         return step.index
     end
     local fromAH, bundles = {}, {}
+    local vendorRecipes, heldRecipes = {}, {}
     for _, c in ipairs(plan.actions) do
         if c.leveling then
             bundles[#bundles + 1] = c
         elseif c.learn.trainer then
             add(Plans.TrainStep(c))
+        elseif c.learn.how == "vendor" then
+            vendorRecipes[#vendorRecipes + 1] = c.learn
+        elseif c.learn.how == "held" then
+            heldRecipes[#heldRecipes + 1] = c.learn
         else
             fromAH[#fromAH + 1] = c
         end
@@ -911,12 +939,16 @@ local function investSteps(plan)
             end
         end
         for _, l in ipairs(c.leveling.learn) do
-            if not l.trainer then
+            if ns.Candidates.FromAH(l) then
                 recipeBuys[#recipeBuys + 1] = l
+            elseif l.how == "vendor" then
+                vendorRecipes[#vendorRecipes + 1] = l
             end
         end
-        if c.learn and not c.learn.trainer then
+        if c.learn and ns.Candidates.FromAH(c.learn) then
             recipeBuys[#recipeBuys + 1] = c.learn
+        elseif c.learn and c.learn.how == "vendor" then
+            vendorRecipes[#vendorRecipes + 1] = c.learn
         end
         local keys = {}
         for key in pairs(c.leveling.reagents) do
@@ -959,9 +991,24 @@ local function investSteps(plan)
         end
     end
     for _, c in ipairs(fromAH) do
-        add({ type = "learn", where = "bags", key = c.learn.key, itemId = c.learn.itemId, qty = 1,
-            spellId = c.learn.spellId, level = c.learn.level, perDay = c.learn.perDay, payback = c.learn.payback,
-            gold = 0, depends = { buyOf[c.learn.spellId] } })
+        add(Plans.LearnStep(c.learn, { buyOf[c.learn.spellId] }))
+    end
+    -- Recipes from vendors (bought there, learned at once unless leveling needs them later), and
+    -- ones you already hold.
+    local simpleVendor = {}
+    for _, c in ipairs(plan.actions) do
+        if not c.leveling and c.learn and c.learn.how == "vendor" then
+            simpleVendor[c.learn] = true
+        end
+    end
+    for _, l in ipairs(vendorRecipes) do
+        buyOf[l.spellId] = add(Plans.RecipeVendorStep(l))
+        if simpleVendor[l] then
+            add(Plans.LearnStep(l, { buyOf[l.spellId] }))
+        end
+    end
+    for _, l in ipairs(heldRecipes) do
+        add(Plans.LearnStep(l, {}))
     end
     for _, v in ipairs(vendorOrder) do
         local units = math.ceil(v.units)
@@ -978,8 +1025,7 @@ local function investSteps(plan)
             train.depends = { last }
             add(train)
         else
-            add({ type = "learn", where = "bags", key = l.key, itemId = l.itemId, qty = 1, spellId = l.spellId,
-                level = l.level, perDay = l.perDay, payback = l.payback, gold = 0, depends = { last, buyOf[l.spellId] } })
+            add(Plans.LearnStep(l, { last, buyOf[l.spellId] }))
         end
     end
     return steps

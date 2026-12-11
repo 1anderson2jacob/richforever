@@ -109,7 +109,8 @@ export const recipeSourceSchema = z.object({
   item: posInt.optional(),
   /** The recipe item binds on pickup. */
   bop: z.literal(true).optional(),
-  /** Reputation the recipe item needs: [faction id, faction name, standing (4 Friendly .. 8 Exalted)]. */
+  /** Reputation the recipe item needs to be bought or used: [faction id, faction name, standing (the item
+   *  table's count: 0 Hated .. 3 Neutral, 4 Friendly, 5 Honored, 6 Revered, 7 Exalted)]. */
   rep: z.tuple([posInt, z.string(), z.number().int()]).optional(),
   /** Comes with the profession's skill by itself. */
   auto: z.literal(true).optional(),
