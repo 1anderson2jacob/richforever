@@ -193,6 +193,24 @@ local function readTrainerSoon()
     return false
 end
 
+--- This character's cooldowns from the spell API, read when they're used (plans, /fahp status,
+--- /fahp recipes), so no profession window is needed and casts made while the addon was off
+--- count. Only known recipes (read from a profession window once). True when a saved cooldown
+--- changed.
+function Detect.ReadSpellCooldowns()
+    local readings, changed = ns.Holdings.ReadSpellCooldowns(state(), FAHP_Data, Compat.SpellCooldown, Compat.Now())
+    if ns.debug then
+        for _, r in ipairs(readings) do
+            debug(string.format("spell cooldown %s: %s", Compat.SpellName(r.spellId) or r.spellId,
+                r.left > 0 and (ns.DataFile.FormatAge(r.left) .. " left") or "ready"))
+        end
+    end
+    if changed > 0 then
+        Detect.version = Detect.version + 1
+    end
+    return changed > 0
+end
+
 --- At login (Core.lua's PLAYER_LOGIN): gold, bags, professions.
 function Detect.OnLogin()
     Detect.ReadGold()

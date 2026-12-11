@@ -280,6 +280,40 @@ function Compat.RecipeCooldown(spellId)
     return left or 0
 end
 
+--- Seconds left on a spell's cooldown (0 = ready) from the spell API, which needs no window
+--- open, or nil when the client can't say. A shared cooldown (the transmutes) shows on each
+--- spell in it; 2 s or less is the global cooldown, so ready.
+function Compat.SpellCooldown(spellId)
+    local function read()
+        local start, duration
+        if C_Spell and C_Spell.GetSpellCooldown then
+            local info = C_Spell.GetSpellCooldown(spellId)
+            if type(info) ~= "table" then
+                return nil
+            end
+            start, duration = info.startTime, info.duration
+        elseif GetSpellCooldown then
+            start, duration = GetSpellCooldown(spellId)
+        end
+        if type(start) ~= "number" or type(duration) ~= "number" or not GetTime
+            or (issecretvalue and (issecretvalue(start) or issecretvalue(duration))) then
+            return nil
+        end
+        if start <= 0 or duration <= 2 then
+            return 0
+        end
+        return math.max(0, start + duration - GetTime())
+    end
+    local ok, left = pcall(read)
+    return ok and left or nil
+end
+
+--- True once the character is in the world: the addon was loaded after login (PLAYER_LOGIN
+--- has already fired, so Core runs its login work at ADDON_LOADED instead).
+function Compat.IsLoggedIn()
+    return IsLoggedIn ~= nil and IsLoggedIn() == true
+end
+
 --- A spell's name ("Transmute: Arcanite"), or nil.
 function Compat.SpellName(spellId)
     if C_Spell and C_Spell.GetSpellName then

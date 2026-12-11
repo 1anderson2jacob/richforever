@@ -6,7 +6,7 @@
 -- luacheck: globals ForeverAHPlannerDB SLASH_FOREVERAHPLANNER1 UnitExists C_AuctionHouse AuctionHouseFrame MenuUtil
 -- luacheck: globals GameTooltip C_UI Minimap GetCursorPosition AuctionHouseFrameDisplayMode ChatFrameUtil
 -- luacheck: globals IsShiftKeyDown C_Container C_TradeSkillUI C_Spell GetInboxNumItems GetInboxHeaderInfo GetInboxItem
--- luacheck: globals GetInboxItemLink GetProfessions GetProfessionInfo
+-- luacheck: globals GetInboxItemLink GetProfessions GetProfessionInfo GetTime IsLoggedIn
 -- luacheck: globals GetNumTrainerServices GetTrainerServiceInfo GetTrainerServiceCost GetTrainerServiceSkillReq
 -- luacheck: globals GetTrainerServiceTypeFilter GetTrainerServiceStepIndex IsTradeskillTrainer debugprofilestop
 -- luacheck: globals C_Map C_AddOns ShortestPathForever GetMerchantNumItems GetMerchantItemID GetMerchantItemInfo
@@ -85,7 +85,8 @@ return function(t)
     -- What the stubbed client shows: bag counts, the auctioneer's faction, loaded listings.
     local world
 
-    --- opts.noTravel: Shortest Path Forever isn't installed.
+    --- opts.noTravel: Shortest Path Forever isn't installed. opts.lateLoad: the addon is loaded
+    --- once you're already in the world (no PLAYER_LOGIN).
     local function setup(money, opts)
         opts = opts or {}
         frames = {}
@@ -94,7 +95,7 @@ return function(t)
             -- Detection (2c): container slots per bag id ({ itemID, stackCount, isBound,
             -- hyperlink }), the mailbox ({ money, cod, items = { { id, count } } }), professions,
             -- the open profession window and recipe cooldowns (seconds left).
-            containers = {}, inbox = {}, professions = {}, trade = nil, recipeCooldowns = {} }
+            containers = {}, inbox = {}, professions = {}, trade = nil, recipeCooldowns = {}, spellCooldowns = {} }
         CreateFrame = function(kind, name, parent, template)
             local f = stub(kind)
             f.name, f.parent, f.template = name, parent, template
@@ -164,7 +165,16 @@ return function(t)
             GetRecipeInfo = function(id) return { recipeID = id, learned = world.trade.recipes[id] == true } end,
             GetRecipeCooldown = function(id) return world.recipeCooldowns[id] end,
         }
-        C_Spell = { GetSpellName = function(id) return id == 17187 and "Transmute: Arcanite" or nil end }
+        C_Spell = { GetSpellName = function(id) return id == 17187 and "Transmute: Arcanite" or nil end,
+            -- Seconds left per spell id: world.spellCooldowns, else what the profession window
+            -- says (the game reports one cooldown both ways); none: ready.
+            GetSpellCooldown = function(id)
+                local left = world.spellCooldowns[id] or world.recipeCooldowns[id]
+                return left and { startTime = 500, duration = left, isEnabled = true, modRate = 1 }
+                    or { startTime = 0, duration = 0, isEnabled = true, modRate = 1 }
+            end }
+        GetTime = function() return 500 end
+        IsLoggedIn = function() return opts.lateLoad == true end
         C_GameRules = { IsGameRuleActive = function() return false end } -- Normal ruleset
         C_Item = {
             GetItemNameByID = function(id) return id == 4338 and "Mageweave Cloth" or nil end,
@@ -347,7 +357,9 @@ return function(t)
         end
         local events = eventFrame()
         events.scripts.OnEvent(events, "ADDON_LOADED", "ForeverAHPlanner")
-        events.scripts.OnEvent(events, "PLAYER_LOGIN")
+        if not opts.lateLoad then -- loaded after login: PLAYER_LOGIN has already fired
+            events.scripts.OnEvent(events, "PLAYER_LOGIN")
+        end
         return ns, chat
     end
 
@@ -1767,6 +1779,11 @@ return function(t)
         fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 17187)
         t.eq(state.cooldowns[17187], FAHP_Data.generatedAt + 600 + 169200)
         fire("UNIT_SPELLCAST_SUCCEEDED", "party1", "cast", 17187)
+        -- Cast with the addon off: the spell API's cooldown is read when it's used, no window open.
+        world.spellCooldowns[17187] = 100000
+        SlashCmdList.FOREVERAHPLANNER("recipes")
+        t.eq(state.cooldowns[17187], FAHP_Data.generatedAt + 600 + 100000)
+        t.truthy(chatHas(chat, "Cooldowns: Transmute: Arcanite in 1d 3h%."))
         -- Someone else's profession (a linked one) isn't yours: not read.
         world.trade = { skillLine = 171, name = "Alchemy", linked = true, recipes = { [17187] = true } }
         fire("TRADE_SKILL_LIST_UPDATE")
@@ -1778,6 +1795,14 @@ return function(t)
         SlashCmdList.FOREVERAHPLANNER("held mage")
         t.eq(#chat, before + 1, "a name filter lists only the matches")
         t.truthy(plain(chat[#chat]):find("60 x .*Mageweave"))
+    end)
+
+    t.it("loaded after login (no PLAYER_LOGIN): its login work runs at ADDON_LOADED", function()
+        local _, chat = setup(100 * 10000, { lateLoad = true })
+        local state = ForeverAHPlannerDB.chars["Tester-"]
+        t.eq({ state.gold, state.faction }, { 100 * 10000, "Alliance" }, "gold and faction read")
+        SlashCmdList.FOREVERAHPLANNER("status")
+        t.truthy(#chat > 0)
     end)
 
     t.it("records where vendors are and what they sell; a plan goes to the one that has its reagent", function()
@@ -1913,6 +1938,7 @@ return function(t)
             end
         end
         t.truthy(ns.Run.Blocker(run, transmute), "waiting for its bars")
+        world.recipeCooldowns[17187] = 169200 -- the game starts its cooldown
         fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 17187)
         t.eq({ transmute.status, transmute.done }, { "done", 1 })
         t.eq(second.readyAt, GetServerTime() + 169200, "the second cast waits a cooldown from the real cast")

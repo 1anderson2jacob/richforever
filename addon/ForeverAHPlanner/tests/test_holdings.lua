@@ -119,6 +119,46 @@ return function(t)
         t.eq({ list[1].spellId, list[1].left }, { 17559, 0 }, "ready first")
     end)
 
+    t.it("reads cooldowns from the spell API: the game's reading wins", function()
+        local ns, data = t.fresh()
+        local H = ns.Holdings
+        data.recipes["17559"] = { 7078, 1, { ["7082"] = 1 }, 171, 275, 290, 82800, 310 }
+        local state = {}
+        H.SaveRecipes(state, data, { skillLine = 171, name = "Alchemy", known = { 17187, 17559, 2330 } }, 0)
+        local left = { [17187] = 7200, [17559] = 0, [2330] = 50 }
+        local asked = {}
+        local function read(id)
+            asked[#asked + 1] = id
+            return left[id]
+        end
+        -- Never read: time left is saved, "ready" too; a recipe without a cooldown isn't asked.
+        local readings, changed = H.ReadSpellCooldowns(state, data, read, 1000)
+        t.eq(changed, 2)
+        t.eq(state.cooldowns, { [17187] = 8200, [17559] = 0 })
+        t.eq({ readings[1].spellId, readings[1].left, readings[2].spellId }, { 17187, 7200, 17559 })
+        table.sort(asked)
+        t.eq(asked, { 17187, 17559 }, "only known recipes with a cooldown")
+        -- Seconds of drift between readings change nothing (plans aren't rebuilt for it).
+        left[17187] = 7170
+        local _, drift = H.ReadSpellCooldowns(state, data, read, 1031)
+        t.eq({ drift, state.cooldowns[17187] }, { 0, 8200 })
+        -- A cast made while the addon was off: the new time left is saved.
+        left[17187], left[17559] = 6200, 169000
+        local _, cast = H.ReadSpellCooldowns(state, data, read, 2000)
+        t.eq({ cast, state.cooldowns[17559] }, { 1, 171000 })
+        -- "Ready" while a saved cooldown still runs: the game is right (checked in game 10 Dec 2026).
+        left[17187], left[17559] = 5200, 0
+        local _, ready = H.ReadSpellCooldowns(state, data, read, 3000)
+        t.eq({ ready, state.cooldowns[17559] }, { 1, 0 })
+        -- "Ready" for one already over changes nothing.
+        local _, over = H.ReadSpellCooldowns(state, data, read, 3000)
+        t.eq(over, 0)
+        -- Unreadable: nothing changes.
+        left = {}
+        readings, changed = H.ReadSpellCooldowns(state, data, read, 3000)
+        t.eq({ #readings, changed }, { 0, 0 })
+    end)
+
     t.it("records a trainer: services matched to recipes by name, the profession by majority", function()
         local ns, data = t.fresh()
         local H = ns.Holdings

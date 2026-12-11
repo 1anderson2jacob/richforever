@@ -318,6 +318,7 @@ local function holdingsLines(own)
         end
     end
     local cds = {}
+    ns.Detect.ReadSpellCooldowns()
     for _, c in ipairs(H.Cooldowns(s, data, Compat.Now())) do
         cds[#cds + 1] = cooldownText(c)
     end
@@ -413,6 +414,7 @@ local function printRecipes()
         return
     end
     local cds = {}
+    ns.Detect.ReadSpellCooldowns()
     for _, c in ipairs(H.Cooldowns(s, data, Compat.Now())) do
         cds[#cds + 1] = cooldownText(c)
     end
@@ -602,7 +604,9 @@ function ns.BuildPlans(force)
     end
     table.sort(reserveKeys)
     local now = Compat.Now()
-    -- Recipes on cooldown: plans may cast them once ready, within their window (2d).
+    -- Recipes on cooldown: plans may cast them once ready, within their window (2d). Read from
+    -- the game now (the spell API), so a cast made while the addon was off counts.
+    ns.Detect.ReadSpellCooldowns()
     local readyAt, readyKeys = {}, {}
     for _, c in ipairs(ns.Holdings.Cooldowns(state, data, now)) do
         if c.left and c.left > 0 then
@@ -1096,6 +1100,37 @@ local function handleSlash(msg)
     end
 end
 
+--- Login work: on PLAYER_LOGIN, or at ADDON_LOADED when the addon is loaded once you're already
+--- in the world (PLAYER_LOGIN has fired by then, so it never comes).
+local function onLogin()
+    -- Remember each character's ruleset and faction for multi-character plans later.
+    local state = charState()
+    state.ruleset = DataFile.RulesetFromRules(Compat.RulesetFlags())
+    state.faction = Compat.PlayerFaction()
+    ns.Detect.OnLogin()
+    pruneScans()
+    ns.StepPanel.OnLogin()
+    ns.PlanWindow.OnLogin()
+    ns.MinimapButton.OnLogin()
+    local check = DataFile.Check(FAHP_Data, Compat.Now())
+    if not check.ok then
+        Compat.Print(DataFile.ReasonText(check.reason))
+    elseif check.stale then
+        Compat.Print("Data is " .. DataFile.FormatAge(check.age) .. " old. Is fahp-sync running?")
+    end
+    -- Once: travel times need Shortest Path Forever (the user wants the addon to point to it).
+    -- Asked a few seconds after login: it publishes its API from its own PLAYER_LOGIN
+    -- handling, which may run after ours (7 Dec 2026: the notice showed with it installed).
+    Compat.After(5, function()
+        if not Compat.TravelAvailable() and not ForeverAHPlannerDB.notices.spf then
+            ForeverAHPlannerDB.notices.spf = true
+            Compat.Print("Plans can count real travel times and start at the auction house nearest you with"
+                .. " the Shortest Path Forever addon: " .. Compat.TRAVEL_URL .. " (the link is also on the"
+                .. " plan window's Settings tab).")
+        end
+    end)
+end
+
 local frame = CreateFrame("Frame")
 frame:RegisterEvent("ADDON_LOADED")
 frame:RegisterEvent("PLAYER_LOGIN")
@@ -1117,33 +1152,11 @@ frame:SetScript("OnEvent", function(self, event, arg1)
             end
         end
         self:UnregisterEvent("ADDON_LOADED")
-    elseif event == "PLAYER_LOGIN" then
-        -- Remember each character's ruleset and faction for multi-character plans later.
-        local state = charState()
-        state.ruleset = DataFile.RulesetFromRules(Compat.RulesetFlags())
-        state.faction = Compat.PlayerFaction()
-        ns.Detect.OnLogin()
-        pruneScans()
-        ns.StepPanel.OnLogin()
-        ns.PlanWindow.OnLogin()
-        ns.MinimapButton.OnLogin()
-        local check = DataFile.Check(FAHP_Data, Compat.Now())
-        if not check.ok then
-            Compat.Print(DataFile.ReasonText(check.reason))
-        elseif check.stale then
-            Compat.Print("Data is " .. DataFile.FormatAge(check.age) .. " old. Is fahp-sync running?")
+        if Compat.IsLoggedIn() then
+            onLogin()
         end
-        -- Once: travel times need Shortest Path Forever (the user wants the addon to point to it).
-        -- Asked a few seconds after login: it publishes its API from its own PLAYER_LOGIN
-        -- handling, which may run after ours (7 Dec 2026: the notice showed with it installed).
-        Compat.After(5, function()
-            if not Compat.TravelAvailable() and not ForeverAHPlannerDB.notices.spf then
-                ForeverAHPlannerDB.notices.spf = true
-                Compat.Print("Plans can count real travel times and start at the auction house nearest you with"
-                    .. " the Shortest Path Forever addon: " .. Compat.TRAVEL_URL .. " (the link is also on the"
-                    .. " plan window's Settings tab).")
-            end
-        end)
+    elseif event == "PLAYER_LOGIN" then
+        onLogin()
     elseif event == "LOADING_SCREEN_DISABLED" then
         ns.PlanWindow.Reopen()
     end

@@ -199,6 +199,38 @@ function Holdings.SetCooldown(state, spellId, remaining, now)
     state.cooldowns[spellId] = remaining > 0 and math.floor(now + remaining) or 0
 end
 
+--- Cooldowns read without a profession window (the spell API, when plans, /fahp status and
+--- /fahp recipes use them): `left(spellId)` gives a known recipe's seconds left, 0 when ready,
+--- nil when the client can't say. The game's reading wins: it catches casts made while the addon
+--- was off, and a saved cooldown the game says is over (a wrong length or category in the data
+--- file). Returns the readings ({ spellId, left }) and how many changed what was saved (time
+--- left by more than a minute, so drift doesn't rebuild plans).
+function Holdings.ReadSpellCooldowns(state, data, left, now)
+    local readings, changed = {}, 0
+    for id in pairs(Holdings.Known(state)) do
+        local r = Holdings.Recipe(data, id)
+        local l = r and (r.cooldown or 0) > 0 and left(id)
+        if l then
+            state.cooldowns = state.cooldowns or {}
+            local saved = state.cooldowns[id]
+            local reading = { spellId = id, left = l }
+            if l > 0 then
+                local readyAt = math.floor(now + l)
+                if not saved or math.abs(saved - readyAt) > 60 then
+                    state.cooldowns[id] = readyAt
+                    changed = changed + 1
+                end
+            elseif not saved or saved > now then
+                state.cooldowns[id] = 0
+                changed = changed + 1
+            end
+            readings[#readings + 1] = reading
+        end
+    end
+    table.sort(readings, function(a, b) return a.spellId < b.spellId end)
+    return readings, changed
+end
+
 --- You cast `spellId`: when it is a recipe with a cooldown, it and every known recipe sharing
 --- its cooldown category (the Alchemy transmutes) are ready again after the cooldown. Returns
 --- true when a cooldown started.
