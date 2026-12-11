@@ -143,7 +143,7 @@ describe('daily check', () => {
     const fetchFn = (async (url: string) => {
       calls.push(url);
       const u = new URL(url);
-      if (u.pathname.endsWith('/commits/HEAD')) return Response.json({ sha: commit });
+      if (u.pathname.endsWith('/commits/HEAD')) return new Response(commit);
       if (u.pathname.includes('/git/trees/')) {
         return Response.json({ truncated: false, tree: [
           { path: 'LICENSE', type: 'blob' }, { path: 'Data', type: 'tree' }, { path: 'Data/Training.lua', type: 'blob' },

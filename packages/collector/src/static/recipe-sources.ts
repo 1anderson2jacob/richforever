@@ -254,7 +254,6 @@ export function reviewVersion(next: SourcesVersion, previous: SourceEntry[], pub
 
 // --- Download ---------------------------------------------------------------------------------
 
-const commitSchema = z.object({ sha: z.string().regex(/^[0-9a-f]{40}$/) });
 const treeSchema = z.object({
   truncated: z.boolean(),
   tree: z.array(z.object({ path: z.string(), type: z.string(), size: z.number().optional() })),
@@ -278,9 +277,14 @@ async function getText(fetchFn: typeof fetch, url: string): Promise<string> {
   return text;
 }
 
-/** The repository's newest commit id. */
+/** The repository's newest commit id (asked for alone, not the whole commit and its diff). */
 export async function latestCommit(fetchFn: typeof fetch, repo = SOURCES_REPO): Promise<string> {
-  return (await getJson(fetchFn, `${API}/repos/${repo}/commits/HEAD`, commitSchema)).sha;
+  const url = `${API}/repos/${repo}/commits/HEAD`;
+  const res = await fetchFn(url, { headers: { ...HEADERS, Accept: 'application/vnd.github.sha' } });
+  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+  const sha = (await res.text()).trim();
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`${url}: not a commit id`);
+  return sha;
 }
 
 /** Download and read one commit's data files and license. */

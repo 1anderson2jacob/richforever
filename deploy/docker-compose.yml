@@ -18,7 +18,11 @@ services:
     ports:
       - "127.0.0.1:8080:8080"
     restart: unless-stopped
-    mem_limit: 512m
+    # Node's heap would otherwise stop at about half the container's memory (~256 MB at 512m);
+    # one poll ran out of it on 11 Dec 2026. The VM has 1 GB plus 2 GB of swap.
+    environment:
+      NODE_OPTIONS: --max-old-space-size=512
+    mem_limit: 768m
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }

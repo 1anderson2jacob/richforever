@@ -224,17 +224,22 @@ export class Collector {
     return true;
   }
 
-  async pollOnce(): Promise<{ updated: number; published: boolean; steps: Record<string, number> }> {
+  async pollOnce(): Promise<{ updated: number; published: boolean; steps: Record<string, number>; peakMB: Record<string, number> }> {
     const now = this.now();
     const shapeProblems: string[] = [];
     // Milliseconds per step, logged with "poll done" (the VM's disk makes some steps slow).
     const steps: Record<string, number> = {};
+    // The process's peak memory (RSS, MB) after each step, also logged: the step where it rises
+    // is the one that used it (11 Dec 2026: one poll ran out of heap and the log couldn't say
+    // where). Most steps are synchronous, so a timer couldn't sample during them.
+    const peakMB: Record<string, number> = {};
     const timed = async <T>(name: string, f: () => T | Promise<T>): Promise<T> => {
       const t = Date.now();
       try {
         return await f();
       } finally {
         steps[name] = (steps[name] ?? 0) + Date.now() - t;
+        peakMB[name] = Math.round(process.resourceUsage().maxRSS / 1024);
       }
     };
 
@@ -298,7 +303,7 @@ export class Collector {
     }
     await timed('backup', () => this.maybeBackup(now));
     await timed('backtest', () => this.maybeBacktest(now));
-    return { updated, published, steps };
+    return { updated, published, steps, peakMB };
   }
 
   publish(now = this.now()): boolean {
