@@ -1094,11 +1094,11 @@ function StepPanel.MenuItems()
                 advanced()
                 render()
             end },
-        { text = "Replan", enabled = run ~= nil and not ns.PlansBuilding(), onClick = function()
-            StepPanel.ReplanNow()
-        end },
         { text = "Scan the AH", enabled = ahOpen and not ns.Scanner.Busy(), onClick = function()
             ns.Scanner.Start()
+        end },
+        { text = "Replan", enabled = run ~= nil and not ns.PlansBuilding(), onClick = function()
+            StepPanel.ReplanNow()
         end },
         { text = "Reload data", onClick = function()
             ns.PlanWindow.ReloadData()

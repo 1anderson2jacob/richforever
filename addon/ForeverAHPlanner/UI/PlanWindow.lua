@@ -1163,8 +1163,7 @@ local function create()
     end)
 
     local follow = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-    follow:SetSize(90, 22)
-    follow:SetPoint("RIGHT", refresh, "LEFT", -6, 0)
+    follow:SetSize(90, 22) -- placed left of Reload data, below
     follow:SetText("Follow")
     Style.Tooltip(follow, function()
         return frame.follow:GetText()
@@ -1191,7 +1190,10 @@ local function create()
     -- Load the latest data the sync downloaded (it can't be fetched from inside the game).
     local reload = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
     reload:SetSize(100, 22)
-    reload:SetPoint("RIGHT", follow, "LEFT", -6, 0)
+    -- Beside Replan, then Follow (12 Dec 2026, the user: Replan and Reload data side by side, as
+    -- in the step menu); on the Settings tab Replan is hidden and Reload data stays where it is.
+    reload:SetPoint("RIGHT", refresh, "LEFT", -6, 0)
+    follow:SetPoint("RIGHT", reload, "LEFT", -6, 0)
     reload:SetText("Reload data")
     reload:SetScript("OnClick", function()
         PlanWindow.ReloadData()
