@@ -905,7 +905,7 @@ function PlanWindow.CreateSettings(f)
                 else
                     Style.Tooltip(control, spec.label, "On: the addon doesn't say what it does on its own in chat"
                         .. " (steps done, the next step, trainers and AHs recorded, old data at login). Replies to"
-                        .. " /fahp commands and Link item to chat, errors, and cooldown reminders still show.")
+                        .. " /fahp commands, errors, and cooldown reminders still show.")
                 end
             elseif spec.opacity then
                 -- The window's background, changed as you drag (text and buttons stay solid).

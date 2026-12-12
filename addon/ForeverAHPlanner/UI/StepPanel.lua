@@ -147,8 +147,8 @@ local function ui()
 end
 
 --- Print the step to chat with its item link, once per step per session (or again with
---- `force`). Hidden with the chat messages (ns.Notice) unless `asked`: Link item to chat,
---- /fahp step, or the AH window not taking the item.
+--- `force`). Hidden with the chat messages (ns.Notice) unless `asked`: /fahp step, or the
+--- AH window not taking the item.
 local function announce(step, force, asked)
     if not step or (announced[step.index] and not force) then
         return
@@ -1094,12 +1094,6 @@ function StepPanel.MenuItems()
                 advanced()
                 render()
             end },
-        { text = "Show in the AH", enabled = ahOpen and step ~= nil and step.itemId ~= nil, onClick = function()
-            showInAH((shownStep()))
-        end },
-        { text = "Link item to chat", enabled = step ~= nil and step.itemId ~= nil, onClick = function()
-            announce((shownStep()), true, true)
-        end },
         { text = "Replan", enabled = run ~= nil and not ns.PlansBuilding(), onClick = function()
             StepPanel.ReplanNow()
         end },
@@ -1899,7 +1893,7 @@ function handlers.ITEM_PURCHASED(itemId)
     purchased("ITEM_PURCHASED", itemId, 1)
 end
 
---- The item key info a "Show in the AH" was waiting for has loaded: show it now.
+--- The item key info a click on the item's icon was waiting for has loaded: show it now.
 function handlers.ITEM_KEY_ITEM_INFO_RECEIVED(itemId)
     if pendingShow and pendingShow == itemId and ahOpen then
         pendingShow = nil

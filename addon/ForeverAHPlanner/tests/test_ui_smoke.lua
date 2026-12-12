@@ -1240,8 +1240,10 @@ return function(t)
         world.npc = "Alliance"
         fire("AUCTION_HOUSE_SHOW") -- step 1 done, AH recorded, step 2 announced: all quiet
         t.eq(#chat, said, tostring(chat[#chat]))
-        menu("Link item to chat")
-        t.truthy(chatHas(chat, "Step 2 of 8"), "Link item to chat still prints")
+        click("Menu")
+        for _, e in ipairs(world.menu.entries) do
+            t.truthy(not e.text:find("^Link"), "no Link item to chat (click or shift-click the item instead)")
+        end
         SlashCmdList.FOREVERAHPLANNER("stop")
         t.truthy(chatHas(chat, "Stopped following"), "a command's reply shows")
         SlashCmdList.FOREVERAHPLANNER("set quiet off")
@@ -1259,7 +1261,6 @@ return function(t)
         SlashCmdList.FOREVERAHPLANNER("set window 99")
         click("Deadline")
         click("Follow")
-        menu("Link item to chat")
         t.eq(#chat, said, tostring(chat[#chat]))
         SlashCmdList.FOREVERAHPLANNER("set silent off")
         t.eq(#chat, said + 1)
@@ -1650,7 +1651,6 @@ return function(t)
         local done = find("Button", function(f) return f.text == "Done" end)
         local nextButton = find("Button", function(f) return f.text == ">" end)
         t.eq({ done.enabled, nextButton.enabled }, { false, false }, "the hidden step's buttons are off")
-        t.eq(menu("Show in the AH").enabled, false)
         -- Midway (the test client answers at once, so fake the readout): reading, then loading.
         local progress = ns.Scanner.Progress
         ns.Scanner.Progress = function()
@@ -1767,7 +1767,7 @@ return function(t)
         world.typing, world.shift, world.searchText = false, false, nil
         -- Key info not loaded yet: shown once it arrives.
         world.shown, world.keyInfoMissing = nil, true
-        t.eq(menu("Show in the AH").enabled, true)
+        icon.scripts.OnClick(icon)
         t.eq(world.shown, nil)
         world.keyInfoMissing = nil
         fire("ITEM_KEY_ITEM_INFO_RECEIVED", 4338)
