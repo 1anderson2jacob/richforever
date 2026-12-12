@@ -853,6 +853,70 @@ function ns.SetToggle(name, on)
     return true, string.format("%s %s.", name, on and "on" or "off")
 end
 
+-- Display settings (the Settings tab's Display rows; /fahp set quiet|planopacity|stepopacity).
+-- Kept with the other UI state in ForeverAHPlannerDB.ui, account-wide; they aren't plan inputs,
+-- so changing one doesn't rebuild the plans. Opacity is the windows' background, in percent.
+local OPACITY = { planopacity = { key = "planOpacity", window = "plan window" },
+    stepopacity = { key = "stepOpacity", window = "step panel" } }
+local OPACITY_ORDER = { "planopacity", "stepopacity" }
+ns.OPACITY_MIN = 0
+
+local function uiState()
+    ForeverAHPlannerDB.ui = ForeverAHPlannerDB.ui or {}
+    return ForeverAHPlannerDB.ui
+end
+
+--- Whether the addon's own chat messages are hidden (ns.Notice).
+function ns.QuietChat()
+    return type(ForeverAHPlannerDB) == "table" and type(ForeverAHPlannerDB.ui) == "table"
+        and ForeverAHPlannerDB.ui.quietChat == true
+end
+
+--- Hide (true) or show the addon's own chat messages. Returns ok and a message.
+function ns.SetQuietChat(on)
+    uiState().quietChat = on and true or nil
+    return true, on and "Chat messages hidden: only replies to /fahp commands, errors and cooldown reminders show."
+        or "Chat messages shown."
+end
+
+--- Background opacity of `name` (planopacity | stepopacity), in percent.
+function ns.GetOpacity(name)
+    local def = OPACITY[name]
+    local saved = type(ForeverAHPlannerDB) == "table" and type(ForeverAHPlannerDB.ui) == "table"
+        and ForeverAHPlannerDB.ui[def.key]
+    return type(saved) == "number" and saved or 100
+end
+
+--- Set `name`'s background opacity (0 to 100 percent) and apply it. Returns ok and a message.
+function ns.SetOpacity(name, percent)
+    local def = OPACITY[name]
+    if not def or type(percent) ~= "number" then
+        return false, "Enter a number."
+    elseif percent < ns.OPACITY_MIN or percent > 100 then
+        return false, string.format("%s must be between %d and 100 percent.", name, ns.OPACITY_MIN)
+    end
+    percent = math.floor(percent + 0.5)
+    uiState()[def.key] = percent < 100 and percent or nil
+    ns.PlanWindow.ApplyOpacity()
+    ns.StepPanel.ApplyOpacity()
+    return true, string.format("The %s's background is now %d%% opaque.", def.window, percent)
+end
+
+-- True while a /fahp command runs: its replies show even with chat messages hidden.
+local replying = false
+
+--- A chat message the addon says on its own (at login, as steps finish, ...), hidden with the
+--- Settings tab's "Hide chat messages" unless a /fahp command asked for it. Replies to a click
+--- that did nothing, errors, and cooldown reminders use Compat.Print and always show. Returns
+--- whether it was shown.
+function ns.Notice(msg)
+    if replying or not ns.QuietChat() then
+        Compat.Print(msg)
+        return true
+    end
+    return false
+end
+
 -- The plans with a risk cap: their setting and the name used in /fahp set risk.
 local RISK_SETTINGS = { quickest = "riskQuickest", most = "riskMost" }
 local RISK_NAMES = { quickest = "quickest", deadline = "most", most = "most" }
@@ -901,9 +965,18 @@ local function setOption(arg)
         local _, message = ns.SetToggle(name, ON_WORDS[value] == true)
         Compat.Print(message)
         return
+    elseif name == "quiet" and (ON_WORDS[value] or OFF_WORDS[value]) then
+        local _, message = ns.SetQuietChat(ON_WORDS[value] == true)
+        Compat.Print(message)
+        return
     end
     local def = SETTINGS[name]
     local n = tonumber(value)
+    if OPACITY[name] and n then
+        local _, message = ns.SetOpacity(name, n)
+        Compat.Print(message)
+        return
+    end
     if not def or not n then
         for _, k in ipairs(SETTING_ORDER) do
             local d = SETTINGS[k]
@@ -915,6 +988,12 @@ local function setOption(arg)
         end
         Compat.Print(string.format("/fahp set risk <quickest|deadline> <low|medium|high>: the highest risk a step may"
             .. " have (now quickest %s, deadline %s)", ns.GetRiskCap("quickest"), ns.GetRiskCap("most")))
+        Compat.Print(string.format("/fahp set quiet <on|off>: hide the addon's own chat messages (now %s)",
+            ns.QuietChat() and "on" or "off"))
+        for _, k in ipairs(OPACITY_ORDER) do
+            Compat.Print(string.format("/fahp set %s <%d-100>: the %s's background opacity in percent (now %d)", k,
+                ns.OPACITY_MIN, OPACITY[k].window, ns.GetOpacity(k)))
+        end
         return
     end
     local _, message = ns.SetSetting(name, n)
@@ -1115,7 +1194,7 @@ local function printSource(query)
     end
 end
 
-local function handleSlash(msg)
+local function dispatchSlash(msg)
     local cmd, arg = string.match(msg or "", "^%s*(%S*)%s*(.-)%s*$")
     cmd = string.lower(cmd or "")
     if cmd == "" or cmd == "status" then
@@ -1178,6 +1257,16 @@ local function handleSlash(msg)
     end
 end
 
+--- A /fahp command: what it says shows even with chat messages hidden (ns.Notice).
+local function handleSlash(msg)
+    replying = true
+    local ok, err = pcall(dispatchSlash, msg)
+    replying = false
+    if not ok then
+        error(err, 0)
+    end
+end
+
 --- Login work: on PLAYER_LOGIN, or at ADDON_LOADED when the addon is loaded once you're already
 --- in the world (PLAYER_LOGIN has fired by then, so it never comes).
 local function onLogin()
@@ -1192,19 +1281,20 @@ local function onLogin()
     ns.MinimapButton.OnLogin()
     local check = DataFile.Check(FAHP_Data, Compat.Now())
     if not check.ok then
-        Compat.Print(DataFile.ReasonText(check.reason))
+        ns.Notice(DataFile.ReasonText(check.reason))
     elseif check.stale then
-        Compat.Print("Data is " .. DataFile.FormatAge(check.age) .. " old. Is fahp-sync running?")
+        ns.Notice("Data is " .. DataFile.FormatAge(check.age) .. " old. Is fahp-sync running?")
     end
     -- Once: travel times need Shortest Path Forever (the user wants the addon to point to it).
     -- Asked a few seconds after login: it publishes its API from its own PLAYER_LOGIN
     -- handling, which may run after ours (7 Dec 2026: the notice showed with it installed).
     Compat.After(5, function()
-        if not Compat.TravelAvailable() and not ForeverAHPlannerDB.notices.spf then
-            ForeverAHPlannerDB.notices.spf = true
-            Compat.Print("Plans can count real travel times and start at the auction house nearest you with"
+        -- Hidden with the chat messages, it isn't marked said: it shows if they're turned back on.
+        if not Compat.TravelAvailable() and not ForeverAHPlannerDB.notices.spf
+            and ns.Notice("Plans can count real travel times and start at the auction house nearest you with"
                 .. " the Shortest Path Forever addon: " .. Compat.TRAVEL_URL .. " (the link is also on the"
-                .. " plan window's Settings tab).")
+                .. " plan window's Settings tab).") then
+            ForeverAHPlannerDB.notices.spf = true
         end
     end)
 end

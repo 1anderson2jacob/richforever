@@ -169,7 +169,7 @@ function Detect.ReadTrainer()
             ranks[#ranks + 1] = string.format("%s for %s", ns.Ranks.NAMES[r.tier] or "a rank",
                 ns.DataFile.FormatMoneyShort(r.cost))
         end
-        Compat.Print(string.format("Recorded the %s trainer: %d recipes with their cost and skill%s%s.%s",
+        ns.Notice(string.format("Recorded the %s trainer: %d recipes with their cost and skill%s%s.%s",
             tostring(saved.name or "profession"), saved.matched,
             #saved.unmatched + #saved.unclear > 0
                 and string.format(" (%d not matched)", #saved.unmatched + #saved.unclear) or "",
@@ -316,7 +316,7 @@ function Detect.RecordPlace(kind)
     end
     local place, new = ns.Travel.Record(ForeverAHPlannerDB.places, kind, faction, pos, Compat.Now())
     if new and kind == "ah" then
-        Compat.Print(string.format("Recorded the %s AH%s, for travel times.", faction,
+        ns.Notice(string.format("Recorded the %s AH%s, for travel times.", faction,
             place.name and (" in " .. place.name) or ""))
     end
     return new

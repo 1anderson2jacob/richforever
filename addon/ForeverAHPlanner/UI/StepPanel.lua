@@ -146,20 +146,25 @@ local function ui()
     return ForeverAHPlannerDB.ui
 end
 
---- Print the step to chat with its item link, once per step per session (or when asked).
-local function announce(step, force)
+--- Print the step to chat with its item link, once per step per session (or again with
+--- `force`). Hidden with the chat messages (ns.Notice) unless `asked`: Link item to chat,
+--- /fahp step, or the AH window not taking the item.
+local function announce(step, force, asked)
     if not step or (announced[step.index] and not force) then
         return
     end
     local run = currentRun()
     local _, total = ns.Run.Counts(run)
     announced[step.index] = true
-    Compat.Print(string.format("Step %d of %d: %s", step.index, total, StepPanel.Instruction(step)))
+    local say = asked and function(msg) Compat.Print(msg) return true end or ns.Notice
+    if not say(string.format("Step %d of %d: %s", step.index, total, StepPanel.Instruction(step))) then
+        return
+    end
     if step.itemId and not Compat.ItemLink(step.itemId) then
         pendingLink = step.index -- print the link when the client has loaded the item
     end
     if step.type == "buy" or step.type == "post" then
-        Compat.Print("|cff9d9d9dAt the AH: click the item's icon on the step panel to see its listings"
+        say("|cff9d9d9dAt the AH: click the item's icon on the step panel to see its listings"
             .. " (or shift-click the link above and press Search).|r")
     end
 end
@@ -190,7 +195,7 @@ local function showInAH(step)
     pendingShow = result == "pending" and step.itemId or nil
     if result == nil then
         Compat.Print("The auction window didn't take it. Shift-click the link and press Search instead.")
-        announce(step, true)
+        announce(step, true, true)
     end
 end
 
@@ -320,10 +325,10 @@ advanced = function()
     elseif run then
         local waiting, left = ns.Run.NextWait(run, Compat.Now())
         if waiting then
-            Compat.Print(string.format("Nothing to do until %s is ready %s (step %d). Chat will remind you.",
+            ns.Notice(string.format("Nothing to do until %s is ready %s (step %d). Chat will remind you.",
                 recipeText(waiting), inTime(left), waiting.index))
         else
-            Compat.Print("Plan finished. Menu > Replan (step panel) for a new one.")
+            ns.Notice("Plan finished. Menu > Replan (step panel) for a new one.")
         end
     end
     scheduleReminder()
@@ -346,7 +351,7 @@ local function recount()
         return
     end
     if ns.Run.Progress(run, step, track.doneBase + math.max(0, trackedDelta(step))) then
-        Compat.Print(string.format("Step %d done: %s %d.", step.index, DONE_VERB[step.type] or "done", step.done))
+        ns.Notice(string.format("Step %d done: %s %d.", step.index, DONE_VERB[step.type] or "done", step.done))
         advanced()
     end
     render()
@@ -1081,7 +1086,7 @@ function StepPanel.MenuItems()
             enabled = browsing and step.status == "todo", onClick = function()
                 local blocker = ns.Run.Blocker(run, step)
                 if blocker then
-                    Compat.Print(string.format("Step %d was waiting for step %d; doing it now anyway.", step.index,
+                    ns.Notice(string.format("Step %d was waiting for step %d; doing it now anyway.", step.index,
                         blocker.index))
                 end
                 ns.Run.Focus(run, step)
@@ -1093,7 +1098,7 @@ function StepPanel.MenuItems()
             showInAH((shownStep()))
         end },
         { text = "Link item to chat", enabled = step ~= nil and step.itemId ~= nil, onClick = function()
-            announce((shownStep()), true)
+            announce((shownStep()), true, true)
         end },
         { text = "Replan", enabled = run ~= nil and not ns.PlansBuilding(), onClick = function()
             StepPanel.ReplanNow()
@@ -1349,7 +1354,7 @@ local function create()
                 local state = ns.CharState()
                 state.skipped = state.skipped or {}
                 state.skipped[step.key .. "@" .. step.where] = Compat.Now()
-                Compat.Print(string.format("Skipped %s: new plans leave it out at the %s until newer data loads.",
+                ns.Notice(string.format("Skipped %s: new plans leave it out at the %s until newer data loads.",
                     Style.ItemText(step.itemId, true), placeName(step.where)))
             end
         end)
@@ -1361,8 +1366,16 @@ local function create()
         .. " counts as fully bought.")
     Style.Tooltip(f.skip, "Skip", "Skip the step shown and the steps that depend on it (posting what you"
         .. " skipped buying). A skipped buy stays out of new plans until newer data loads.")
+    Style.SetBackgroundOpacity(f, ns.GetOpacity("stepopacity"))
     f:Hide()
     return f
+end
+
+--- The Settings tab's step panel opacity, applied once the panel exists.
+function StepPanel.ApplyOpacity()
+    if frame then
+        Style.SetBackgroundOpacity(frame, ns.GetOpacity("stepopacity"))
+    end
 end
 
 --- Anchor the panel: to the auction window's right while it is open, else where you left it.
@@ -1473,7 +1486,7 @@ function StepPanel.Start(plan)
     stamp(state.run)
     announced = {}
     viewing = nil
-    Compat.Print("Following " .. plan.title .. ". The step panel shows each step; it docks to the auction window.")
+    ns.Notice("Following " .. plan.title .. ". The step panel shows each step; it docks to the auction window.")
     advanced()
     arriveIfHere()
     if ns.PlanWindow then
@@ -1494,7 +1507,7 @@ function StepPanel.Replan(plan)
     stamp(run)
     state.run = run
     viewing, announced = nil, {}
-    Compat.Print(string.format("Plan updated: %d steps%s.", #run.steps,
+    ns.Notice(string.format("Plan updated: %d steps%s.", #run.steps,
         carried > 0 and string.format(", %d of them kept to sell what you already bought", carried) or ""))
     advanced()
     arriveIfHere()
@@ -1544,7 +1557,7 @@ function StepPanel.Stop()
     local state = ns.CharState()
     if state.run then
         state.run = nil
-        Compat.Print("Stopped following the plan.")
+        ns.Notice("Stopped following the plan.")
     end
     live, track, viewing = nil, nil, nil
     render()
@@ -1557,7 +1570,7 @@ end
 function StepPanel.Toggle()
     local step = currentStep()
     if step then
-        announce(step, true)
+        announce(step, true, true)
     else
         Compat.Print(table.concat(StepPanel.Lines(), ". "))
     end
@@ -1673,7 +1686,7 @@ local function rightVendor(run, step)
     end
     if not wrongVendorSaid then
         wrongVendorSaid = true
-        Compat.Print(string.format("This vendor doesn't sell %s. The plan's is %s.", Style.ItemText(wanted[1], true),
+        ns.Notice(string.format("This vendor doesn't sell %s. The plan's is %s.", Style.ItemText(wanted[1], true),
             step.npc and (step.npc .. (step.place and (" in " .. step.place) or "")) or "another vendor"))
     end
     return false
@@ -1832,9 +1845,9 @@ function handlers.SKILL_LINES_CHANGED()
         local done = StepPanel.SyncSkill(run, ns.CharState())
         for _, s in ipairs(done) do
             if s.type == "rank" then
-                Compat.Print(string.format("Step %d done: %s can now reach %d.", s.index, Style.RankName(s), s.to))
+                ns.Notice(string.format("Step %d done: %s can now reach %d.", s.index, Style.RankName(s), s.to))
             else
-                Compat.Print(string.format("Step %d done: %s is at %d.", s.index, Style.ProfessionName(s.skillLine), s.to))
+                ns.Notice(string.format("Step %d done: %s is at %d.", s.index, Style.ProfessionName(s.skillLine), s.to))
             end
         end
         if #done > 0 then
@@ -1851,7 +1864,7 @@ function handlers.NEW_RECIPE_LEARNED(spellId)
         if (s.type == "learn" or s.type == "train") and s.status == "todo" and s.spellId == spellId then
             s.done = 1
             ns.Run.Complete(run, s)
-            Compat.Print(string.format("Step %d done: %s %s.", s.index, DONE_VERB[s.type],
+            ns.Notice(string.format("Step %d done: %s %s.", s.index, DONE_VERB[s.type],
                 Style.RecipeName(s.spellId, s.type == "learn" and s.itemId or nil)))
             viewing = nil
             advanced()

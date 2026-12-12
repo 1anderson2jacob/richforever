@@ -65,8 +65,17 @@ local SETTING_ROWS = {
         note = "Recipes needing a workstation other than an anvil, forge or cooking fire (Tanning Rack, Fermenter, ...)." },
     { toggle = "bank", label = "Use items in your bank", note = "Sell and craft with what's in your bank." },
     { toggle = "bags", label = "Use items in your bags", note = "Sell and craft with what's in your bags and mailbox." },
+    -- Display (12 Dec 2026, the user's request): kept in ForeverAHPlannerDB.ui, not plan inputs,
+    -- so they don't rebuild the plans.
+    { heading = "Display" },
+    { quiet = true, label = "Hide chat messages",
+        note = "Replies to /fahp commands, errors and cooldown reminders still show." },
+    { opacity = "planopacity", label = "Plan window opacity" },
+    { opacity = "stepopacity", label = "Step panel opacity" },
 }
-local SETTING_ROW_HEIGHT, SETTING_HEADING_HEIGHT = 30, 24
+-- 26 / 20 px (30 / 24 until the Display rows, 12 Dec 2026): four sections fit above the footer.
+local SETTING_ROW_HEIGHT, SETTING_HEADING_HEIGHT = 26, 20
+local OPACITY_SLIDER_WIDTH = 160
 
 local NAME_RETRIES = 5 -- redraws, a second apart, while some rows still say "item N"
 
@@ -665,6 +674,12 @@ local function drawSettings()
             w.input:SetText(tostring(ns.GetSetting(spec.number)))
         elseif spec.toggle then
             w.check:SetChecked(ns.GetToggle(spec.toggle))
+        elseif spec.quiet then
+            w.check:SetChecked(ns.QuietChat())
+        elseif spec.opacity then
+            local percent = ns.GetOpacity(spec.opacity)
+            w.slider:SetValue(percent)
+            w.value:SetText(percent .. "%")
         end
         w.row:SetAlpha((spec.needs and not ns.GetToggle(spec.needs)) and 0.45 or 1)
     end
@@ -863,6 +878,39 @@ function PlanWindow.CreateSettings(f)
                 w.input = control
                 local _, def = ns.GetSetting(spec.number)
                 Style.Tooltip(control, spec.label, def.help .. ". Press Enter to apply.")
+            elseif spec.quiet then
+                -- Not a plan input: saved at once, no replan.
+                control = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
+                control:SetSize(24, 24)
+                control:SetPoint("LEFT", row, "LEFT", 204, 0)
+                control:SetScript("OnClick", function(self)
+                    ns.SetQuietChat(self:GetChecked() and true or false)
+                end)
+                w.check = control
+                Style.Tooltip(control, spec.label, "On: the addon doesn't say what it does on its own in chat"
+                    .. " (steps done, the next step, trainers and AHs recorded, old data at login). Replies to"
+                    .. " /fahp commands and Link item to chat, errors, and cooldown reminders still show.")
+            elseif spec.opacity then
+                -- The window's background, changed as you drag (text and buttons stay solid).
+                control = CreateFrame("Slider", nil, row, "UISliderTemplate")
+                control:SetSize(OPACITY_SLIDER_WIDTH, 17)
+                control:SetPoint("LEFT", row, "LEFT", 212, 0)
+                control:SetMinMaxValues(ns.OPACITY_MIN, 100)
+                control:SetValueStep(5)
+                control:SetObeyStepOnDrag(true)
+                local value = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                value:SetPoint("LEFT", control, "RIGHT", 8, 0)
+                value:SetText("")
+                control:SetScript("OnValueChanged", function(_, v)
+                    v = math.floor(v + 0.5)
+                    value:SetText(v .. "%")
+                    if v ~= ns.GetOpacity(spec.opacity) then
+                        ns.SetOpacity(spec.opacity, v)
+                    end
+                end)
+                w.slider, w.value = control, value
+                Style.Tooltip(control, spec.label, "How solid its background is: drag left to see the game through"
+                    .. " it. Text and buttons stay solid.")
             else
                 control = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
                 control:SetSize(24, 24)
@@ -936,7 +984,8 @@ local function create()
             tab:SetDisabledAtlas(string.format(SETTINGS_ATLAS, "open-"))
             tab.isSettingsTab = true
             Style.Tooltip(tab, TAB_LABELS[kind], "Settings for every plan: play session, gold to tie up, minimum"
-                .. " profit, Blackwater travel, workstations, and whether to use your bank and bags.")
+                .. " profit, Blackwater travel, workstations, whether to use your bank and bags; chat messages"
+                .. " and window opacity.")
         else
             tab = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
             tab:SetSize(width, 22)
@@ -1159,8 +1208,16 @@ local function create()
         self:UnregisterEvent("GET_ITEM_INFO_RECEIVED")
     end)
     f:SetScript("OnEvent", renderSoon)
+    Style.SetBackgroundOpacity(f, ns.GetOpacity("planopacity"))
     f:Hide()
     return f
+end
+
+--- The Settings tab's plan window opacity, applied once the window exists.
+function PlanWindow.ApplyOpacity()
+    if frame then
+        Style.SetBackgroundOpacity(frame, ns.GetOpacity("planopacity"))
+    end
 end
 
 --- Rebuild the plans (reusing the last ones while gold, data and settings are unchanged, unless

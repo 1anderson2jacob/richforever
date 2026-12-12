@@ -177,6 +177,21 @@ function Style.TitleButton(parent, label, tip, onClick)
     return b
 end
 
+-- A BasicFrameTemplateWithInset window's background textures (Blizzard_UIPanelTemplates'
+-- UIPanelTemplates.xml, Forever's UI source): the rock behind it all, the title bar's, its
+-- streaks and the marble inset. The borders, text and buttons are left solid.
+local BACKGROUNDS = { "Bg", "TitleBg", "TopTileStreaks", "InsetBg" }
+
+--- Fade a window's background to `percent` opacity (the Settings tab's opacity sliders).
+function Style.SetBackgroundOpacity(f, percent)
+    for _, key in ipairs(BACKGROUNDS) do
+        local tex = f[key]
+        if type(tex) == "table" and tex.SetAlpha then
+            tex:SetAlpha(percent / 100)
+        end
+    end
+end
+
 --- A trip step's text: "Go to the Alliance AH in Ironforge", "Go back to the Alliance AH" (the
 --- plan was there before), "Go to the Blackwater AH in Gadgetzan", or "Go to a Blackwater AH"
 --- when the plan doesn't know which. Trips saved before location-aware planning have no

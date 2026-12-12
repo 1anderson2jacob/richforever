@@ -69,6 +69,7 @@ return function(t)
                 return fs
             end,
             CreateTexture = function() return stub("Texture") end,
+            SetAlpha = function(self, a) self.alpha = a end,
         }
         return setmetatable(o, { __index = function(_, k) return methods[k] or function() end end })
     end
@@ -646,7 +647,8 @@ return function(t)
         t.eq(ForeverAHPlannerDB.settings.paybackDays, 9)
         SlashCmdList.FOREVERAHPLANNER("set")
         t.truthy(chatHas(chat, "/fahp set payback"))
-        t.truthy(chat[#chat]:find("/fahp set risk <quickest|deadline> <low|medium|high>"), chat[#chat])
+        t.truthy(chatHas(chat, "/fahp set risk <quickest|deadline> <low|medium|high>"))
+        t.truthy(chat[#chat]:find("/fahp set stepopacity <0%-100>"), chat[#chat])
     end)
 
     t.it("follows a plan at the auction house: live checks, bag tracking, travel", function()
@@ -1205,6 +1207,72 @@ return function(t)
         clickSettings()
         t.eq(control("Travel to a Blackwater AH").checked, true)
         t.eq(control("Most gold to tie up").text, "25")
+    end)
+
+    t.it("Display settings: hide the addon's own chat messages, and each window's background opacity", function()
+        local ns, chat = setup(100 * 10000)
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        clickSettings()
+        local function rowControl(label, kind)
+            local fs = find("FontString", function(f) return f.text == label end)
+            t.truthy(fs, "row " .. label)
+            return find(kind, function(f) return f.parent == fs.parent end)
+        end
+        local quiet = rowControl("Hide chat messages", "CheckButton")
+        t.eq(quiet.checked, false, "off by default")
+        local planSlider = rowControl("Plan window opacity", "Slider")
+        local stepSlider = rowControl("Step panel opacity", "Slider")
+        t.truthy(planSlider and stepSlider, "a slider each")
+        t.eq(plain(find("FontString", function(f) return f.parent == planSlider.parent and f.text == "100%" end).text),
+            "100%")
+        -- Hidden: what the addon says on its own; a /fahp command's replies still show.
+        quiet:SetChecked(true)
+        quiet.scripts.OnClick(quiet)
+        t.eq(ForeverAHPlannerDB.ui.quietChat, true)
+        local said = #chat
+        click("Deadline")
+        click("Follow")
+        t.eq(#chat, said, "Following and Step 1 not said: " .. tostring(chat[#chat]))
+        t.truthy(ns.StepPanel.Following(), "still followed")
+        SlashCmdList.FOREVERAHPLANNER("step")
+        t.truthy(chatHas(chat, "Step 1 of 8: Go to the Alliance AH"), "/fahp step still prints it")
+        said = #chat
+        world.npc = "Alliance"
+        fire("AUCTION_HOUSE_SHOW") -- step 1 done, AH recorded, step 2 announced: all quiet
+        t.eq(#chat, said, tostring(chat[#chat]))
+        menu("Link item to chat")
+        t.truthy(chatHas(chat, "Step 2 of 8"), "Link item to chat still prints")
+        SlashCmdList.FOREVERAHPLANNER("stop")
+        t.truthy(chatHas(chat, "Stopped following"), "a command's reply shows")
+        SlashCmdList.FOREVERAHPLANNER("set quiet off")
+        t.eq(ForeverAHPlannerDB.ui.quietChat, nil)
+        -- Opacity: the window's background textures, as the slider moves; saved account-wide.
+        local plans = find("Frame", function(f) return f.name == "ForeverAHPlannerPlans" end)
+        local step = find("Frame", function(f) return f.name == "ForeverAHPlannerStep" end)
+        rawset(plans, "Bg", CreateFrame("Texture"))
+        rawset(plans, "InsetBg", CreateFrame("Texture"))
+        rawset(step, "Bg", CreateFrame("Texture"))
+        planSlider.scripts.OnValueChanged(planSlider, 60, true)
+        t.eq(ForeverAHPlannerDB.ui.planOpacity, 60)
+        t.eq({ plans.Bg.alpha, plans.InsetBg.alpha }, { 0.6, 0.6 })
+        t.eq(rawget(plans, "alpha"), nil, "the window itself (text, buttons) stays solid")
+        t.eq(step.Bg.alpha, 1, "each window its own")
+        SlashCmdList.FOREVERAHPLANNER("set stepopacity 35")
+        t.eq({ ForeverAHPlannerDB.ui.stepOpacity, step.Bg.alpha }, { 35, 0.35 })
+        SlashCmdList.FOREVERAHPLANNER("set stepopacity 120")
+        t.truthy(chat[#chat]:find("between 0 and 100"), chat[#chat])
+        SlashCmdList.FOREVERAHPLANNER("set planopacity 100")
+        t.eq({ ForeverAHPlannerDB.ui.planOpacity, plans.Bg.alpha }, { nil, 1 })
+    end)
+
+    t.it("hidden chat messages: the data warning and the Shortest Path Forever notice wait", function()
+        local ns, chat = setup(100 * 10000, { noTravel = true })
+        t.eq(#chat, 1)
+        ForeverAHPlannerDB.notices.spf = nil
+        ns.SetQuietChat(true)
+        fire("PLAYER_LOGIN")
+        t.eq(#chat, 1, tostring(chat[#chat]))
+        t.eq(ForeverAHPlannerDB.notices.spf, nil, "not marked said")
     end)
 
     --- The Settings tab's Travel times row: its status text and its link box.
