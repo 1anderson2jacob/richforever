@@ -872,6 +872,20 @@ function ns.QuietChat()
         and ForeverAHPlannerDB.ui.quietChat == true
 end
 
+--- Whether every chat message from the addon is hidden (Compat.Print), replies and errors too.
+function ns.SilentChat()
+    return type(ForeverAHPlannerDB) == "table" and type(ForeverAHPlannerDB.ui) == "table"
+        and ForeverAHPlannerDB.ui.silentChat == true
+end
+
+--- Hide (true) or show every chat message from the addon. Returns ok and a message.
+function ns.SetSilentChat(on)
+    uiState().silentChat = on and true or nil
+    return true, on and "All chat messages hidden (/fahp set silent off shows them again)."
+        or "Chat messages shown" .. (ns.QuietChat() and " (only replies, errors and cooldown reminders: /fahp set"
+            .. " quiet off for the rest)." or ".")
+end
+
 --- Hide (true) or show the addon's own chat messages. Returns ok and a message.
 function ns.SetQuietChat(on)
     uiState().quietChat = on and true or nil
@@ -906,11 +920,14 @@ end
 local replying = false
 
 --- A chat message the addon says on its own (at login, as steps finish, ...), hidden with the
---- Settings tab's "Hide chat messages" unless a /fahp command asked for it. Replies to a click
+--- Settings tab's "Hide chat messages" unless a /fahp command asked for it, and with "Hide all
+--- chat messages" (ns.SilentChat) always. Replies to a click
 --- that did nothing, errors, and cooldown reminders use Compat.Print and always show. Returns
 --- whether it was shown.
 function ns.Notice(msg)
-    if replying or not ns.QuietChat() then
+    if ns.SilentChat() and not ns.debug then
+        return false
+    elseif replying or not ns.QuietChat() then
         Compat.Print(msg)
         return true
     end
@@ -965,9 +982,10 @@ local function setOption(arg)
         local _, message = ns.SetToggle(name, ON_WORDS[value] == true)
         Compat.Print(message)
         return
-    elseif name == "quiet" and (ON_WORDS[value] or OFF_WORDS[value]) then
-        local _, message = ns.SetQuietChat(ON_WORDS[value] == true)
-        Compat.Print(message)
+    elseif (name == "quiet" or name == "silent") and (ON_WORDS[value] or OFF_WORDS[value]) then
+        local set = name == "quiet" and ns.SetQuietChat or ns.SetSilentChat
+        local _, message = set(ON_WORDS[value] == true)
+        Compat.Print(message, true) -- shown even when it turns all chat off
         return
     end
     local def = SETTINGS[name]
@@ -990,6 +1008,8 @@ local function setOption(arg)
             .. " have (now quickest %s, deadline %s)", ns.GetRiskCap("quickest"), ns.GetRiskCap("most")))
         Compat.Print(string.format("/fahp set quiet <on|off>: hide the addon's own chat messages (now %s)",
             ns.QuietChat() and "on" or "off"))
+        Compat.Print(string.format("/fahp set silent <on|off>: hide every chat message from the addon, replies and"
+            .. " errors too (now %s)", ns.SilentChat() and "on" or "off"))
         for _, k in ipairs(OPACITY_ORDER) do
             Compat.Print(string.format("/fahp set %s <%d-100>: the %s's background opacity in percent (now %d)", k,
                 ns.OPACITY_MIN, OPACITY[k].window, ns.GetOpacity(k)))

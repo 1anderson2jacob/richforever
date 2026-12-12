@@ -854,7 +854,12 @@ function Compat.After(seconds, fn)
     end
 end
 
-function Compat.Print(msg)
+--- Say `msg` in chat, unless the Settings tab's "Hide all chat messages" is on (`always`: the
+--- reply to changing that setting; with /fahp debug on, everything shows).
+function Compat.Print(msg, always)
+    if not always and not ns.debug and ns.SilentChat and ns.SilentChat() then
+        return
+    end
     DEFAULT_CHAT_FRAME:AddMessage("|cff33ff99Forever AH Planner|r: " .. tostring(msg))
 end
 

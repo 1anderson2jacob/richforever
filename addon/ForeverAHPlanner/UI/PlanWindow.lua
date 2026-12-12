@@ -68,13 +68,16 @@ local SETTING_ROWS = {
     -- Display (12 Dec 2026, the user's request): kept in ForeverAHPlannerDB.ui, not plan inputs,
     -- so they don't rebuild the plans.
     { heading = "Display" },
-    { quiet = true, label = "Hide chat messages",
+    { quiet = "quiet", label = "Hide chat messages", dimmedBy = "silent",
         note = "Replies to /fahp commands, errors and cooldown reminders still show." },
+    { quiet = "silent", label = "Hide all chat messages",
+        note = "Nothing in chat at all: not replies to /fahp commands, errors or reminders." },
     { opacity = "planopacity", label = "Plan window opacity" },
     { opacity = "stepopacity", label = "Step panel opacity" },
 }
--- 26 / 20 px (30 / 24 until the Display rows, 12 Dec 2026): four sections fit above the footer.
-local SETTING_ROW_HEIGHT, SETTING_HEADING_HEIGHT = 26, 20
+-- The rows scroll (since the Display rows, 12 Dec 2026: four sections don't fit above the footer).
+local SETTING_ROW_HEIGHT, SETTING_HEADING_HEIGHT = 30, 24
+local SETTINGS_WIDTH = WIDTH - 52 -- the scroll frame's, left of its scroll bar
 local OPACITY_SLIDER_WIDTH = 160
 
 local NAME_RETRIES = 5 -- redraws, a second apart, while some rows still say "item N"
@@ -675,13 +678,15 @@ local function drawSettings()
         elseif spec.toggle then
             w.check:SetChecked(ns.GetToggle(spec.toggle))
         elseif spec.quiet then
-            w.check:SetChecked(ns.QuietChat())
+            w.check:SetChecked(spec.quiet == "silent" and ns.SilentChat() or spec.quiet == "quiet" and ns.QuietChat())
         elseif spec.opacity then
             local percent = ns.GetOpacity(spec.opacity)
             w.slider:SetValue(percent)
             w.value:SetText(percent .. "%")
         end
-        w.row:SetAlpha((spec.needs and not ns.GetToggle(spec.needs)) and 0.45 or 1)
+        -- Dimmed while it has no effect: its toggle off, or all chat hidden.
+        local dim = (spec.needs and not ns.GetToggle(spec.needs)) or (spec.dimmedBy == "silent" and ns.SilentChat())
+        w.row:SetAlpha(dim and 0.45 or 1)
     end
     frame.footer:SetText(result and result.footer and gray(result.footer) or "")
 end
@@ -824,10 +829,15 @@ end
 
 --- The Settings tab's panel (SETTING_ROWS): label, control, gray note per row.
 function PlanWindow.CreateSettings(f)
-    local panel = CreateFrame("Frame", nil, f)
-    panel:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -84)
-    panel:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -14, 58)
-    panel.widgets = {}
+    -- A scroll frame like the plan rows' (UIPanelScrollFrameTemplate: the bar, the mouse wheel),
+    -- its rows on a child as tall as they are.
+    local scroll = CreateFrame("ScrollFrame", nil, f, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -84)
+    scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -32, 58) -- above the footer row
+    local panel = CreateFrame("Frame", nil, scroll)
+    panel:SetSize(SETTINGS_WIDTH, 1)
+    scroll:SetScrollChild(panel)
+    scroll.widgets = {}
     local y = 0
     for _, spec in ipairs(SETTING_ROWS) do
         if spec.heading then
@@ -838,7 +848,7 @@ function PlanWindow.CreateSettings(f)
         else
             local row = CreateFrame("Frame", nil, panel)
             row:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, -y)
-            row:SetSize(WIDTH - 28, SETTING_ROW_HEIGHT)
+            row:SetSize(SETTINGS_WIDTH, SETTING_ROW_HEIGHT)
             local label = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
             label:SetPoint("LEFT", row, "LEFT", 14, 0)
             label:SetText(spec.label)
@@ -851,7 +861,7 @@ function PlanWindow.CreateSettings(f)
                 text:SetJustifyH("LEFT")
                 text:SetText("")
                 local link = CreateFrame("EditBox", nil, row, "InputBoxTemplate")
-                link:SetSize(WIDTH - 28 - 420 - 8, 20)
+                link:SetSize(SETTINGS_WIDTH - 420 - 8, 20)
                 link:SetPoint("LEFT", row, "LEFT", 420, 0)
                 link:SetAutoFocus(false)
                 local function keep(self)
@@ -884,12 +894,19 @@ function PlanWindow.CreateSettings(f)
                 control:SetSize(24, 24)
                 control:SetPoint("LEFT", row, "LEFT", 204, 0)
                 control:SetScript("OnClick", function(self)
-                    ns.SetQuietChat(self:GetChecked() and true or false)
+                    local set = spec.quiet == "silent" and ns.SetSilentChat or ns.SetQuietChat
+                    set(self:GetChecked() and true or false)
+                    settingChanged() -- redraws: the other chat row dims while all is hidden
                 end)
                 w.check = control
-                Style.Tooltip(control, spec.label, "On: the addon doesn't say what it does on its own in chat"
-                    .. " (steps done, the next step, trainers and AHs recorded, old data at login). Replies to"
-                    .. " /fahp commands and Link item to chat, errors, and cooldown reminders still show.")
+                if spec.quiet == "silent" then
+                    Style.Tooltip(control, spec.label, "On: the addon says nothing in chat, not even replies to"
+                        .. " /fahp commands, errors or cooldown reminders (/fahp debug output still shows).")
+                else
+                    Style.Tooltip(control, spec.label, "On: the addon doesn't say what it does on its own in chat"
+                        .. " (steps done, the next step, trainers and AHs recorded, old data at login). Replies to"
+                        .. " /fahp commands and Link item to chat, errors, and cooldown reminders still show.")
+                end
             elseif spec.opacity then
                 -- The window's background, changed as you drag (text and buttons stay solid).
                 control = CreateFrame("Slider", nil, row, "UISliderTemplate")
@@ -926,16 +943,17 @@ function PlanWindow.CreateSettings(f)
             if spec.note then
                 local note = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
                 note:SetPoint("LEFT", row, "LEFT", 300, 0)
-                note:SetWidth(WIDTH - 28 - 300 - 8)
+                note:SetWidth(SETTINGS_WIDTH - 300 - 8)
                 note:SetJustifyH("LEFT")
                 note:SetText(gray(spec.note))
             end
-            panel.widgets[#panel.widgets + 1] = w
+            scroll.widgets[#scroll.widgets + 1] = w
             y = y + SETTING_ROW_HEIGHT
         end
     end
-    panel:Hide()
-    return panel
+    panel:SetHeight(y)
+    scroll:Hide()
+    return scroll
 end
 
 local function create()
