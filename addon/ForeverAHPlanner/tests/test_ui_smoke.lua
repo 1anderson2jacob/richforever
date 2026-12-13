@@ -256,6 +256,10 @@ return function(t)
             SetHyperlink = function(self, link) self.link = link end,
             AddLine = function(self, text) self.lines[#self.lines + 1] = text end,
             AddDoubleLine = function(self, left, right) self.lines[#self.lines + 1] = left .. " | " .. right end,
+            GetName = function() return "GameTooltip" end,
+            NumLines = function(self) return #self.lines end,
+            HookScript = function(self, script, fn) self.hooks[script] = fn end,
+            hooks = {},
             Show = function(self) self.shown = true end,
             Hide = function(self) self.shown = false end,
         }
@@ -2356,6 +2360,11 @@ return function(t)
 
     t.it("investments: the tab, buying a recipe, learning it, then crafting with it", function()
         local ns, chat = setup(100 * 10000)
+        for n = 1, 60 do -- the tooltip's lines, in their usual font
+            _G["GameTooltipTextLeft" .. n] = { size = 12,
+                GetFont = function(self) return "Fonts\\FRIZQT__.TTF", self.size, "" end,
+                SetFont = function(self, _, size) self.size = size end }
+        end
         FAHP_Data.recipeSources = nil -- the AH's recipe (recipe sources: their own test)
         world.professions = { indices = { 1 }, { "Alchemy", 280, 300, 171 } }
         fire("SKILL_LINES_CHANGED")
@@ -2371,8 +2380,19 @@ return function(t)
         t.truthy(plain(row.row.extra.text):find("%d+ d back"), "with its payback")
         row.row.scripts.OnEnter(row.row)
         -- The recipe's figures in their own two-column section; the price isn't said twice.
+        -- Sections are apart by a small gap: a blank line in a tiny font, put back on hide.
+        local gapAt
+        for i, line in ipairs(GameTooltip.lines) do
+            if line == "Recipe:" then
+                gapAt = i - 1
+            end
+        end
+        local gapLine = _G["GameTooltipTextLeft" .. gapAt]
+        t.eq({ GameTooltip.lines[gapAt], gapLine.size }, { " ", 4 })
+        GameTooltip.hooks.OnHide()
+        t.eq(gapLine.size, 12, "its font back for the next tooltip")
         local tip = plain(table.concat(GameTooltip.lines, "\n"))
-        t.truthy(tip:find("Recipe:\nTeaches | Transmute: Arcanite %(275%)\nNets after risk | .+ a day\n"
+        t.truthy(tip:find("\n \nRecipe:\nTeaches | Transmute: Arcanite %(275%)\nNets after risk | .+ a day\n"
             .. "Pays for itself | in %d+ days"), tip)
         t.truthy(not tip:find("the most to pay"), tip)
         t.truthy(rowWith(planRows(), "Learn Transmute: Arcanite"))

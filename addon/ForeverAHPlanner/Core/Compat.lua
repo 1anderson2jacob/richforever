@@ -796,21 +796,60 @@ function Compat.ContextMenu(owner, items, below)
     return true
 end
 
+--- A tooltip line that is a small gap between sections (Compat.ShowTooltip).
+Compat.TOOLTIP_GAP = { gap = true }
+
+local GAP_FONT_SIZE = 4 -- a blank line in this size: a gap smaller than a line of text
+local shrunk = {} -- tooltip lines shrunk into gaps, with their font to put back
+local gapHooked = false
+
+--- Give the tooltip's lines shrunk into gaps their fonts back (the lines are reused by every
+--- tooltip after ours).
+local function restoreGaps()
+    for fs, font in pairs(shrunk) do
+        fs:SetFont(font[1], font[2], font[3])
+    end
+    shrunk = {}
+end
+
+--- Add a gap: a blank line whose font is shrunk (a plain blank line was too much space; the
+--- user, 13 Dec 2026). Restored when the tooltip is cleared or hidden.
+local function addGap()
+    GameTooltip:AddLine(" ")
+    if not gapHooked and GameTooltip.HookScript then
+        gapHooked = true
+        GameTooltip:HookScript("OnHide", restoreGaps)
+        pcall(GameTooltip.HookScript, GameTooltip, "OnTooltipCleared", restoreGaps)
+    end
+    local n = GameTooltip.NumLines and GameTooltip:NumLines()
+    local fs = n and GameTooltip.GetName and _G[GameTooltip:GetName() .. "TextLeft" .. n]
+    if fs and fs.GetFont and not shrunk[fs] then
+        local path, size, flags = fs:GetFont()
+        if path then
+            shrunk[fs] = { path, size, flags }
+            fs:SetFont(path, GAP_FONT_SIZE, flags)
+        end
+    end
+end
+
 --- Show the game tooltip beside `owner`: the item's own tooltip when `itemId` is given (and
---- the client can show it), then `lines`: strings (already colored), or { left, right } for a
---- two-column row (a gray label, its value in white on the right).
+--- the client can show it), then `lines`: strings (already colored), { left, right } for a
+--- two-column row (a gray label, its value in white on the right), or Compat.TOOLTIP_GAP.
 function Compat.ShowTooltip(owner, itemId, lines)
     if not GameTooltip then
         return
     end
+    restoreGaps()
     GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
     local shown = itemId and GameTooltip.SetItemByID and pcall(GameTooltip.SetItemByID, GameTooltip, itemId)
     for i, line in ipairs(lines) do
         if i == 1 and not shown and type(line) ~= "table" then
             GameTooltip:SetText(line)
+        elseif line == Compat.TOOLTIP_GAP then
+            addGap()
         else
             if i == 1 and shown then
-                GameTooltip:AddLine(" ")
+                addGap()
             end
             if type(line) == "table" then
                 GameTooltip:AddDoubleLine(line[1], line[2], 0.62, 0.62, 0.62, 1, 1, 1)

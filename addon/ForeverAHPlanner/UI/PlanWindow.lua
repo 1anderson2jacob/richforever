@@ -265,10 +265,13 @@ local function detailLines(step, travelMinutes)
                 step.place or "Booty Bay, Gadgetzan or Everlook", travelMinutes or 0))
         end
     end
+    -- A small gap before each section (the user, 13 Dec 2026: they ran together, on every tab).
     if step.risk then
+        lines[#lines + 1] = Compat.TOOLTIP_GAP
         lines[#lines + 1] = Style.RiskLine(step.risk, step)
     end
     if recipe then
+        lines[#lines + 1] = Compat.TOOLTIP_GAP
         lines[#lines + 1] = "Recipe:"
         for _, r in ipairs(Style.PaybackRows(step)) do
             lines[#lines + 1] = r
@@ -279,6 +282,7 @@ local function detailLines(step, travelMinutes)
     local spellId = (step.type == "learn" or step.type == "train") and step.spellId or step.teaches
     local src = spellId and ns.Sources.Get(FAHP_Data, spellId)
     if src then
+        lines[#lines + 1] = Compat.TOOLTIP_GAP
         lines[#lines + 1] = "Where it's learned:"
         for _, line in ipairs(ns.Sources.Describe(src, ns.Sources.SIDES[Compat.PlayerFaction() or ""],
             DataFile.FormatMoneyShort)) do
@@ -482,6 +486,7 @@ local function onRowEnter(row)
     end
     local lines = detailLines(entry.step, result and result.env and result.env.travelMinutes)
     if not row.followed then
+        lines[#lines + 1] = Compat.TOOLTIP_GAP
         lines[#lines + 1] = Style.Yellow("Follow this plan to track its steps.")
     end
     Compat.ShowTooltip(row, entry.step.itemId, lines)
