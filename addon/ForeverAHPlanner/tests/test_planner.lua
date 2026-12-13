@@ -106,6 +106,42 @@ return function(t)
         t.eq(flip(4000), nil)
     end)
 
+    t.it("Related: what a step needs and what needs it, not through trips and Level steps", function()
+        local ns = t.fresh()
+        local steps = {
+            { type = "travel" },                     -- 1
+            { type = "buy", depends = { 1 } },       -- 2 reagent, shared by both crafts
+            { type = "buy", depends = { 1 } },       -- 3 recipe
+            { type = "learn", depends = { 3 } },     -- 4
+            { type = "craft", depends = { 2, 4 } },  -- 5
+            { type = "post", depends = { 5 } },      -- 6
+            { type = "craft", depends = { 2 } },     -- 7 another craft from the same reagent
+            { type = "post", depends = { 7 } },      -- 8
+            { type = "level", depends = { 4 } },     -- 9 leveling after the Learn
+            { type = "learn", depends = { 9 } },     -- 10 the next Learn, after leveling
+        }
+        for i, s in ipairs(steps) do
+            s.index = i
+        end
+        local function set(list)
+            local out = {}
+            for _, i in ipairs(list) do
+                out[i] = true
+            end
+            return out
+        end
+        -- The post: its craft, the craft's reagent and Learn, the recipe's buy, the trip; not the
+        -- other craft from the same reagent.
+        t.eq(ns.Plans.Related(steps, 6), set({ 1, 2, 3, 4, 5 }))
+        -- The reagent buy: the trip, both crafts and their posts.
+        t.eq(ns.Plans.Related(steps, 2), set({ 1, 5, 6, 7, 8 }))
+        -- The Learn: through to the post, and the Level step after it but not past it.
+        t.eq(ns.Plans.Related(steps, 4), set({ 1, 3, 5, 6, 9 }))
+        -- A trip, clicked: what needs it directly, and on from those.
+        t.eq(ns.Plans.Related(steps, 1)[8], true)
+        t.eq(ns.Plans.Related(steps, 10), set({ 9 }))
+    end)
+
     t.it("UnitsAtWorst: the most units whose max price leaves the minimum profit", function()
         local ns = t.fresh()
         local depth = { { 0, 100 }, { 100, 200 } }

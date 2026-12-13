@@ -85,6 +85,11 @@ local NAME_RETRIES = 5 -- redraws, a second apart, while some rows still say "it
 local plainMoney = DataFile.FormatMoney
 local coins = Style.MoneyShort
 local frame, selected, result
+-- The step clicked to highlight it and the steps tied to it: { steps = the list it's in, index }.
+-- Another list (a replan, another tab, following or not) drops it.
+local highlight
+local HIGHLIGHT_COLOR = { 1, 0.82, 0 }
+local HIGHLIGHT_ALPHA, RELATED_ALPHA = 0.38, 0.2
 
 local function gold(text)
     return "|cffffd100" .. text .. "|r"
@@ -335,6 +340,35 @@ local function rowCells(row)
     row.price = cell("RIGHT", 404, 92)
     row.extra = cell("LEFT", 502, 52)
     row.heading = cell("LEFT", 18, 530)
+    -- The highlight of a clicked step (stronger) and of the steps tied to it, over the stripe.
+    row.sel = row:CreateTexture(nil, "BACKGROUND", nil, 1)
+    row.sel:SetAllPoints()
+    row.sel:SetColorTexture(HIGHLIGHT_COLOR[1], HIGHLIGHT_COLOR[2], HIGHLIGHT_COLOR[3], 0)
+end
+
+--- Shade the scrolling rows of the highlighted step and the steps tied to it (Plans.Related).
+local function markHighlight()
+    local steps = frame.shownSteps
+    if highlight and highlight.steps ~= steps then
+        highlight = nil
+    end
+    local related = highlight and ns.Plans.Related(steps, highlight.index) or {}
+    for _, row in ipairs(frame.rows) do
+        local s = row.entry and row.entry.step
+        local alpha = 0
+        if s and highlight and s.index == highlight.index then
+            alpha = HIGHLIGHT_ALPHA
+        elseif s and related[s.index] then
+            alpha = RELATED_ALPHA
+        end
+        row.sel:SetColorTexture(HIGHLIGHT_COLOR[1], HIGHLIGHT_COLOR[2], HIGHLIGHT_COLOR[3], alpha)
+        -- The stripe would show through and make striped rows' highlight paler (the user, 13 Dec 2026).
+        if alpha > 0 then
+            row.stripe:Hide()
+        else
+            row.stripe:Show()
+        end
+    end
 end
 
 --- Fill a row: a step (with its followed status when `run` is given) or a heading.
@@ -454,8 +488,36 @@ local function onRowEnter(row)
     Compat.ShowTooltip(row, entry.step.itemId, lines)
 end
 
-local function onRowClick(row)
+--- Highlight step `index` and the steps tied to it; the highlighted step again clears it.
+local function toggleHighlight(index)
+    if highlight and highlight.index == index then
+        highlight = nil
+    else
+        highlight = { steps = frame.shownSteps, index = index }
+    end
+    markHighlight()
+end
+
+--- The menu a right-click on step row `row` opens (more entries may come).
+function PlanWindow.RowMenuItems(row)
+    local step = row.entry and row.entry.step
+    local lit = highlight and highlight.index == step.index
+    return {
+        { text = lit and "Clear the highlight" or "Highlight related steps",
+            onClick = function() toggleHighlight(step.index) end },
+        { text = row.followed and "Open in the step panel" or "Open in the step panel (Follow this plan first)",
+            enabled = row.followed == true, onClick = function() ns.StepPanel.ShowStep(step.index) end },
+    }
+end
+
+local function onRowClick(row, button)
     local entry = row.entry
+    if button == "RightButton" then
+        if entry and entry.step and not Compat.ContextMenu(row, PlanWindow.RowMenuItems(row)) and row.followed then
+            ns.StepPanel.ShowStep(entry.step.index) -- no menus in this client: open it, as before
+        end
+        return
+    end
     if entry and entry.profession then
         if not entry.profession.selected then
             ns.SelectLevelProfession(entry.profession.skillLine)
@@ -496,9 +558,11 @@ local function getRow(i, fixed)
         local stripe = row:CreateTexture(nil, "BACKGROUND")
         stripe:SetAllPoints()
         stripe:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.04 or 0)
+        row.stripe = stripe
         rowCells(row)
         row:SetScript("OnEnter", onRowEnter)
         row:SetScript("OnLeave", Compat.HideTooltip)
+        row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         row:SetScript("OnClick", onRowClick)
         list[i] = row
     end
@@ -576,6 +640,8 @@ local function renderRows(steps, following, professions)
     end
     frame.empty:SetText(#steps == 0 and gray("No steps.") or "")
     frame.content:SetHeight(math.max(1, #rows * ROW_HEIGHT))
+    frame.shownSteps = steps
+    markHighlight()
     retryNames(steps)
 end
 

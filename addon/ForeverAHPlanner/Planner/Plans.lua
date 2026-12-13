@@ -1425,4 +1425,35 @@ function Plans.Investments(env)
     return finish("invest", plan, env, { paybackDays = limit })
 end
 
+local HUBS = { travel = true, level = true } -- steps that only order others: not followed through
+
+--- The steps tied to step `index` of `steps` (a plan's or a followed run's, by `depends`): what it
+--- needs, all the way back (a craft's reagent buys and its Learn step), and what needs it, all the
+--- way on (a buy's crafts and their posts), as a set of indices without `index` itself. Trips
+--- and Level steps are included but not followed through: leveling chains every step to the
+--- one before it, and a trip comes before everything bought there.
+function Plans.Related(steps, index)
+    local needed = {}
+    for i, s in ipairs(steps) do
+        for _, d in ipairs(s.depends or {}) do
+            needed[d] = needed[d] or {}
+            needed[d][#needed[d] + 1] = i
+        end
+    end
+    local related = {}
+    local function walk(i, next)
+        for _, j in ipairs(next(i)) do
+            if j ~= index and not related[j] and steps[j] then
+                related[j] = true
+                if not HUBS[steps[j].type] then
+                    walk(j, next)
+                end
+            end
+        end
+    end
+    walk(index, function(i) return steps[i].depends or {} end)
+    walk(index, function(i) return needed[i] or {} end)
+    return related
+end
+
 return Plans

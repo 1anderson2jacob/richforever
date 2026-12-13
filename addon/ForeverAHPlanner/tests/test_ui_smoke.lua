@@ -70,6 +70,7 @@ return function(t)
             end,
             CreateTexture = function() return stub("Texture") end,
             SetAlpha = function(self, a) self.alpha = a end,
+            SetColorTexture = function(self, r, g, b, a) self.color = { r, g, b, a } end,
         }
         return setmetatable(o, { __index = function(_, k) return methods[k] or function() end end })
     end
@@ -510,9 +511,44 @@ return function(t)
         t.truthy(plain(table.concat(GameTooltip.lines, "\n")):find("Round trip planned at 8 min"), "travel time shown")
         rows[2].row.scripts.OnClick(rows[2].row) -- not followed: says how to follow
         t.truthy(chat[#chat]:find("Follow this plan"))
+        -- The right-click menu: highlight, then Open in the step panel, greyed out and saying why.
+        rows[2].row.scripts.OnClick(rows[2].row, "RightButton")
+        t.truthy(world.menu.owner == rows[2].row, "at the row")
+        t.eq({ world.menu.entries[1].text, world.menu.entries[2].text, world.menu.entries[2].enabled },
+            { "Highlight related steps", "Open in the step panel (Follow this plan first)", false })
     end)
 
-    t.it("the followed tab marks done and current steps; a click opens the step panel on it", function()
+    t.it("the right-click menu highlights a step and the steps tied to it, and clears it", function()
+        setup(100 * 10000)
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        local function shade(r)
+            return r.row.sel.color[4]
+        end
+        local function fromMenu(r, text)
+            r.row.scripts.OnClick(r.row, "RightButton")
+            local e = world.menu.entries[1]
+            t.eq(e.text, text)
+            e.onClick()
+        end
+        local buy, post = rowWith(planRows(), "Buy 23 x Mageweave Cloth"), rowWith(planRows(), "Post 23 x Mageweave Cloth")
+        local other = rowWith(planRows(), "^2 Buy 1 x item 13926")
+        fromMenu(buy, "Highlight related steps")
+        t.truthy(shade(buy) > shade(post) and shade(post) > 0, "the step, then what needs it")
+        t.eq(shade(other), 0, "an unrelated step")
+        for _, r in ipairs(planRows()) do
+            t.eq(r.row.stripe.shown, shade(r) == 0, "no stripe under a highlight: " .. r.text)
+        end
+        fromMenu(post, "Highlight related steps")
+        t.truthy(shade(post) > shade(buy) and shade(buy) > 0, "the post now, and the buy it needs")
+        SlashCmdList.FOREVERAHPLANNER("plans") -- a redraw keeps it
+        t.truthy(shade(rowWith(planRows(), "Post 23 x Mageweave Cloth")) > 0)
+        post.row.scripts.OnClick(post.row) -- a left click leaves it
+        t.truthy(shade(post) > 0)
+        fromMenu(post, "Clear the highlight")
+        t.eq({ shade(buy), shade(post) }, { 0, 0 })
+    end)
+
+    t.it("the followed tab marks done and current steps; a click (or its menu) opens the step panel on it", function()
         local ns = setup(100 * 10000)
         SlashCmdList.FOREVERAHPLANNER("plans")
         click("Follow")
@@ -524,6 +560,12 @@ return function(t)
         t.truthy(rows[2].row.mark.text:find("NextPage"))
         local sale = rowWith(rows, "^6 Sell")
         sale.row.scripts.OnClick(sale.row)
+        t.eq(ns.StepPanel.Title(), "Most gold by deadline - Step 6 of 8")
+        click("<") -- back to step 5, then the menu's Open in the step panel
+        sale.row.scripts.OnClick(sale.row, "RightButton")
+        local open = world.menu.entries[2]
+        t.eq({ open.text, open.enabled }, { "Open in the step panel", true })
+        open.onClick()
         t.eq(ns.StepPanel.Title(), "Most gold by deadline - Step 6 of 8")
     end)
 
