@@ -1754,7 +1754,7 @@ return function(t)
         t.eq(world.shown, { browse = { itemID = 4338, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } })
         icon.scripts.OnEnter(icon)
         local tip = plain(table.concat(GameTooltip.lines, " "))
-        t.truthy(tip:find("Click: show its listings") and tip:find("Shift%-click: link it"), tip)
+        t.truthy(tip:find("Click: show its listings") and not tip:find("Shift%-click"), tip)
         -- Shift-click links it instead (11 Dec 2026: the icon only ever showed listings): at the AH,
         -- into its search box; typing in chat, into chat.
         world.shown, world.searchText, world.shift = nil, nil, true
@@ -1819,7 +1819,9 @@ return function(t)
         t.truthy(world.inserted and world.inserted:find("|Hitem:4338", 1, true), tostring(world.inserted))
         world.shift = false
         row.scripts.OnEnter(row)
-        t.truthy(plain(GameTooltip.lines[#GameTooltip.lines]):find("Shift%-click: link the item"))
+        -- No click hints in the row's tooltip (the user, 13 Dec 2026: people know them).
+        local tip = plain(table.concat(GameTooltip.lines, " "))
+        t.truthy(not (tip:find("Shift%-click") or tip:find("Click: show it")), tip)
     end)
 
     t.it("shows each item's risk in the plan rows, their tooltips and the step panel", function()

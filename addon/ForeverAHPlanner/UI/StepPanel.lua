@@ -924,8 +924,7 @@ local function listRow(i)
     row.right:SetWordWrap(false)
     row:SetScript("OnEnter", function(self)
         if self.itemId then
-            Compat.ShowTooltip(self, self.itemId, { Style.Gray("Shift-click: link the item (chat, or the box"
-                .. " you're typing in).") })
+            Compat.ShowTooltip(self, self.itemId, {})
         end
     end)
     row:SetScript("OnLeave", Compat.HideTooltip)
@@ -1191,8 +1190,7 @@ local function create()
         if iconItemId then
             -- The item's own tooltip, then what a click does.
             Compat.ShowTooltip(self, iconItemId, { Style.Gray(ahOpen and "Click: show its listings in the auction window."
-                or "At the AH, click to show its listings."),
-                Style.Gray("Shift-click: link it (chat, the box you're typing in, or the AH's search).") })
+                or "At the AH, click to show its listings.") })
         else
             Compat.ShowTooltip(self, nil, { StepPanel.Title(), StepPanel.View().head }) -- a trip, or no plan
         end

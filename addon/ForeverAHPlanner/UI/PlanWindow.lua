@@ -448,10 +448,8 @@ local function onRowEnter(row)
         return
     end
     local lines = detailLines(entry.step, result and result.env and result.env.travelMinutes)
-    lines[#lines + 1] = Style.Yellow(row.followed and "Click: show it in the step panel."
-        or "Follow this plan to track its steps.")
-    if entry.step.itemId then
-        lines[#lines + 1] = Style.Gray("Shift-click: link the item (chat, or the box you're typing in).")
+    if not row.followed then
+        lines[#lines + 1] = Style.Yellow("Follow this plan to track its steps.")
     end
     Compat.ShowTooltip(row, entry.step.itemId, lines)
 end
