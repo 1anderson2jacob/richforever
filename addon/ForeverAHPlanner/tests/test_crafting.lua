@@ -68,6 +68,28 @@ return function(t)
         t.eq(c.takes, { ["2447"] = 60, ["765"] = 60 })
     end)
 
+    t.it("a reagent's max price leaves the last cast paying, however cheap the first units were", function()
+        -- 13 Dec 2026: Silk Cloth "up to 2s 49c" for Heavy Silk Bandages a vendor buys at 4s (2
+        -- Silk each). Here a vendor pays 110 a potion; Peacebloom's cheap units (from 20) make the
+        -- craft pay well, its later ones (56-58) only just.
+        local ns, data = t.fresh()
+        data.static["118"].vendorSell = 110
+        data.houses["normal-alliance"].items["2447"] = { 60, 20, 500, 150, 0.7, 0, 0.05, 0.9, 56, 58, 60 }
+        local c = ns.Candidates.EvaluateCraft(context(ns, data, { known = { [2330] = true } }), 2330, "vendor")
+        t.truthy(c and c.crafts > 50, "casts past the cheap Peacebloom")
+        local bloom, leaf = reagent(c, "2447"), reagent(c, "765")
+        local Market = ns.Market
+        local fields = ns.DataFile.FieldIndex(data)
+        local function marginal(key, units)
+            return Market.PriceAt(Market.Depth(Market.View(fields, data.houses["normal-alliance"], key)), units)
+        end
+        t.truthy(bloom.maxBuy >= marginal("2447", bloom.ah) and leaf.maxBuy >= marginal("765", leaf.ah),
+            "max prices at least the planned marginal ones")
+        -- A cast whose herbs both cost their max price still pays, with the vendor margin to spare.
+        t.truthy((bloom.maxBuy + leaf.maxBuy + 4) * (1 + ns.Candidates.VENDOR_MARGIN) <= 110,
+            "a cast at the max prices pays: " .. bloom.maxBuy .. " + " .. leaf.maxBuy)
+    end)
+
     t.it("uses held reagents first, counting what they'd sell for", function()
         local ns, data = t.fresh()
         local held = holdings(ns, { ["2447"] = entry(30) }, { ["765"] = entry(20) })
@@ -585,6 +607,9 @@ return function(t)
         end
         t.eq(kinds, { "travel", "buy:2447", "buy:765", "vendorbuy:3371", "level", "travel", "train:118" },
             "herbs and vials for leveling, leveling, then to the trainer for the recipe it unlocks (Arcanite's needs 275)")
+        -- Its max price still pays back within the 14 days, the leveling counted.
+        local l = invest.actions[1].learn
+        t.truthy((math.max(0, invest.actions[1].leveling.cost) + l.maxBuy) / l.perDay <= 14, "pays back in time at its max")
         local level = invest.steps[5]
         t.eq({ level.from, level.to, level.skillLine, level.qty }, { 60, 90, 171, 30 })
         t.eq(level.depends, { 1, 2, 3, 4 })
@@ -753,7 +778,42 @@ return function(t)
                 2330, "own")
         end
         t.eq(at(net + 1), nil)
-        t.truthy(at(net), "exactly the minimum passes")
+        -- Bought at the max prices (every AH unit), it still makes the minimum (13 Dec 2026); a
+        -- higher minimum takes fewer casts.
+        local function worst(x)
+            local spend = 0
+            for _, g in ipairs(x.reagents) do
+                spend = spend + g.vendor * g.vendorBuy + g.ah * (g.maxBuy or 0)
+            end
+            return x.revenue - x.depositLoss - x.risk - (x.opp or 0) - spend
+        end
+        local prev = math.huge
+        for _, m in ipairs({ 0, 500, 1000, 1500, 2000, 3000 }) do
+            local x = at(m)
+            t.truthy(x, "pays at a minimum of " .. m)
+            t.truthy(worst(x) >= m, "at the max prices: " .. worst(x) .. " >= " .. m)
+            t.truthy(x.crafts <= prev, "no more casts for a higher minimum")
+            prev = x.crafts
+        end
+    end)
+
+    t.it("a recipe learned in a plan and its craft's reagents, all at their max prices, still make the minimum", function()
+        local ns, data = t.fresh()
+        data.recipeSources = nil
+        local recipe = ns.Candidates.Learnable(context(ns, data, { professions = { [171] = 280 } }))[1]
+        recipe.price = 2000 -- cheap enough to pay back within the 3-day window
+        for _, m in ipairs({ 500, 1500 }) do
+            local c = ns.Candidates.EvaluateLearn(context(ns, data, { professions = { [171] = 280 }, minProfit = m }),
+                recipe, "own", nil, nil, true)
+            t.truthy(c, "learned at a minimum of " .. m)
+            local spend = c.learn.maxBuy
+            for _, g in ipairs(c.reagents) do
+                spend = spend + g.vendor * g.vendorBuy + g.ah * (g.maxBuy or 0)
+            end
+            local worst = c.revenue - c.depositLoss - c.risk - (c.opp or 0) - spend
+            t.truthy(c.learn.maxBuy >= recipe.price, "the recipe's max price is at least its price")
+            t.truthy(worst >= m, "at the max prices: " .. worst .. " >= " .. m)
+        end
     end)
 
     t.it("without holdings or recipes, plans are as before", function()

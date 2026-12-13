@@ -172,6 +172,68 @@ local function vendorSellOf(ctx, itemId, load)
 end
 Candidates.VendorSell = vendorSellOf
 
+--- The most units, at most `units`, to buy from `depth` (Market.Depth) when every one of them
+--- might cost the step's max price, and that max price. Each unit nets `net` (copper, after
+--- risk); `limit` is the per-unit max price (with the flip's margin kept back), at least the
+--- `units`th unit's price. At the max price the step must still make `minProfit` (the settings
+--- tab's minimum profit per step), so the max price is at most net - minProfit / u, and it must
+--- reach the u-th unit's price for the planned units to be buyable. Returns 0 when no quantity
+--- does. (13 Dec 2026, the user: the minimum profit per step should hold at the max price.)
+function Candidates.UnitsAtWorst(depth, units, net, limit, minProfit)
+    local Market = ns.Market
+    units = math.floor(units)
+    local function maxAt(u)
+        return math.floor(math.min(limit, net - minProfit / u))
+    end
+    local function ok(u)
+        return maxAt(u) >= Market.PriceAt(depth, u)
+    end
+    if units < 1 then
+        return 0
+    end
+    if ok(units) then
+        return units, maxAt(units)
+    end
+    -- net - minProfit / u - price(u) is concave along each straight piece of the depth curve
+    -- (Market.Depth: up to two), rising to a peak and falling after it. From the right, on each
+    -- piece: when it fails at the piece's end, the last u that holds is between the peak and the
+    -- end (none when it fails at the peak too).
+    for i = #depth, 2, -1 do
+        local u0, p0 = depth[i - 1][1], depth[i - 1][2]
+        local u1, p1 = depth[i][1], depth[i][2]
+        local lo, hi = math.max(1, math.ceil(u0)), math.min(units, math.floor(u1))
+        if hi >= lo then
+            if ok(hi) then
+                return hi, maxAt(hi)
+            end
+            local slope = u1 > u0 and (p1 - p0) / (u1 - u0) or 0
+            if slope > 0 then
+                -- Its peak, where minProfit / u^2 = slope; rising up to there.
+                local peak = math.max(lo, math.min(hi, math.floor(math.sqrt(minProfit / slope))))
+                local good
+                for u = peak, math.min(hi, peak + 1) do
+                    if ok(u) then
+                        good = u
+                    end
+                end
+                if good then
+                    local bad = hi -- ok(good), not ok(bad): halve the gap
+                    while bad - good > 1 do
+                        local mid = math.floor((good + bad) / 2)
+                        if ok(mid) then
+                            good = mid
+                        else
+                            bad = mid
+                        end
+                    end
+                    return good, maxAt(good)
+                end
+            end
+        end
+    end
+    return 0
+end
+
 --- Evaluate buying `key` in house `src` ("own"/"neutral") to sell at `sink` ("own"/"neutral"/
 --- "vendor") within ctx.days. `maxQty` optionally limits the quantity (to fit a budget).
 --- Returns a candidate table, or nil when the action isn't worth doing.
@@ -206,6 +268,7 @@ function Candidates.Evaluate(ctx, key, src, sink, maxQty)
         if maxQty then
             units = math.min(units, maxQty)
         end
+        units, c.maxBuy = Candidates.UnitsAtWorst(depth, units, vendorSell, c.maxBuy, ctx.minProfit)
         if units < 1 then
             return nil
         end
@@ -265,6 +328,8 @@ function Candidates.Evaluate(ctx, key, src, sink, maxQty)
             c.maxBuy = math.min(c.maxBuy, it.value)
         end
         local units = math.min(cap, math.floor(Market.UnitsAtOrBelow(depth, c.maxBuy)))
+        -- s0 is the worst case for the sale too (the price before our buy, the whole cap to sell).
+        units, c.maxBuy = Candidates.UnitsAtWorst(depth, units, s0.net - s0.risk, c.maxBuy, ctx.minProfit)
         if units < 1 then
             return nil
         end
@@ -514,13 +579,16 @@ end
 --- then a vendor (static vendorBuy, e.g. vials), then the cheap end of your faction AH. `state`
 --- = { pool, taken } is what's still free while a plan is being packed: held units, and units of
 --- each item already bought on your AH (a craft buys above them). Casts are added while one more
---- pays for its reagents, counting held reagents at what they'd sell for (the opportunity
---- cost) so a craft never wastes what you hold. A recipe with a cooldown is cast as often as
+--- pays for its reagents with a flip's margin to spare (AH_MARGIN, or VENDOR_MARGIN sold to a
+--- vendor), counting held reagents at what they'd sell for (the opportunity cost) so a craft
+--- never wastes what you hold. A recipe with a cooldown is cast as often as
 --- it comes ready within the window (Candidates.CooldownCasts), its first cast waiting for a
 --- running cooldown; what later casts make has less of the window left to sell, so the sale is
---- priced over the window left at the middle cast. Returns a candidate (kind "craft", src
---- "craft") or nil.
-function Candidates.EvaluateCraft(ctx, spellId, sink, maxCrafts, state)
+--- priced over the window left at the middle cast. Every AH reagent unit might cost its max
+--- price: the craft must still make ctx.minProfit then, and pay `fixed` (copper spent once, the
+--- recipe when learning it; c.stretch is the factor its max price may be over it), else casts
+--- are dropped until it does. Returns a candidate (kind "craft", src "craft") or nil.
+function Candidates.EvaluateCraft(ctx, spellId, sink, maxCrafts, state, fixed)
     local Market = ns.Market
     local r = ns.Holdings.Recipe(ctx.data, spellId)
     if not r or (r.item or 0) <= 0 or (r.qty or 0) <= 0 or not Candidates.Craftable(ctx, r) then
@@ -573,8 +641,10 @@ function Candidates.EvaluateCraft(ctx, spellId, sink, maxCrafts, state)
     table.sort(reagents, function(a, b) return a.key < b.key end)
 
     -- Add casts while one more pays for itself (its output's risk-adjusted net beats the gold
-    -- and held value its reagents take).
+    -- and held value its reagents take, by a flip's margin).
+    local margin = sink == "vendor" and Candidates.VENDOR_MARGIN or Candidates.AH_MARGIN
     local n = 0
+    local added = {} -- each cast added: { take, net, spend, opp }
     while n < maxN do
         local take, spend, opp = {}, 0, 0
         for i, g in ipairs(reagents) do
@@ -602,14 +672,45 @@ function Candidates.EvaluateCraft(ctx, spellId, sink, maxCrafts, state)
             break
         end
         local u = perUnit(ctx, s, math.max(1, math.floor((n + 1) * r.qty)))
-        if r.qty * (u.net - u.risk) <= spend + opp then
+        local net = r.qty * (u.net - u.risk)
+        if net <= (spend + opp) * (1 + margin) then
             break
         end
         n = n + 1
+        added[n] = { take = take, net = net, spend = spend, opp = opp }
         for i, g in ipairs(reagents) do
             g.held, g.vendor, g.ah = g.held + take[i][1], g.vendor + take[i][2], g.ah + take[i][3]
             g.ahCost = g.ahCost + take[i][4]
         end
+    end
+    -- Every AH unit at the price of the last one bought (the least a max price can be): the
+    -- craft must still make ctx.minProfit and pay `fixed`. Drop casts from the end until it does.
+    -- `allowed` is what the AH reagents (and `fixed`) may cost together; `marginal` what they
+    -- cost at that price.
+    fixed = fixed or 0
+    local allowed, marginal
+    while n >= 1 do
+        local sale = {}
+        settleSale(sale, ctx, s, math.max(1, math.floor(n * r.qty)))
+        local other = 0
+        marginal = 0
+        for _, g in ipairs(reagents) do
+            other = other + g.vendor * g.vendorBuy + g.held * g.opp
+            if g.ah > 0 then
+                g.last = math.ceil(Market.PriceAt(g.depth, g.offset + g.ah))
+                marginal = marginal + g.ah * g.last
+            end
+        end
+        allowed = sale.revenue - sale.depositLoss - sale.risk - other - ctx.minProfit
+        if math.floor(n * r.qty) >= 1 and marginal + fixed <= allowed then
+            break
+        end
+        local take = added[n].take
+        for i, g in ipairs(reagents) do
+            g.held, g.vendor, g.ah = g.held - take[i][1], g.vendor - take[i][2], g.ah - take[i][3]
+            g.ahCost = g.ahCost - take[i][4]
+        end
+        n = n - 1
     end
     local units = math.floor(n * r.qty)
     if n < 1 or units < 1 then
@@ -647,16 +748,33 @@ function Candidates.EvaluateCraft(ctx, spellId, sink, maxCrafts, state)
     if c.profit - c.risk - opp < ctx.minProfit then
         return nil
     end
-    -- Each AH reagent may cost more than planned, sharing the margin over ctx.minProfit out by cost
-    -- (10% kept back, as for flips), but never more than twice its planned marginal price.
-    local allowance = (c.profit - c.risk - opp - ctx.minProfit) / (1 + Candidates.AH_MARGIN)
-    for _, g in ipairs(reagents) do
+    -- Each AH reagent's max price: its last unit's price stretched by the craft's room, so that
+    -- with every unit (and `fixed`, by the same factor) at its max price the craft still makes
+    -- ctx.minProfit; never more than twice that price, nor more than the last cast can pay (with
+    -- reagents at their max prices it must still pay, the margin to spare). (13 Dec 2026, the
+    -- user: Silk Cloth "up to 2s 49c" for Heavy Silk Bandages a vendor buys at 4s, 2 Silk each.
+    -- The craft's profit came from the cheap units; the last ones, at 2s, only broke even.)
+    -- (The room over that price is shared with 10% kept back, as for flips.)
+    c.stretch = 1 + (allowed - marginal - fixed) / math.max(marginal + fixed, 1) / (1 + Candidates.AH_MARGIN)
+    local last = added[n]
+    local lastAh = 0
+    for i in ipairs(reagents) do
+        lastAh = lastAh + last.take[i][4]
+    end
+    -- What the last cast's AH reagents may cost together.
+    local lastBudget = last.net / (1 + margin) - (last.spend - lastAh) - last.opp
+    for i, g in ipairs(reagents) do
         local entry = { key = g.key, itemId = g.itemId, need = g.per * n, held = g.held, vendor = g.vendor,
             ah = g.ah, ahCost = g.ahCost, vendorBuy = g.vendorBuy }
         if g.ah > 0 then
-            local last = Market.PriceAt(g.depth, g.offset + g.ah)
-            entry.maxBuy = math.floor(math.min(Candidates.MAX_BUY_STRETCH * last,
-                last * (1 + allowance / math.max(ahCost, 1))))
+            local a, aCost = last.take[i][3], last.take[i][4]
+            -- Not bought for the last cast (held units covered it): no more than planned.
+            local castCap = g.last
+            if a > 0 and lastAh > 0 then
+                castCap = lastBudget * aCost / lastAh / a
+            end
+            entry.maxBuy = math.max(g.last, math.floor(math.min(Candidates.MAX_BUY_STRETCH * g.last,
+                g.last * c.stretch, castCap)))
         end
         c.reagents[#c.reagents + 1] = entry
     end
@@ -833,7 +951,9 @@ end
 --- day), payback (days) }; profit, capital and minutes include buying and learning it. Returns
 --- nil when the craft doesn't pay, or (with `mustPay`) when it doesn't pay back within the window.
 function Candidates.EvaluateLearn(ctx, recipe, sink, maxCrafts, state, mustPay)
-    local c = Candidates.EvaluateCraft(ctx, recipe.spellId, sink, maxCrafts, state)
+    -- In a plan the craft pays for the recipe too: its reagents' max prices and the recipe's
+    -- share one room, so that all of them at their max prices still make the minimum profit.
+    local c = Candidates.EvaluateCraft(ctx, recipe.spellId, sink, maxCrafts, state, mustPay and recipe.price or nil)
     if not c then
         return nil
     end
@@ -856,8 +976,13 @@ function Candidates.EvaluateLearn(ctx, recipe, sink, maxCrafts, state, mustPay)
     if mustPay and slack < 0 then
         return nil
     end
-    c.learn.maxBuy = math.floor(math.min(Candidates.RECIPE_STRETCH * recipe.price,
-        recipe.price + math.max(0, slack) / (1 + Candidates.AH_MARGIN)))
+    if mustPay then
+        c.learn.maxBuy = math.max(recipe.price, math.floor(math.min(Candidates.RECIPE_STRETCH * recipe.price,
+            recipe.price * c.stretch)))
+    else
+        c.learn.maxBuy = math.floor(math.min(Candidates.RECIPE_STRETCH * recipe.price,
+            recipe.price + math.max(0, slack) / (1 + Candidates.AH_MARGIN)))
+    end
     return c
 end
 

@@ -79,6 +79,46 @@ return function(t)
         t.eq(find(list, "15226", "own", "own"), nil)
     end)
 
+    t.it("the minimum profit per step holds with every unit bought at the max price", function()
+        local ns, data = t.fresh()
+        -- The green a vendor buys at 3000: 2% back would allow 2941, but one unit bought at that
+        -- makes 59c. The step must make 5s even then: at most 2500.
+        local c = find(ns.Candidates.Generate(context(ns, data, 3)), "15226", "own", "vendor")
+        t.eq({ c.qty, c.maxBuy }, { 1, 2500 })
+        -- Mageweave flips: the higher the minimum, the fewer units, and at the max price the
+        -- step still makes it.
+        local function flip(m)
+            local ctx = ns.Candidates.Context(data, data.houses["normal-alliance"], data.houses["normal-blackwater"], 3,
+                { minProfit = m })
+            return ns.Candidates.Evaluate(ctx, "4338", "own", "own")
+        end
+        local prev = math.huge
+        for _, m in ipairs({ 0, 500, 2000, 3000 }) do
+            local f = flip(m)
+            t.truthy(f, "a flip at a minimum of " .. m)
+            local worst = f.revenue - f.depositLoss - f.risk - f.qty * f.maxBuy
+            t.truthy(worst >= m, "at the max price: " .. worst .. " >= " .. m)
+            t.truthy(f.qty <= prev)
+            prev = f.qty
+        end
+        -- Planned at 82s after risk, but that leans on the 6s listings: with every unit at the
+        -- last one's price no quantity makes 40s (about 38s at best), so no flip.
+        t.eq(flip(4000), nil)
+    end)
+
+    t.it("UnitsAtWorst: the most units whose max price leaves the minimum profit", function()
+        local ns = t.fresh()
+        local depth = { { 0, 100 }, { 100, 200 } }
+        local W = ns.Candidates.UnitsAtWorst
+        -- Each unit nets 250; listings rise from 100 to 200.
+        t.eq({ W(depth, 100, 250, 1000, 0) }, { 100, 250 })
+        t.eq({ W(depth, 100, 250, 1000, 5000) }, { 100, 200 }, "100 x (250 - 200) = 5000")
+        -- 5500 can't be made with all 100 (the last at 200); 86 at up to 186 make 5504.
+        t.eq({ W(depth, 100, 250, 1000, 5500) }, { 86, 186 })
+        t.eq(W(depth, 100, 250, 1000, 7000), 0, "no quantity makes 70s")
+        t.eq({ W(depth, 60, 250, 170, 500) }, { 60, 170 }, "the per-unit limit holds too")
+    end)
+
     t.it("finds cross-faction arbitrage after both cuts", function()
         local ns, data = t.fresh()
         -- Golden Pearl: 28000 here, Blackwater lowest 55000 (cut 15%, 2 sold/day) -> 1 unit. It

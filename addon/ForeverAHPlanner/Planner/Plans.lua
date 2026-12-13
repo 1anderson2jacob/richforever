@@ -1393,7 +1393,9 @@ function Plans.Investments(env)
     -- Leveling to a recipe that pays (2d part 2): level, learn it, craft.
     for _, c in ipairs(ns.Leveling.Unlocks(ctx)) do
         if c.learn.payback <= limit then
-            c.learn.maxBuy = math.floor(Candidates.RECIPE_STRETCH * c.learn.price)
+            -- At most what still pays back in time, the leveling on the way counted (as above).
+            c.learn.maxBuy = math.floor(math.min(Candidates.RECIPE_STRETCH * c.learn.price,
+                c.learn.perDay * limit - math.max(0, c.leveling and c.leveling.cost or 0)))
             options[#options + 1] = c
         end
     end
