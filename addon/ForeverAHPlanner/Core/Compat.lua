@@ -797,7 +797,8 @@ function Compat.ContextMenu(owner, items, below)
 end
 
 --- Show the game tooltip beside `owner`: the item's own tooltip when `itemId` is given (and
---- the client can show it), then `lines` (strings, already colored).
+--- the client can show it), then `lines`: strings (already colored), or { left, right } for a
+--- two-column row (a gray label, its value in white on the right).
 function Compat.ShowTooltip(owner, itemId, lines)
     if not GameTooltip then
         return
@@ -805,13 +806,17 @@ function Compat.ShowTooltip(owner, itemId, lines)
     GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
     local shown = itemId and GameTooltip.SetItemByID and pcall(GameTooltip.SetItemByID, GameTooltip, itemId)
     for i, line in ipairs(lines) do
-        if i == 1 and not shown then
+        if i == 1 and not shown and type(line) ~= "table" then
             GameTooltip:SetText(line)
         else
-            if i == 1 then
+            if i == 1 and shown then
                 GameTooltip:AddLine(" ")
             end
-            GameTooltip:AddLine(line, 1, 1, 1, true)
+            if type(line) == "table" then
+                GameTooltip:AddDoubleLine(line[1], line[2], 0.62, 0.62, 0.62, 1, 1, 1)
+            else
+                GameTooltip:AddLine(line, 1, 1, 1, true)
+            end
         end
     end
     GameTooltip:Show()

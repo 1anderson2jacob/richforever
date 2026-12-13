@@ -255,6 +255,7 @@ return function(t)
             SetText = function(self, text) self.lines[#self.lines + 1] = text end,
             SetHyperlink = function(self, link) self.link = link end,
             AddLine = function(self, text) self.lines[#self.lines + 1] = text end,
+            AddDoubleLine = function(self, left, right) self.lines[#self.lines + 1] = left .. " | " .. right end,
             Show = function(self) self.shown = true end,
             Hide = function(self) self.shown = false end,
         }
@@ -2369,8 +2370,11 @@ return function(t)
         t.truthy(row, "buy the recipe")
         t.truthy(plain(row.row.extra.text):find("%d+ d back"), "with its payback")
         row.row.scripts.OnEnter(row.row)
-        t.truthy(plain(table.concat(GameTooltip.lines, " ")):find("Teaches Transmute: Arcanite %(skill 275%)%. Crafting"
-            .. " with it nets about .* a day after risk; pays for itself in %d+ days"), table.concat(GameTooltip.lines, " "))
+        -- The recipe's figures in their own two-column section; the price isn't said twice.
+        local tip = plain(table.concat(GameTooltip.lines, "\n"))
+        t.truthy(tip:find("Recipe:\nTeaches | Transmute: Arcanite %(275%)\nNets after risk | .+ a day\n"
+            .. "Pays for itself | in %d+ days"), tip)
+        t.truthy(not tip:find("the most to pay"), tip)
         t.truthy(rowWith(planRows(), "Learn Transmute: Arcanite"))
         click("Follow")
         local run = ns.CharState().run

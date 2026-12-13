@@ -203,15 +203,10 @@ local function detailLines(step, travelMinutes)
         return lines
     end
     local lines = { Style.StepText(step) }
-    if step.type == "buy" then
-        if step.avgBuy then
-            lines[#lines + 1] = gray("About " .. plainMoney(step.avgBuy) .. " each; the most to pay is "
-                .. plainMoney(step.price) .. ".")
-        end
-        if step.teaches then
-            lines[#lines + 1] = gray(Style.PaybackText(step))
-        end
-    elseif step.type == "learn" then
+    -- A recipe's figures get their own section, in two columns (the user, 13 Dec 2026: as one
+    -- gray sentence they were hard to read). The buy's "about ... each" is in its first line.
+    local recipe = step.type == "train" or ((step.type == "buy" or step.type == "vendorbuy") and step.teaches)
+    if step.type == "learn" then
         lines[#lines + 1] = gray(Style.LearnHow(step))
     elseif step.type == "level" then
         for _, sg in ipairs(step.segments or {}) do
@@ -233,7 +228,6 @@ local function detailLines(step, travelMinutes)
         lines[#lines + 1] = gray(string.format("Raises your %s maximum from %d to %d. Done when it has.",
             Style.ProfessionName(step.skillLine), step.from or 0, step.to))
     elseif step.type == "train" then
-        lines[#lines + 1] = gray(Style.PaybackText(step))
         lines[#lines + 1] = gray((step.npc and (step.npc .. (step.place and (" in " .. step.place) or ""))
             or ("Your " .. Style.ProfessionName(step.skillLine) .. " trainer")) .. " teaches it ("
             .. (step.listed and "its list price: reputation may lower it" or "cost as recorded there") .. ").")
@@ -243,7 +237,6 @@ local function detailLines(step, travelMinutes)
     elseif step.type == "vendor" then
         lines[#lines + 1] = gray("Any vendor buys it.")
     elseif step.type == "vendorbuy" and step.teaches then
-        lines[#lines + 1] = gray(Style.PaybackText(step))
         lines[#lines + 1] = gray(string.format("Sold by %s%s (%s)%s.", step.npc or "a vendor",
             step.place and (" in " .. step.place) or "", step.listed and "its list price: reputation may lower it"
             or "seen there", step.limited and "; limited stock" or ""))
@@ -274,6 +267,12 @@ local function detailLines(step, travelMinutes)
     end
     if step.risk then
         lines[#lines + 1] = Style.RiskLine(step.risk, step)
+    end
+    if recipe then
+        lines[#lines + 1] = "Recipe:"
+        for _, r in ipairs(Style.PaybackRows(step)) do
+            lines[#lines + 1] = r
+        end
     end
     -- Where else the recipe is learned (the data file's recipe sources; drops and quests are
     -- information only).

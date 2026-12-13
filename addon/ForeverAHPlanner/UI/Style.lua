@@ -284,6 +284,20 @@ function Style.PaybackText(step)
         DataFile.FormatMoneyShort(step.perDay or 0), days and ("; pays for itself in " .. days) or "")
 end
 
+--- A recipe step's figures as two-column tooltip rows ({ label, value }; Compat.ShowTooltip):
+--- the recipe and its skill, what crafting with it nets a day after risk, and its payback.
+function Style.PaybackRows(step)
+    local rows = {
+        { "Teaches", string.format("%s (%d)", Style.RecipeName(step.teaches or step.spellId, step.itemId), step.level or 0) },
+        { "Nets after risk", Style.MoneyShort(step.perDay or 0) .. " a day" },
+    }
+    if step.payback then
+        rows[#rows + 1] = { "Pays for itself", step.payback < 1 and "in under a day"
+            or string.format("in %d days", math.ceil(step.payback)) }
+    end
+    return rows
+end
+
 -- A Rank step's action word, by how the rank is gained.
 local RANK_WORDS = { trainer = "Train", book = "Read", quest = "Quest" }
 
