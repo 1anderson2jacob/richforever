@@ -10,6 +10,10 @@
 // Per recipe item (`recipeItems`, item id -> the recipe spell it teaches): the item's effect with
 // TriggerType 6 (learn spell), via ItemXItemEffect. The Blizzard API names the taught spell for
 // only about 1 in 9 recipe items (3 Dec 2026), though it gives every one's skill level.
+// `noVendorValue`: items a vendor won't buy (ItemSparse.Flags_1 has ITEM_FLAG2_NO_VENDOR_VALUE,
+// 0x1000; the tooltip says "No sell price"). Their SellPrice, and Blizzard's API sell_price, are
+// still set: 13 Dec 2026, a plan bought Blinding Powder to vendor at 1s 25c; enchanting dusts,
+// essences and shards are the same.
 
 import { writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -69,6 +73,7 @@ const itemXEffects = await table('ItemXItemEffect', ['ItemEffectID', 'ItemID']);
 const categories = await table('SpellCategories', ['SpellID', 'Category', 'DifficultyID']);
 const cooldowns = await table('SpellCooldowns', ['SpellID', 'CategoryRecoveryTime', 'RecoveryTime', 'DifficultyID']);
 const requirements = await table('SpellCastingRequirements', ['SpellID', 'RequiresSpellFocus']);
+const itemSparse = await table('ItemSparse', ['ID', 'Flags_1']);
 
 const categoryOf = new Map<number, number>();
 for (const r of categories) if (int(r.DifficultyID) === 0) categoryOf.set(int(r.SpellID), int(r.Category));
@@ -112,5 +117,16 @@ for (const x of itemXEffects.sort((a, b) => int(a.ItemID) - int(b.ItemID))) {
   if (spell) recipeItems[x.ItemID!] = spell;
 }
 
-writeFileSync(out, JSON.stringify({ build: BUILD, source: 'wago.tools db2 (product wowf)', recipes, recipeItems }, null, 0) + '\n');
-console.log(`wrote ${Object.keys(recipes).length} recipes and ${Object.keys(recipeItems).length} recipe items to ${out}`);
+const NO_VENDOR_VALUE = 0x1000; // ItemSparse.Flags_1 (ITEM_FLAG2_NO_VENDOR_VALUE)
+const noVendorValue = itemSparse
+  .filter((r) => (int(r.Flags_1) & NO_VENDOR_VALUE) !== 0)
+  .map((r) => int(r.ID))
+  .sort((a, b) => a - b);
+
+writeFileSync(
+  out,
+  JSON.stringify({ build: BUILD, source: 'wago.tools db2 (product wowf)', recipes, recipeItems, noVendorValue }, null, 0) + '\n',
+);
+console.log(
+  `wrote ${Object.keys(recipes).length} recipes, ${Object.keys(recipeItems).length} recipe items and ${noVendorValue.length} no-vendor-value items to ${out}`,
+);

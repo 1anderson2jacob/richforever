@@ -97,7 +97,8 @@ describe('Collector end to end', () => {
     config = env;
     api.staticItems.set(2589, { id: 2589, name: 'Linen Cloth', sell_price: 13, purchase_price: 0, is_stackable: true });
     api.staticItems.set(3371, { id: 3371, name: 'Empty Vial', sell_price: 1, purchase_price: 20, is_stackable: true });
-    api.classicEraItems.set(19019, { id: 19019, name: 'Thunderfury', sell_price: 255355, is_stackable: false });
+    api.staticItems.set(5530, { id: 5530, name: 'Blinding Powder', sell_price: 125, purchase_price: 500, is_stackable: true });
+    api.classicEraItems.set(12640, { id: 12640, name: 'Lionheart Helm', sell_price: 21894, is_stackable: false });
     collector = new Collector({ db, client: makeClient(api), config, log: silentLogger, now: () => now });
   });
 
@@ -109,8 +110,10 @@ describe('Collector end to end', () => {
   /** Normal-alliance (111) commodity feed where `sold` units of Linen sell each hour. */
   function hour(h: number, linenLeft: number, extra: ReturnType<typeof auction>[] = []) {
     const at = T0 + h * H;
-    api.setFeed(111, 'commodities', at, [auction(1, 2589, linenLeft, 25), auction(2, 2589, 200, 30), auction(3, 3371, 50, 18), ...extra]);
-    api.setFeed(111, 'items', at, [itemAuction(500, 19019, 5_000_000, 'VERY_LONG', [6654])]);
+    api.setFeed(111, 'commodities', at, [
+      auction(1, 2589, linenLeft, 25), auction(2, 2589, 200, 30), auction(3, 3371, 50, 18), auction(4, 5530, 20, 100), ...extra,
+    ]);
+    api.setFeed(111, 'items', at, [itemAuction(500, 12640, 5_000_000, 'VERY_LONG', [6654])]);
     // Other normal houses: tiny feeds so they are polled but not published.
     for (const id of [114, 117]) {
       api.setFeed(id, 'commodities', at, [auction(1000 + id, 2589, 10, id === 117 ? 40 : 28)]);
@@ -147,10 +150,11 @@ describe('Collector end to end', () => {
     expect(linen.sellThru).toBeCloseTo(0.7, 2);
     expect(linen.conf).toBeGreaterThan(0);
 
-    expect(na.items['19019:6654']).toBeDefined();
-    expect(json.static['19019']).toEqual({ vendorSell: 255355, vendorBuy: 0, stackable: false }); // Classic Era fallback
+    expect(na.items['12640:6654']).toBeDefined();
+    expect(json.static['12640']).toEqual({ vendorSell: 21894, vendorBuy: 0, stackable: false }); // Classic Era fallback
     expect(json.static['2589']).toEqual({ vendorSell: 13, vendorBuy: 0, stackable: true });
     expect(json.static['3371']).toEqual({ vendorSell: 1, vendorBuy: 20, stackable: true }); // curated vendor item
+    expect(json.static['5530']).toEqual({ vendorSell: 0, vendorBuy: 0, stackable: true }); // "No sell price" in game
 
     // Recipes are keyed by the client's spell id, with skill and cooldown data from the snapshot.
     expect(json.recipes['17187']).toEqual([12360, 1, { '12359': 1, '12363': 1 }, 171, 275, 290, 169200, 310, 0]);
@@ -209,7 +213,7 @@ describe('Collector end to end', () => {
     await collector.pollOnce();
     const json = dataFileSchema.parse(JSON.parse(readFileSync(join(dir, 'out', 'data.json'), 'utf8')));
     expect(json.recipeItems).toEqual({ '12958': [17187, 275] }); // 13491's spell isn't published here
-    const lookups = () => api.calls.filter((p) => /^\/data\/wow\/item\/\d+$/.test(p) && !p.endsWith('/19019')).length;
+    const lookups = () => api.calls.filter((p) => /^\/data\/wow\/item\/\d+$/.test(p) && !p.endsWith('/12640')).length;
     expect(lookups()).toBe(2); // the spell note isn't a profession recipe: not looked up
     // A week later only new recipe items are looked up. Westfall Stew (728) teaches 2543.
     api.recipeItems.set(728, { id: 728, preview_item: { requirements: { skill: { profession: { id: 185 }, level: 75 } } } });

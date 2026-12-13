@@ -23,6 +23,7 @@ import type { House } from '../blizzard/houses';
 import type { Region } from '../blizzard/client';
 import type { DB } from '../db/db';
 import { deriveHouse } from '../metrics/derive';
+import { NO_VENDOR_VALUE } from '../static/items';
 import { publishedRecipeItems } from '../static/recipe-items';
 import { publishedRecipeSources, sourcesCredit } from '../static/recipe-sources';
 import { publishedRecipes } from '../static/recipes';
@@ -97,7 +98,7 @@ export function buildDataFile(db: DB, houses: House[], opts: BuildOptions): Data
   for (const r of rows.sort((a, b) => a.item_id - b.item_id)) {
     if (!itemIds.has(r.item_id)) continue;
     const s: StaticItem = {
-      vendorSell: r.vendor_sell,
+      vendorSell: NO_VENDOR_VALUE.has(r.item_id) ? 0 : r.vendor_sell,
       vendorBuy: VENDOR_ITEMS.has(r.item_id) ? r.vendor_buy : 0,
       stackable: r.stackable === 1,
     };

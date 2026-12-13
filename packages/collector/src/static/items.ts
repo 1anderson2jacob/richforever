@@ -7,6 +7,15 @@ import { ApiError } from '../blizzard/client';
 import { itemSearchSchema, localizedText, staticItemSchema, type StaticItemApi } from '../blizzard/schemas';
 import type { DB } from '../db/db';
 import type { Logger } from '../log';
+import snapshot from './wowf-recipes.json' with { type: 'json' };
+
+/**
+ * Items a vendor won't buy ("No sell price" in game), from Forever's client tables (ItemSparse's
+ * ITEM_FLAG2_NO_VENDOR_VALUE; see scripts/snapshot-wago.ts). Blizzard's API still gives them a
+ * sell_price (Blinding Powder 1s 25c, enchanting dusts and shards 1c), so the published vendor
+ * price is 0 for these.
+ */
+export const NO_VENDOR_VALUE: ReadonlySet<number> = new Set(snapshot.noVendorValue);
 
 const RANGE = 1000;
 const MAX_DIRECT_LOOKUPS = 500;
