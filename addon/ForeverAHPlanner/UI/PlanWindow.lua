@@ -257,8 +257,9 @@ local function detailLines(step, travelMinutes)
         end
     elseif step.type == "travel" then
         if step.estimated then
-            lines[#lines + 1] = gray(string.format("%s, by Shortest Path Forever from %s when the plan was made."
-                .. " Replan to time it from where you are.", Style.TravelTime(step),
+            -- The time itself is in the first line (it was said twice, 13 Dec 2026).
+            lines[#lines + 1] = gray(string.format("Timed by Shortest Path Forever from %s when the plan was made."
+                .. " Replan to time it from where you are.",
                 (step.start or step.index == 1) and "where you stood" or "the stop before"))
         elseif step.where == "neutral" then
             lines[#lines + 1] = gray(string.format("%s. Round trip planned at %d min (/fahp set travel).",

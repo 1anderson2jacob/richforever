@@ -844,7 +844,9 @@ function Compat.ShowTooltip(owner, itemId, lines)
     local shown = itemId and GameTooltip.SetItemByID and pcall(GameTooltip.SetItemByID, GameTooltip, itemId)
     for i, line in ipairs(lines) do
         if i == 1 and not shown and type(line) ~= "table" then
-            GameTooltip:SetText(line)
+            -- Wrapped like the lines under it: a tooltip is as wide as its widest unwrapped line,
+            -- and a long step title made some tooltips span half the screen (the user, 13 Dec 2026).
+            GameTooltip:SetText(line, 1, 1, 1, 1, true)
         elseif line == Compat.TOOLTIP_GAP then
             addGap()
         else

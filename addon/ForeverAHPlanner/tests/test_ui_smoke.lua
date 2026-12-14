@@ -252,7 +252,10 @@ return function(t)
         GameTooltip = {
             SetOwner = function(self) self.lines, self.item = {}, nil end,
             SetItemByID = function(self, id) self.item = id end,
-            SetText = function(self, text) self.lines[#self.lines + 1] = text end,
+            SetText = function(self, text, _, _, _, _, wrap)
+                self.lines[#self.lines + 1] = text
+                self.titleWraps = wrap
+            end,
             SetHyperlink = function(self, link) self.link = link end,
             AddLine = function(self, text) self.lines[#self.lines + 1] = text end,
             AddDoubleLine = function(self, left, right) self.lines[#self.lines + 1] = left .. " | " .. right end,
@@ -514,6 +517,7 @@ return function(t)
         t.truthy(plain(table.concat(GameTooltip.lines, "\n")):find("Follow this plan to track its steps"))
         trip.row.scripts.OnEnter(trip.row)
         t.truthy(plain(table.concat(GameTooltip.lines, "\n")):find("Round trip planned at 8 min"), "travel time shown")
+        t.eq(GameTooltip.titleWraps, true, "a long step title wraps instead of widening the tooltip")
         rows[2].row.scripts.OnClick(rows[2].row) -- not followed: says how to follow
         t.truthy(chat[#chat]:find("Follow this plan"))
         -- The right-click menu: highlight, then Open in the step panel, greyed out and saying why.
