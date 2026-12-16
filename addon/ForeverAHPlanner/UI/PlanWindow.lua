@@ -13,9 +13,27 @@ local Style = ns.Style
 local PlanWindow = {}
 ns.PlanWindow = PlanWindow
 
-local WIDTH, HEIGHT = 620, 540
+local WIDTH, HEIGHT = 620, 564
 local ROW_HEIGHT = 18
-local ROWS_TOP = 168 -- where the rows start, below the figures and bullets
+local ROWS_TOP = 170 -- where the rows start, below the figures and bullets
+-- The steps' column labels over the scrolling list, and the rule under them (15 Dec 2026).
+local COLUMNS_HEIGHT = 18
+-- The figures sit on a darker panel, five equal columns split by thin rules (15 Dec 2026).
+local STATS_TOP, STATS_HEIGHT, STATS_LEFT = 82, 40, 10
+local STATS_COLUMN = math.floor((WIDTH - 2 * STATS_LEFT) / 5)
+local FOOTER_TOP = 62 -- the scrolling lists end this far above the window's bottom, over the footer's rule
+-- A row's cells: justify, left edge, width. The column labels use the same.
+local CELLS = {
+    mark = { "CENTER", 0, 18 },
+    num = { "RIGHT", 18, 22 },
+    action = { "LEFT", 46, 34 },
+    item = { "LEFT", 84, 254 },
+    risk = { "LEFT", 344, 56 }, -- the item's risk level
+    price = { "RIGHT", 404, 92 },
+    extra = { "LEFT", 502, 52 },
+    heading = { "LEFT", 18, 530 },
+}
+local COLUMN_LABELS = { num = "#", action = "STEP", risk = "RISK", price = "PRICE" }
 local TAB_LABELS = { quickest = "Quickest", most = "Deadline", invest = "Investments", level = "Leveling",
     settings = "Settings" }
 local SETTINGS_TAB = "settings"
@@ -327,23 +345,21 @@ local function rowsFor(steps, professions)
     return fixed, rows
 end
 
+--- A text cell of `row` where CELLS puts `key`.
+local function cell(row, key)
+    local c = CELLS[key]
+    local fs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    fs:SetPoint("LEFT", row, "LEFT", c[2], 0)
+    fs:SetWidth(c[3])
+    fs:SetJustifyH(c[1])
+    fs:SetWordWrap(false)
+    return fs
+end
+
 local function rowCells(row)
-    local function cell(justify, x, width)
-        local fs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        fs:SetPoint("LEFT", row, "LEFT", x, 0)
-        fs:SetWidth(width)
-        fs:SetJustifyH(justify)
-        fs:SetWordWrap(false)
-        return fs
+    for _, key in ipairs({ "mark", "num", "action", "item", "risk", "price", "extra", "heading" }) do
+        row[key] = cell(row, key)
     end
-    row.mark = cell("CENTER", 0, 18)
-    row.num = cell("RIGHT", 18, 22)
-    row.action = cell("LEFT", 46, 34)
-    row.item = cell("LEFT", 84, 254)
-    row.risk = cell("LEFT", 344, 56) -- the item's risk level
-    row.price = cell("RIGHT", 404, 92)
-    row.extra = cell("LEFT", 502, 52)
-    row.heading = cell("LEFT", 18, 530)
     -- The highlight of a clicked step (stronger) and of the steps tied to it, over the stripe.
     row.sel = row:CreateTexture(nil, "BACKGROUND", nil, 1)
     row.sel:SetAllPoints()
@@ -625,14 +641,21 @@ local function renderRows(steps, following, professions)
     for i = #fixed + 1, #frame.fixedRows do
         frame.fixedRows[i]:Hide()
     end
-    -- The scrolling list starts under the fixed rows.
+    -- The column labels, then the scrolling list, start under the fixed rows.
     local top = ROWS_TOP + #fixed * ROW_HEIGHT + (#fixed > 0 and 4 or 0)
     if frame.scrollTop ~= top then
         frame.scrollTop = top
+        frame.columns:ClearAllPoints()
+        frame.columns:SetPoint("TOPLEFT", frame, "TOPLEFT", 14, -top)
         frame.scroll:ClearAllPoints()
-        frame.scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 14, -top)
-        frame.scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -32, 58) -- above the footer row
+        frame.scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 14, -(top + COLUMNS_HEIGHT))
+        frame.scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -32, FOOTER_TOP)
         frame.scroll:SetVerticalScroll(0)
+    end
+    if #rows > 0 then
+        frame.columns:Show()
+    else
+        frame.columns:Hide()
     end
     for i, entry in ipairs(rows) do
         local row = getRow(i)
@@ -650,13 +673,25 @@ local function renderRows(steps, following, professions)
     retryNames(steps)
 end
 
---- The selected tab is disabled (greyed; the gear shows its "open" look), the others clickable.
+--- The selected plan tab glows, with white text and a gold bar under it; disabled it looked
+--- switched off (the user, 15 Dec 2026). The gear, selected, is disabled: its "open" look.
 local function markTabs()
+    local mark = frame.tabMark
+    mark:Hide()
     for kind, tab in pairs(frame.tabs) do
-        if kind == selected then
-            tab:Disable()
+        local on = kind == selected
+        if kind == SETTINGS_TAB then
+            tab:SetEnabled(not on)
+        elseif on then
+            tab:LockHighlight()
+            tab:SetNormalFontObject("GameFontHighlight")
+            mark:ClearAllPoints()
+            mark:SetPoint("TOPLEFT", tab, "BOTTOMLEFT", 6, 1)
+            mark:SetPoint("TOPRIGHT", tab, "BOTTOMRIGHT", -6, 1)
+            mark:Show()
         else
-            tab:Enable()
+            tab:UnlockHighlight()
+            tab:SetNormalFontObject("GameFontNormal")
         end
     end
 end
@@ -902,7 +937,7 @@ function PlanWindow.CreateSettings(f)
     -- its rows on a child as tall as they are.
     local scroll = CreateFrame("ScrollFrame", nil, f, "UIPanelScrollFrameTemplate")
     scroll:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -84)
-    scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -32, 58) -- above the footer row
+    scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -32, FOOTER_TOP)
     local panel = CreateFrame("Frame", nil, scroll)
     panel:SetSize(SETTINGS_WIDTH, 1)
     scroll:SetScrollChild(panel)
@@ -1086,6 +1121,11 @@ local function create()
         f.tabs[kind] = tab
         x = x + width + 4
     end
+    local tabMark = f:CreateTexture(nil, "OVERLAY")
+    tabMark:SetHeight(2)
+    tabMark:SetColorTexture(HIGHLIGHT_COLOR[1], HIGHLIGHT_COLOR[2], HIGHLIGHT_COLOR[3], 0.9)
+    tabMark:Hide()
+    f.tabMark = tabMark
 
     local header = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     header:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -62)
@@ -1149,25 +1189,45 @@ local function create()
         .. " column). Vendor sales always qualify.")
     f.risk = risk
 
-    -- Five figures in a row: small gray label over a large value. The three amounts get the
-    -- wider columns (coin icons take room); time and selling time need less.
+    -- Five figures in a row, small gray label over a large value, on a darker panel in equal
+    -- columns split by thin rules (15 Dec 2026; the amounts had wider columns, which crowded
+    -- the last two against the edge). Its first label lines up with the header.
+    local statsPanel = CreateFrame("Frame", nil, f)
+    statsPanel:SetPoint("TOPLEFT", f, "TOPLEFT", STATS_LEFT, -STATS_TOP)
+    statsPanel:SetSize(STATS_COLUMN * 5, STATS_HEIGHT)
+    local statsBg = statsPanel:CreateTexture(nil, "BACKGROUND")
+    statsBg:SetAllPoints()
+    statsBg:SetColorTexture(0, 0, 0, 0.3)
+    for _, edge in ipairs({ "TOP", "BOTTOM" }) do
+        local line = statsPanel:CreateTexture(nil, "BORDER")
+        line:SetHeight(1)
+        line:SetPoint(edge .. "LEFT", statsPanel, edge .. "LEFT", 0, 0)
+        line:SetPoint(edge .. "RIGHT", statsPanel, edge .. "RIGHT", 0, 0)
+        line:SetColorTexture(1, 1, 1, 0.1)
+    end
     f.stats = {}
-    local widths = { 136, 136, 136, 90, 90 }
-    local left = 16
     for i = 1, 5 do
-        local label = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        label:SetPoint("TOPLEFT", f, "TOPLEFT", left, -86)
-        local value = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
+        local left = (i - 1) * STATS_COLUMN
+        if i > 1 then
+            local rule = statsPanel:CreateTexture(nil, "BORDER")
+            rule:SetWidth(1)
+            rule:SetPoint("TOPLEFT", statsPanel, "TOPLEFT", left, -7)
+            rule:SetPoint("BOTTOMLEFT", statsPanel, "BOTTOMLEFT", left, 7)
+            rule:SetColorTexture(1, 1, 1, 0.12)
+        end
+        local label = statsPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        label:SetPoint("TOPLEFT", statsPanel, "TOPLEFT", left + 6, -6)
+        local value = statsPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
         value:SetPoint("TOPLEFT", label, "BOTTOMLEFT", 0, -2)
-        value:SetWidth(widths[i] - 6)
+        value:SetWidth(STATS_COLUMN - 10)
         value:SetJustifyH("LEFT")
         value:SetWordWrap(false)
         f.stats[i] = { label = label, value = value }
-        left = left + widths[i]
     end
+    f.statsPanel = statsPanel
 
     local bullets = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    bullets:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -126)
+    bullets:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -(STATS_TOP + STATS_HEIGHT + 8))
     bullets:SetWidth(WIDTH - 32)
     bullets:SetJustifyH("LEFT")
     bullets:SetJustifyV("TOP")
@@ -1179,9 +1239,22 @@ local function create()
     fixed:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -ROWS_TOP)
     fixed:SetSize(WIDTH - 52, 1)
     f.fixed, f.fixedRows = fixed, {}
+    -- The steps' column labels (STEP spans the action and the item), a rule under them.
+    local columns = CreateFrame("Frame", nil, f)
+    columns:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -ROWS_TOP)
+    columns:SetSize(WIDTH - 52, COLUMNS_HEIGHT - 2)
+    for key, text in pairs(COLUMN_LABELS) do
+        cell(columns, key):SetText(gray(text))
+    end
+    local columnsRule = columns:CreateTexture(nil, "BORDER")
+    columnsRule:SetHeight(1)
+    columnsRule:SetPoint("BOTTOMLEFT", columns, "BOTTOMLEFT", 0, 0)
+    columnsRule:SetPoint("BOTTOMRIGHT", columns, "BOTTOMRIGHT", 0, 0)
+    columnsRule:SetColorTexture(1, 1, 1, 0.15)
+    f.columns = columns
     local scroll = CreateFrame("ScrollFrame", nil, f, "UIPanelScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -ROWS_TOP)
-    scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -32, 58) -- above the footer row
+    scroll:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -(ROWS_TOP + COLUMNS_HEIGHT))
+    scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -32, FOOTER_TOP)
     local content = CreateFrame("Frame", nil, scroll)
     content:SetSize(WIDTH - 52, 1)
     scroll:SetScrollChild(content)
@@ -1207,8 +1280,7 @@ local function create()
     f.spinner = spinner
 
     local refresh = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-    refresh:SetSize(90, 22)
-    refresh:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 10)
+    refresh:SetSize(90, 22) -- placed right of Reload data, below
     refresh:SetText("Replan")
     f.refresh = refresh
     Style.Tooltip(refresh, "Replan", function()
@@ -1231,8 +1303,10 @@ local function create()
         end
     end)
 
+    -- The plan's main action, alone in the bottom right corner.
     local follow = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-    follow:SetSize(90, 22) -- placed left of Reload data, below
+    follow:SetSize(100, 22)
+    follow:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 10)
     follow:SetText("Follow")
     Style.Tooltip(follow, function()
         return frame.follow:GetText()
@@ -1259,10 +1333,11 @@ local function create()
     -- Load the latest data the sync downloaded (it can't be fetched from inside the game).
     local reload = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
     reload:SetSize(100, 22)
-    -- Beside Replan, then Follow (12 Dec 2026, the user: Replan and Reload data side by side, as
-    -- in the step menu); on the Settings tab Replan is hidden and Reload data stays where it is.
-    reload:SetPoint("RIGHT", refresh, "LEFT", -6, 0)
-    follow:SetPoint("RIGHT", reload, "LEFT", -6, 0)
+    -- Bottom left under the data's age, then Replan beside it (12 Dec 2026, the user: Replan and
+    -- Reload data side by side, as in the step menu; 15 Dec 2026, moved left so the footer reads
+    -- data on the left, Follow on the right). On the Settings tab Replan is hidden.
+    reload:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12, 10)
+    refresh:SetPoint("LEFT", reload, "RIGHT", 6, 0)
     reload:SetText("Reload data")
     reload:SetScript("OnClick", function()
         PlanWindow.ReloadData()
@@ -1275,11 +1350,7 @@ local function create()
     end)
     reload:SetScript("OnLeave", Compat.HideTooltip)
 
-    f.planParts = { input, inputLabel, unit, risk, bullets, fixed, scroll, refresh, follow }
-    for _, st in ipairs(f.stats) do
-        f.planParts[#f.planParts + 1] = st.label
-        f.planParts[#f.planParts + 1] = st.value
-    end
+    f.planParts = { input, inputLabel, unit, risk, statsPanel, bullets, fixed, columns, scroll, refresh, follow }
     f.settings = PlanWindow.CreateSettings(f)
 
     local footer = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -1290,6 +1361,12 @@ local function create()
     footer:SetJustifyH("LEFT")
     footer:SetWordWrap(false)
     f.footer = footer
+    -- A rule between the lists and the footer.
+    local footerRule = f:CreateTexture(nil, "ARTWORK")
+    footerRule:SetHeight(1)
+    footerRule:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 14, FOOTER_TOP - 4)
+    footerRule:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -14, FOOTER_TOP - 4)
+    footerRule:SetColorTexture(1, 1, 1, 0.15)
 
     f:SetScript("OnShow", function(self)
         self:RegisterEvent("GET_ITEM_INFO_RECEIVED")

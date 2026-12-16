@@ -12,10 +12,17 @@ local Compat = ns.Compat
 local StepPanel = {}
 ns.StepPanel = StepPanel
 
-local WIDTH, HEIGHT = 350, 310
+local WIDTH, HEIGHT = 350, 320
 local BODY_WIDTH = WIDTH - 44 -- the message lines, left of the scroll bar
 local LIST_TITLE_HEIGHT, LIST_ROW_HEIGHT = 16, 16
-local BODY_TOP = 150 -- where the message area starts, below the progress bar
+-- Under the headline (15 Dec 2026, as the plan window's figures): a darker card holding the
+-- figures in columns split by thin rules, with the step's progress bar along its bottom; then
+-- the amber bar shown while you browse another step; then the message area on its own darker
+-- box, down to a rule over the buttons. render places them, as the card's height varies.
+local CARD_TOP, CARD_FIGURES_HEIGHT, BAR_HEIGHT, CARD_PAD = 80, 36, 16, 6
+local BROWSE_HEIGHT, GAP = 18, 6
+local CARD_COLUMN = math.floor((WIDTH - 24) / 3)
+local BODY_BOTTOM = 42 -- the message box ends this far above the panel's bottom, over the buttons' rule
 local ICON_TRAVEL = "Interface\\Icons\\INV_Misc_Map_01"
 local ICON_ADDON = "Interface\\Icons\\INV_Misc_Coin_02"
 local ICON_COLLECT = "Interface\\Icons\\INV_Misc_Bag_08"
@@ -533,8 +540,6 @@ local function messageLines(run, step, current)
         if live and live.index == step.index then
             lines = liveLines(step) -- you opened this step's item while browsing it
         end
-        lines[#lines + 1] = Style.Gray(current and ("You're on step " .. current.index .. ". Menu > Back to step "
-            .. current.index .. ".") or "The plan is finished.")
         return lines, nil
     end
     if step.type == "buy" or step.type == "post" then
@@ -695,7 +700,8 @@ local function figuresFor(step)
         return {
             { "MAX PRICE", money(step.price) },
             { "PLANNED", step.avgBuy and (money(step.avgBuy) .. " each") or "-" },
-            { "UNDER MAX", check and (check.available .. " listed") or Style.Gray("search it") },
+            -- Until you open its listings (the message lines say how).
+            { "UNDER MAX", check and (check.available .. " listed") or "-" },
         }
     elseif step.type == "post" then
         return {
@@ -772,7 +778,15 @@ local function planView()
     local body, list = messageLines(run, step, current)
     local view = { plan = plan, figures = figuresFor(step), body = body, list = list }
     if step.risk then
-        view.body[#view.body + 1] = Style.RiskLine(step.risk, step)
+        -- Marked as the plan window marks a plan's main risk.
+        view.body[#view.body + 1] = "|cffff8020!|r " .. Style.RiskLine(step.risk, step)
+    end
+    -- Browsing another step with < >: the bar under the figures says so (it used to be a gray line
+    -- at the end of the messages, easy to miss) and takes you back on a click.
+    if step ~= current then
+        view.browsing = { back = current ~= nil, text = current
+            and string.format("Viewing step %d. You're on step %d: click to go back.", step.index, current.index)
+            or string.format("Viewing step %d. The plan is finished.", step.index) }
     end
     if step.type == "travel" then
         view.icon = ICON_TRAVEL
@@ -868,6 +882,7 @@ end
 --- Everything the panel shows, as data (the frame only draws it; the tests read it too):
 --- { icon (item id or texture path), head, sub, figures = { { label, value } },
 ---   progress = { text, done, total, color } or nil, plan = { finished, total } or nil, body = { lines },
+---   browsing = { text, back } or nil (another step than the current one is shown),
 ---   list = { title, rows = { { itemId, text, right } } } or nil (an item list, drawn as rows) }.
 --- A scan in progress shows instead of the step until it ends (scanView).
 function StepPanel.View()
@@ -882,6 +897,9 @@ end
 function StepPanel.Lines()
     local v = StepPanel.View()
     local lines = { v.head }
+    if v.browsing then
+        lines[#lines + 1] = v.browsing.text
+    end
     if v.list then
         lines[#lines + 1] = v.list.title
         for _, r in ipairs(v.list.rows) do
@@ -942,12 +960,24 @@ render = function()
         return
     end
     local v = StepPanel.View()
-    frame.title:SetText(StepPanel.Title())
+    local title = StepPanel.Title()
+    if v.browsing then
+        title = title:gsub("(Step %d+)", Style.Yellow("%1")) -- not the step you're on
+    end
+    frame.title:SetText(title)
     frame.planBar:SetMinMaxValues(0, math.max(1, v.plan and v.plan.total or 1))
     frame.planBar:SetValue(v.plan and v.plan.finished or 0)
     iconItemId = type(v.icon) == "number" and v.icon or nil
     frame.icon.tex:SetTexture(iconItemId and Compat.ItemIcon(v.icon) or v.icon)
+    -- A headline too long for the large font takes the normal one before it's cut short (15 Dec
+    -- 2026: "Buy 35 x [Wastewander Water Po..." lost the item's name).
+    frame.head:SetFontObject("GameFontNormalLarge")
+    frame.head:SetPoint("TOPLEFT", frame, "TOPLEFT", 58, -40)
     frame.head:SetText(v.head)
+    if frame.head.GetStringWidth and (frame.head:GetStringWidth() or 0) > WIDTH - 72 then
+        frame.head:SetFontObject("GameFontNormal")
+        frame.head:SetPoint("TOPLEFT", frame, "TOPLEFT", 58, -43)
+    end
     -- The headline's button covers its text, only when the step has something to link.
     local linkable = iconItemId or (shownStep() and shownStep().type == "train")
     frame.headButton:SetWidth(math.max(1, math.min(frame.head.GetStringWidth and frame.head:GetStringWidth() or 0,
@@ -961,7 +991,41 @@ render = function()
     for i, fig in ipairs(frame.figures) do
         fig.label:SetText(v.figures[i] and Style.Gray(v.figures[i][1]) or "")
         fig.value:SetText(v.figures[i] and v.figures[i][2] or "")
+        if fig.rule then
+            if v.figures[i] then
+                fig.rule:Show()
+            else
+                fig.rule:Hide()
+            end
+        end
     end
+    -- The card: the figures, the progress bar under them; hidden when it has neither.
+    local hasFigures = #v.figures > 0
+    local top = CARD_TOP
+    if hasFigures or v.progress then
+        local barTop = hasFigures and CARD_FIGURES_HEIGHT or CARD_PAD
+        local height = v.progress and (barTop + BAR_HEIGHT + CARD_PAD) or CARD_FIGURES_HEIGHT
+        frame.card:SetHeight(height)
+        frame.card:Show()
+        frame.bar:SetPoint("TOPLEFT", frame.card, "TOPLEFT", CARD_PAD, -barTop)
+        frame.bar:SetPoint("TOPRIGHT", frame.card, "TOPRIGHT", -CARD_PAD, -barTop)
+        top = top + height + GAP
+    else
+        frame.card:Hide()
+    end
+    if v.browsing then
+        frame.browse:SetPoint("TOPLEFT", frame, "TOPLEFT", 12, -top)
+        frame.browse:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -12, -top)
+        frame.browse.label:SetText(v.browsing.text)
+        frame.browse:SetEnabled(v.browsing.back and not replanning)
+        frame.browse:Show()
+        top = top + BROWSE_HEIGHT + GAP
+    else
+        frame.browse.label:SetText("")
+        frame.browse:Hide()
+    end
+    frame.bodyBg:SetPoint("TOPLEFT", frame, "TOPLEFT", 10, -top)
+    top = top + 4 -- the message lines' margin inside their box
     if v.progress then
         frame.bar:Show()
         frame.bar:SetMinMaxValues(0, math.max(1, v.progress.total))
@@ -975,9 +1039,10 @@ render = function()
     -- The item list first (title, then striped rows), then the message lines under it.
     local list, y = v.list, 0
     frame.listTitle:SetText(list and list.title or "")
+    frame.listTitle:SetPoint("TOPLEFT", frame, "TOPLEFT", 14, -top)
     frame.scroll:ClearAllPoints()
-    frame.scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 14, -(BODY_TOP + (list and LIST_TITLE_HEIGHT or 0)))
-    frame.scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -30, 40)
+    frame.scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 14, -(top + (list and LIST_TITLE_HEIGHT or 0)))
+    frame.scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -30, BODY_BOTTOM + 4)
     local rows = list and list.rows or {}
     for i, entry in ipairs(rows) do
         local row = listRow(i)
@@ -1254,32 +1319,92 @@ local function create()
     sub:SetWordWrap(false)
     f.sub = sub
 
-    -- Up to three figures: small gray label over the value.
+    -- The card (render sizes it): up to three figures, small gray label over the value, in
+    -- columns split by thin rules, and the step's progress bar along its bottom.
+    local card = CreateFrame("Frame", nil, f)
+    card:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -CARD_TOP)
+    card:SetPoint("TOPRIGHT", f, "TOPRIGHT", -12, -CARD_TOP)
+    card:SetHeight(CARD_FIGURES_HEIGHT)
+    local cardBg = card:CreateTexture(nil, "BACKGROUND")
+    cardBg:SetAllPoints()
+    cardBg:SetColorTexture(0, 0, 0, 0.3)
+    for _, edge in ipairs({ "TOP", "BOTTOM" }) do
+        local line = card:CreateTexture(nil, "BORDER")
+        line:SetHeight(1)
+        line:SetPoint(edge .. "LEFT", card, edge .. "LEFT", 0, 0)
+        line:SetPoint(edge .. "RIGHT", card, edge .. "RIGHT", 0, 0)
+        line:SetColorTexture(1, 1, 1, 0.1)
+    end
+    f.card = card
     f.figures = {}
-    local columnWidth = math.floor((WIDTH - 28) / 3)
     for i = 1, 3 do
-        local label = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        label:SetPoint("TOPLEFT", f, "TOPLEFT", 14 + (i - 1) * columnWidth, -86)
-        local value = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        local left = (i - 1) * CARD_COLUMN
+        local label = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        label:SetPoint("TOPLEFT", card, "TOPLEFT", left + CARD_PAD, -CARD_PAD)
+        local value = card:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
         value:SetPoint("TOPLEFT", label, "BOTTOMLEFT", 0, -2)
-        value:SetWidth(columnWidth - 6)
+        value:SetWidth(CARD_COLUMN - 2 * CARD_PAD)
         value:SetJustifyH("LEFT")
         value:SetWordWrap(false)
-        f.figures[i] = { label = label, value = value }
+        local rule
+        if i > 1 then
+            rule = card:CreateTexture(nil, "BORDER")
+            rule:SetSize(1, CARD_FIGURES_HEIGHT - 2 * CARD_PAD)
+            rule:SetPoint("TOPLEFT", card, "TOPLEFT", left, -CARD_PAD)
+            rule:SetColorTexture(1, 1, 1, 0.12)
+        end
+        f.figures[i] = { label = label, value = value, rule = rule }
     end
 
-    -- The step's progress, in the action's color.
-    f.bar = bar(16)
-    f.bar:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -124)
-    f.bar:SetPoint("TOPRIGHT", f, "TOPRIGHT", -14, -124)
+    -- The step's progress, in the action's color (render places it in the card).
+    f.bar = bar(BAR_HEIGHT)
+    f.bar:SetFrameLevel((card:GetFrameLevel() or 0) + 1)
     f.bar.text = f.bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     f.bar.text:SetPoint("CENTER", f.bar, "CENTER", 0, 0)
+
+    -- While you browse another step: an amber bar that takes you back to yours on a click.
+    local browse = CreateFrame("Button", nil, f)
+    browse:SetHeight(BROWSE_HEIGHT)
+    local browseBg = browse:CreateTexture(nil, "BACKGROUND")
+    browseBg:SetAllPoints()
+    browseBg:SetColorTexture(1, 0.82, 0, 0.16)
+    local browseEdge = browse:CreateTexture(nil, "BORDER")
+    browseEdge:SetPoint("TOPLEFT", browse, "TOPLEFT", 0, 0)
+    browseEdge:SetPoint("BOTTOMLEFT", browse, "BOTTOMLEFT", 0, 0)
+    browseEdge:SetWidth(2)
+    browseEdge:SetColorTexture(1, 0.82, 0, 0.9)
+    browse:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+    browse.label = browse:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    browse.label:SetPoint("LEFT", browse, "LEFT", 8, 0)
+    browse.label:SetPoint("RIGHT", browse, "RIGHT", -6, 0)
+    browse.label:SetJustifyH("LEFT")
+    browse.label:SetWordWrap(false)
+    browse:SetScript("OnClick", function()
+        view(nil)
+    end)
+    Style.Tooltip(browse, function()
+        local _, _, current = shownStep()
+        return current and ("Back to step " .. current.index) or "Plan finished"
+    end, "You're looking at another step of the plan (< >). Click to go back to the one you're on.")
+    browse:Hide()
+    f.browse = browse
+
+    -- The message area's darker box (render moves its top), then a rule over the buttons.
+    local bodyBg = f:CreateTexture(nil, "BACKGROUND", nil, 7)
+    bodyBg:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -10, BODY_BOTTOM)
+    bodyBg:SetColorTexture(0, 0, 0, 0.3)
+    f.bodyBg = bodyBg
+    local buttonsRule = f:CreateTexture(nil, "ARTWORK")
+    buttonsRule:SetHeight(1)
+    buttonsRule:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12, BODY_BOTTOM - 4)
+    buttonsRule:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, BODY_BOTTOM - 4)
+    buttonsRule:SetColorTexture(1, 1, 1, 0.15)
 
     -- The message lines scroll when they don't fit (a long Get list, 3 Dec 2026). The scroll bar
     -- sits in the right margin and hides while everything fits.
     local scroll = CreateFrame("ScrollFrame", nil, f, "UIPanelScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -BODY_TOP)
-    scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -30, 40)
+    scroll:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -CARD_TOP)
+    scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -30, BODY_BOTTOM + 4)
     -- Blizzard's ScrollFrame_OnScrollRangeChanged hides the bar while nothing scrolls when this is
     -- set (Blizzard_SharedXML/SecureScrollTemplates.lua); the template's OnLoad already ran and
     -- showed it, so start it hidden, as Blizzard's own input scroll frames do.
@@ -1293,7 +1418,7 @@ local function create()
     -- An item list's title stays put above the scrolling part (render moves the scroll frame
     -- down under it); its rows (listRow) scroll, above the message lines.
     f.listTitle = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    f.listTitle:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -BODY_TOP)
+    f.listTitle:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -CARD_TOP)
     f.listTitle:SetWidth(BODY_WIDTH)
     f.listTitle:SetJustifyH("LEFT")
     f.listRows = {}
@@ -1333,12 +1458,13 @@ local function create()
             view(step.index + 1)
         end
     end)
-    f.done = button(f, "Done", 74, "BOTTOMLEFT", 86, 10, function()
+    -- Three groups, a little apart: browse, the step's two actions (Done a little wider), the menu.
+    f.done = button(f, "Done", 78, "BOTTOMLEFT", 88, 10, function()
         act(function(run, step)
             ns.Run.Complete(run, step, true)
         end)
     end)
-    f.skip = button(f, "Skip", 74, "BOTTOMLEFT", 164, 10, function()
+    f.skip = button(f, "Skip", 74, "BOTTOMLEFT", 170, 10, function()
         act(function(run, step)
             ns.Run.Skip(run, step)
             if step.type == "buy" and step.key then

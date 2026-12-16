@@ -61,6 +61,8 @@ return function(t)
             end,
             Disable = function(self) self.enabled = false end,
             SetEnabled = function(self, on) self.enabled = on and true or false end,
+            LockHighlight = function(self) self.locked = true end,
+            UnlockHighlight = function(self) self.locked = false end,
             SetChecked = function(self, on) self.checked = on and true or false end,
             GetChecked = function(self) return self.checked == true end,
             CreateFontString = function(self)
@@ -675,7 +677,9 @@ return function(t)
         local tab = find("Button", function(f) return f.text == "Investments" end)
         tab.scripts.OnClick(tab)
         t.truthy(find("FontString", function(f) return f.text and f.text:find("Investments") end))
-        t.eq(tab.enabled, false)
+        -- The selected tab glows instead of greying out; the one left is plain again.
+        t.eq({ tab.enabled, tab.locked }, { true, true })
+        t.eq(find("Button", function(f) return f.text == "Quickest" end).locked, false)
         local replan = find("Button", function(f) return f.text == "Replan" end)
         replan.scripts.OnClick(replan)
         SlashCmdList.FOREVERAHPLANNER("plans")
@@ -875,7 +879,7 @@ return function(t)
         click(">")
         t.truthy(panelText():find("Buy 23 x"), panelText())
         t.truthy(panelText():find("Alliance AH  |  ready"), panelText())
-        t.truthy(panelText():find("You're on step 1%. Menu > Back to step 1%."), panelText())
+        t.truthy(panelText():find("Viewing step 3%. You're on step 1: click to go back%."), panelText())
         click(">")
         click(">")
         click(">")
@@ -945,6 +949,19 @@ return function(t)
         menu("Back to step 1") -- still browsing step 2
         t.eq(ns.StepPanel.Title(), "Quickest gold - Step 1 of " .. #run.steps)
         t.eq(menu("Back to").enabled, false, "on the current step: nothing to go back to")
+        t.eq(ns.StepPanel.View().browsing, nil)
+        -- Browsing: the title's step number is yellow, and the amber bar under the figures goes back.
+        click(">")
+        local browse = find("Button", function(f)
+            local label = rawget(f, "label")
+            return label and label.text and plain(label.text):find("^Viewing step 2")
+        end)
+        t.truthy(browse and browse.shown and browse.enabled, "the browsing bar")
+        t.truthy(find("FontString", function(f) return f.text == "Quickest gold - |cffffcc00Step 2|r of " .. #run.steps end),
+            "the title's step in yellow")
+        browse.scripts.OnClick(browse)
+        t.eq(ns.StepPanel.Title(), "Quickest gold - Step 1 of " .. #run.steps)
+        t.eq(browse.shown, false)
         click("Plans")
         t.eq(window.shown, true)
         t.truthy(panel.shown)
@@ -1049,7 +1066,7 @@ return function(t)
         t.eq(plain(v.head), "Buy 23 x |Hitem:4338::::::::60:::::::::|h[Mageweave Cloth]|h")
         t.eq(plain(v.sub), "Alliance AH  |  3 of 8 steps done")
         t.eq({ v.figures[1][1], plain(v.figures[1][2]) }, { "MAX PRICE", "10s 14c" })
-        t.eq(plain(v.figures[3][2]), "search it")
+        t.eq(v.figures[3][2], "-", "until you open its listings")
         t.eq(v.progress.text, "Bought 0 of 23")
         world.results[4338] = { commodity(700, 30) }
         fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4338)
