@@ -1,11 +1,13 @@
 // `fahp-sync setup`: find the WoW Forever folder, ask for the server URL and token, save the
-// config, test one sync, and schedule it (Task Scheduler on Windows, launchd on macOS).
+// config, test one sync, schedule it (Task Scheduler on Windows, launchd on macOS), and add the
+// Sync AH Data launcher for syncing by hand.
 
 import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { readConfig, writeConfig, type SyncConfig } from './config';
+import { installLauncher, LAUNCHER_NAME } from './launcher';
 import { currentCommand, schedule } from './schedule';
 import { syncOnce } from './sync';
 
@@ -81,7 +83,14 @@ export async function setup(): Promise<void> {
     console.log(`\nTest sync OK (${r.status === 'updated' ? `${Math.round(r.bytes / 1024)} KB written` : 'already current'}).`);
 
     const scheduled = schedule(command);
-    console.log(scheduled ? `\nScheduled: ${scheduled}. Done.` : '\nNo scheduler for this OS: run "fahp-sync run" from cron instead.');
+    console.log(scheduled ? `\nScheduled: ${scheduled}.` : '\nNo scheduler for this OS: run "fahp-sync run" from cron instead.');
+    try {
+      const where = installLauncher(command);
+      if (where) console.log(`To sync right away (say, the computer just woke up): open "${LAUNCHER_NAME}", in ${where}.`);
+    } catch (e) {
+      console.log(`Could not create the ${LAUNCHER_NAME} launcher (${(e as Error).message}); "fahp-sync now" does the same.`);
+    }
+    console.log('Done.');
   } finally {
     rl.close();
   }

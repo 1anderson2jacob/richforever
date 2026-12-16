@@ -1303,7 +1303,8 @@ local function onLogin()
     if not check.ok then
         ns.Notice(DataFile.ReasonText(check.reason))
     elseif check.stale then
-        ns.Notice("Data is " .. DataFile.FormatAge(check.age) .. " old. Is fahp-sync running?")
+        ns.Notice("Data is " .. DataFile.FormatAge(check.age) .. " old. Open Sync AH Data on your computer,"
+            .. " then click Reload data.")
     end
     -- Once: travel times need Shortest Path Forever (the user wants the addon to point to it).
     -- Asked a few seconds after login: it publishes its API from its own PLAYER_LOGIN

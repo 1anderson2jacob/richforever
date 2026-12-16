@@ -1269,7 +1269,8 @@ local function create()
     end)
     reload:SetScript("OnEnter", function(self)
         Compat.ShowTooltip(self, nil, { "Reload data", "Reloads the UI (like /reload) to load the newest data file."
-            .. " The sync on your computer downloads one every 15 minutes; addons can't fetch it themselves."
+            .. " The sync on your computer downloads one every 15 minutes (not while it sleeps: open Sync AH Data"
+            .. " on your computer to get one now); addons can't fetch it themselves."
             .. " Your plan progress and settings are kept." })
     end)
     reload:SetScript("OnLeave", Compat.HideTooltip)

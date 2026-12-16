@@ -2,7 +2,7 @@
 // The file is written to a temp file in the same folder and renamed over the old one, so WoW
 // can never load a half-written file.
 
-import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { SyncConfig } from './config';
 
@@ -53,4 +53,23 @@ export async function syncOnce(cfg: SyncConfig, fetchImpl: typeof fetch = fetch)
   writeFileSync(tmp, body);
   await replaceFile(tmp, cfg.targetFile);
   return { status: 'updated', bytes: Buffer.byteLength(body), etag: r.headers.get('etag') };
+}
+
+/** When the collector built the data file, from its "-- Generated <ISO time>" header line. */
+export function dataGeneratedAt(file: string): Date | null {
+  let head: string;
+  try {
+    const fd = openSync(file, 'r');
+    try {
+      const buf = Buffer.alloc(512);
+      head = buf.toString('utf8', 0, readSync(fd, buf, 0, buf.length, 0));
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+  const m = /^-- Generated (\S+)$/m.exec(head);
+  const d = m ? new Date(m[1]!) : null;
+  return d && !Number.isNaN(d.getTime()) ? d : null;
 }

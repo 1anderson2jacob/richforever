@@ -36,4 +36,6 @@ pnpm --filter @fahp/sync build
 node packages/sync/dist/fahp-sync.cjs setup
 ```
 
+Setup also adds a **Sync AH Data** launcher (an app in `~/Applications` on macOS; Start menu and desktop shortcuts on Windows) that syncs right away, for when the computer just woke and the data is hours old. Then click Reload data in game.
+
 Releases are tag-driven: `collector-v1.0.0` (Docker image to GHCR), `sync-v1.0.0` (.exe), `addon-v1.0.0` (addon zip).
