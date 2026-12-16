@@ -22,6 +22,25 @@ return function(t)
         t.eq(items["999"], nil, "empty slots are skipped")
     end)
 
+    t.it("tells whether two tallies or profession lists are the same", function()
+        local ns = t.fresh()
+        local H = ns.Holdings
+        local bags = H.Tally({ slot(4338, 20), slot(2589, 5) })
+        t.truthy(H.SameItems(bags, H.Tally({ slot(2589, 5), slot(4338, 6), slot(4338, 14) })), "moved and split")
+        t.truthy(not H.SameItems(bags, H.Tally({ slot(4338, 20), slot(2589, 4) })), "one used")
+        t.truthy(not H.SameItems(bags, H.Tally({ slot(4338, 20) })), "one gone")
+        t.truthy(not H.SameItems(bags, H.Tally({ slot(4338, 20), slot(2589, 5), slot(765, 1) })), "one new")
+        t.truthy(not H.SameItems(bags, H.Tally({ slot(4338, 20, { bound = true }), slot(2589, 5) })), "now soulbound")
+        t.truthy(H.SameItems(nil, {}), "nothing read yet")
+        local alch = { name = "Alchemy", skillLine = 171, rank = 280, max = 300 }
+        local herb = { name = "Herbalism", skillLine = 182, rank = 300, max = 300 }
+        t.truthy(H.SameProfessions({ alch, herb }, { alch, { name = "Herbalism", skillLine = 182, rank = 300, max = 300 } }))
+        t.truthy(not H.SameProfessions({ alch, herb }, { alch, { name = "Herbalism", skillLine = 182, rank = 299, max = 300 } }),
+            "a skill-up")
+        t.truthy(not H.SameProfessions({ alch, herb }, { alch }), "one dropped")
+        t.truthy(not H.SameProfessions(nil, { alch }), "first reading")
+    end)
+
     t.it("merges bags, bank, mailbox and the warband bank, keeping each place's count", function()
         local ns = t.fresh()
         local H = ns.Holdings

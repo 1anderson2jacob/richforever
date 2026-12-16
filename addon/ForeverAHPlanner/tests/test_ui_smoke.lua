@@ -2001,6 +2001,62 @@ return function(t)
         t.truthy(not chatHas(chat, "open its window once"))
     end)
 
+    t.it("rebuilds plans only for bag, gold and skill events that change something plans use", function()
+        local ns = setup(100 * 10000)
+        local function item(id, count)
+            return { itemID = id, stackCount = count, isBound = false,
+                hyperlink = "|cffffffff|Hitem:" .. id .. "::::::::60:::::::::|h[x]|h|r" }
+        end
+        world.containers[0] = { item(4338, 20) }
+        world.professions = { indices = { 1 }, { "Alchemy", 280, 300, 171 } }
+        fire("BAG_UPDATE_DELAYED")
+        fire("SKILL_LINES_CHANGED")
+        local v = ns.Detect.version
+        world.containers[0] = { item(4338, 6), item(4338, 14) } -- a split
+        fire("BAG_UPDATE_DELAYED")
+        fire("SKILL_LINES_CHANGED") -- a weapon skill-up
+        fire("PLAYER_MONEY") -- gold is in the plan cache key itself
+        t.eq(ns.Detect.version, v, "nothing plans use changed")
+        world.containers[0] = { item(4338, 19) }
+        fire("BAG_UPDATE_DELAYED")
+        t.eq(ns.Detect.version, v + 1, "one used")
+        world.professions[1][2] = 281
+        fire("SKILL_LINES_CHANGED")
+        t.eq(ns.Detect.version, v + 2, "an Alchemy skill-up")
+        world.professions[1][2] = 282
+        ns.Detect.ReadFromGame() -- read before the event: still counts
+        fire("SKILL_LINES_CHANGED")
+        t.truthy(ns.Detect.version > v + 2, "a skill-up read while planning")
+        -- The mailbox: opening it, reading it unchanged and closing it don't count; taking an item does.
+        world.inbox = { { items = { { 12359, 5 } } } }
+        fire("MAIL_SHOW")
+        fire("MAIL_INBOX_UPDATE")
+        v = ns.Detect.version
+        fire("MAIL_CLOSED")
+        fire("MAIL_SHOW")
+        fire("MAIL_INBOX_UPDATE")
+        fire("MAIL_INBOX_UPDATE")
+        t.eq(ns.Detect.version, v, "the mailbox opened again, nothing taken")
+        world.inbox = {}
+        fire("MAIL_INBOX_UPDATE")
+        t.eq(ns.Detect.version, v + 1, "an item taken")
+        fire("MAIL_CLOSED")
+        -- The bank: the same.
+        world.containers[6] = { item(2589, 40) }
+        fire("BANKFRAME_OPENED")
+        fire("BANKFRAME_CLOSED")
+        v = ns.Detect.version
+        fire("BANKFRAME_OPENED")
+        fire("PLAYERBANKSLOTS_CHANGED")
+        fire("BAG_UPDATE_DELAYED")
+        fire("BANKFRAME_CLOSED")
+        t.eq(ns.Detect.version, v, "the bank opened again, nothing moved")
+        fire("BANKFRAME_OPENED")
+        world.containers[6] = { item(2589, 30) }
+        fire("PLAYERBANKSLOTS_CHANGED")
+        t.eq(ns.Detect.version, v + 1, "a withdrawal")
+    end)
+
     t.it("counts the bank after login without visiting it: every item in the data file", function()
         local ns = setup(100 * 10000)
         -- Deposited while the addon was off: not a reagent, never in a bank reading.

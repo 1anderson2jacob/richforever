@@ -25,53 +25,76 @@ local function state()
     return ns.CharState()
 end
 
---- Your bags (the backpack, four bags, the reagent bag).
+--- Your bags (the backpack, four bags, the reagent bag). False when they hold what they did
+--- (BAG_UPDATE_DELAYED fires for moves and splits too), so the plans aren't rebuilt for it.
 function Detect.ReadBags()
     local slots = Compat.ContainerSlots(Compat.BagIds())
-    if slots then
-        state().bags = { at = Compat.Now(), items = ns.Holdings.Tally(slots) }
+    if not slots then
+        return false
     end
+    local s, items = state(), ns.Holdings.Tally(slots)
+    local same = s.bags and ns.Holdings.SameItems(s.bags.items, items)
+    s.bags = { at = Compat.Now(), items = items }
+    return not same
 end
 
 --- Your bank's tabs, and the warband bank's when it has any (account-wide). Only while open.
+--- True when either's items changed, so opening the bank doesn't rebuild the plans by itself.
 function Detect.ReadBank()
     local ownIds, warbandIds = Compat.BankIds()
+    local changed = false
     local slots, size = Compat.ContainerSlots(ownIds)
     if slots and size > 0 then
-        local items = ns.Holdings.Tally(slots)
-        state().bank = { at = Compat.Now(), items = items }
-        debug(string.format("bank read: %d slots, %d kinds", size, (ns.Holdings.Count(items))))
+        local s, items = state(), ns.Holdings.Tally(slots)
+        changed = not ns.Holdings.SameItems(s.bank and s.bank.items, items)
+        s.bank = { at = Compat.Now(), items = items }
+        debug(string.format("bank read: %d slots, %d kinds%s", size, (ns.Holdings.Count(items)),
+            changed and "" or " (no change)"))
     else
         debug("bank read: no bank tabs readable")
     end
     local wslots, wsize = Compat.ContainerSlots(warbandIds)
     if wslots and wsize > 0 then
-        ForeverAHPlannerDB.warband = { at = Compat.Now(), items = ns.Holdings.Tally(wslots) }
+        local old, items = ForeverAHPlannerDB.warband, ns.Holdings.Tally(wslots)
+        changed = changed or not ns.Holdings.SameItems(old and old.items, items)
+        ForeverAHPlannerDB.warband = { at = Compat.Now(), items = items }
     end
+    return changed
 end
 
---- The mailbox: attached items and gold (COD mail left out). Only while open.
+--- The mailbox: attached items and gold (COD mail left out). Only while open. True when its
+--- items changed (plans fetch from it; its gold they don't use), so opening it doesn't rebuild.
 function Detect.ReadMail()
     local inbox = Compat.InboxContents()
     if not inbox then
-        return
+        return false
     end
-    local items = ns.Holdings.Tally(inbox.slots)
-    state().mail = { at = Compat.Now(), items = items, money = inbox.money, shown = inbox.shown, total = inbox.total }
-    debug(string.format("mailbox read: %d of %d mails, %d kinds of item, %s", inbox.shown, inbox.total,
-        (ns.Holdings.Count(items)), ns.DataFile.FormatMoneyShort(inbox.money)))
+    local s, items = state(), ns.Holdings.Tally(inbox.slots)
+    local same = ns.Holdings.SameItems(s.mail and s.mail.items, items)
+    s.mail = { at = Compat.Now(), items = items, money = inbox.money, shown = inbox.shown, total = inbox.total }
+    debug(string.format("mailbox read: %d of %d mails, %d kinds of item, %s%s", inbox.shown, inbox.total,
+        (ns.Holdings.Count(items)), ns.DataFile.FormatMoneyShort(inbox.money), same and " (no change)" or ""))
+    return not same
 end
 
+--- Saved for other characters' plans. Always false: the plan cache key has your gold already.
 function Detect.ReadGold()
     local s = state()
     s.gold, s.goldAt = Compat.PlayerMoney(), Compat.Now()
+    return false
 end
 
+--- Your professions from the skill list. True when one was added, dropped or moved rank:
+--- SKILL_LINES_CHANGED also fires on weapon and defense skill-ups, which plans don't use.
 function Detect.ReadProfessions()
     local list = Compat.Professions()
-    if list then
-        state().professions = { at = Compat.Now(), list = list }
+    if not list then
+        return false
     end
+    local s = state()
+    local same = s.professions and ns.Holdings.SameProfessions(s.professions.list, list)
+    s.professions = { at = Compat.Now(), list = list }
+    return not same
 end
 
 --- The open profession window: its known recipes, and the cooldowns of those that have one.
@@ -215,7 +238,10 @@ end
 --- professions, known recipes (the spell API: no profession window needed, and recipes learned
 --- while the addon was off count), their cooldowns, and bank counts (no bank visit needed).
 function Detect.ReadFromGame()
-    Detect.ReadProfessions()
+    -- A rank read here first would make the SKILL_LINES_CHANGED that follows look like no change.
+    if Detect.ReadProfessions() then
+        Detect.version = Detect.version + 1
+    end
     local s, now = state(), Compat.Now()
     if ns.Holdings.ReadKnownSpells(s, FAHP_Data, Compat.KnowsSpell, now) then
         Detect.version = Detect.version + 1
@@ -288,10 +314,11 @@ end
 local handlers = {}
 
 function handlers.BAG_UPDATE_DELAYED()
-    Detect.ReadBags()
+    local changed = Detect.ReadBags()
     if bankOpen then
-        Detect.ReadBank()
+        changed = Detect.ReadBank() or changed
     end
+    return changed
 end
 
 handlers.PLAYER_MONEY = Detect.ReadGold
@@ -362,34 +389,35 @@ function handlers.MERCHANT_CLOSED()
     return false
 end
 
+-- Opening and closing the bank or the mailbox changes nothing plans use: only what's read in
+-- it does (and a bank recorded where it wasn't before).
 function handlers.BANKFRAME_OPENED()
     bankOpen = true
-    Detect.RecordPlace("bank")
-    Detect.ReadBank()
+    local new = Detect.RecordPlace("bank")
+    return Detect.ReadBank() or new
 end
 
 function handlers.PLAYERBANKSLOTS_CHANGED()
-    if bankOpen then
-        Detect.ReadBank()
-    end
+    return bankOpen and Detect.ReadBank() or false
 end
 
 function handlers.BANKFRAME_CLOSED()
     bankOpen = false
+    return false
 end
 
 function handlers.MAIL_SHOW()
     mailOpen = true
+    return false
 end
 
 function handlers.MAIL_INBOX_UPDATE()
-    if mailOpen then
-        Detect.ReadMail()
-    end
+    return mailOpen and Detect.ReadMail() or false
 end
 
 function handlers.MAIL_CLOSED()
     mailOpen = false
+    return false
 end
 
 function handlers.TRAINER_SHOW()

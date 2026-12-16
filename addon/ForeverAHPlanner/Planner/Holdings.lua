@@ -87,6 +87,40 @@ function Holdings.Count(items)
     return kinds, units
 end
 
+--- Whether two tallies ({ [key] = { n, b, c } }, nil for none) hold the same: a bag event that
+--- moved items between slots changes nothing plans use, so Detect doesn't count it as new.
+function Holdings.SameItems(a, b)
+    a, b = a or {}, b or {}
+    for key, e in pairs(a) do
+        local f = b[key]
+        if not (f and f.n == e.n and f.b == e.b and f.c == e.c) then
+            return false
+        end
+    end
+    for key in pairs(b) do
+        if not a[key] then
+            return false
+        end
+    end
+    return true
+end
+
+--- Whether two profession lists ({ name, skillLine, rank, max }, in slot order; nil for none)
+--- are the same: SKILL_LINES_CHANGED fires on weapon and defense skill-ups too.
+function Holdings.SameProfessions(a, b)
+    a, b = a or {}, b or {}
+    if #a ~= #b then
+        return false
+    end
+    for i, p in ipairs(a) do
+        local q = b[i]
+        if not (p.name == q.name and p.skillLine == q.skillLine and p.rank == q.rank and p.max == q.max) then
+            return false
+        end
+    end
+    return true
+end
+
 --- Held items worth selling as they are, most valuable first: { key, units, value (per unit),
 --- total, e }, valued at the house's market value (Market.View's `value`; 0 when it has no
 --- market). Also returns the number of kinds held that plans won't sell as they are.
