@@ -1070,9 +1070,13 @@ render = function()
     -- While a Replan builds, the step on show is about to be replaced: its buttons wait too.
     local busy = scanning or replanning
     local open = not busy and step ~= nil and step.status == "todo"
-    frame.done:SetEnabled(open)
+    -- A finished step shown (browsed back to): Done reads Undo and reopens it.
+    local finished = not busy and step ~= nil and step.status ~= "todo"
+    frame.done:SetText(finished and "Undo" or "Done")
+    frame.done:SetEnabled(open or finished)
     frame.skip:SetEnabled(open)
-    frame.prev:SetEnabled(not busy and run ~= nil and step ~= nil and step.index > 1)
+    -- With the plan finished nothing is shown: < goes to its last step.
+    frame.prev:SetEnabled(not busy and run ~= nil and (step == nil and #run.steps > 0 or step ~= nil and step.index > 1))
     frame.next:SetEnabled(not busy and run ~= nil and step ~= nil and step.index < #run.steps)
     if replanning then
         frame.spinner:Show()
@@ -1121,6 +1125,30 @@ local function act(fn)
         advanced()
         render()
     end
+end
+
+--- Reopen step `index` of the plan you follow, marked done or skipped by mistake, with the steps
+--- that marking skipped or capped (Run.Undo), then go to the current step. A skipped buy may be
+--- planned again. Learn, Rank and Level steps the game shows done finish again at once.
+function StepPanel.Undo(index)
+    local run = currentRun()
+    local step = run and run.steps[index]
+    if not (step and ns.Run.Undo(run, step)) then
+        return
+    end
+    local state = ns.CharState()
+    if step.type == "buy" and step.key and state.skipped then
+        state.skipped[step.key .. "@" .. step.where] = nil
+    end
+    currentStep() -- skill and recipe readings finish what the game shows done
+    if step.status == "todo" then
+        ns.Notice(string.format("Step %d reopened.", index))
+    else
+        ns.Notice(string.format("Step %d is done: the game shows it (your skill or recipes).", index))
+    end
+    viewing = nil
+    advanced()
+    render()
 end
 
 --- Open (or close) the plan window, on the plan you follow.
@@ -1447,9 +1475,11 @@ local function create()
 
     -- One row: browse, the two per-step actions, and a menu for the rest.
     f.prev = button(f, "<", 30, "BOTTOMLEFT", 12, 10, function()
-        local step = shownStep()
+        local step, run = shownStep()
         if step then
             view(step.index - 1)
+        elseif run and #run.steps > 0 then
+            view(#run.steps) -- the plan is finished: its last step
         end
     end)
     f.next = button(f, ">", 30, "BOTTOMLEFT", 44, 10, function()
@@ -1460,6 +1490,11 @@ local function create()
     end)
     -- Three groups, a little apart: browse, the step's two actions (Done a little wider), the menu.
     f.done = button(f, "Done", 78, "BOTTOMLEFT", 88, 10, function()
+        local shown = shownStep()
+        if shown and shown.status ~= "todo" then
+            StepPanel.Undo(shown.index)
+            return
+        end
         act(function(run, step)
             ns.Run.Complete(run, step, true)
         end)
@@ -1480,8 +1515,17 @@ local function create()
     f.menu = button(f, "Menu", 74, "BOTTOMRIGHT", -12, 10, function(self)
         StepPanel.OpenMenu(self)
     end)
-    Style.Tooltip(f.done, "Done", "Mark the step shown as done. A buy marked done with nothing counted"
-        .. " counts as fully bought.")
+    Style.Tooltip(f.done, function()
+        local step = shownStep()
+        return step and step.status ~= "todo" and "Undo" or "Done"
+    end, function()
+        local step = shownStep()
+        if step and step.status ~= "todo" then
+            return "Reopen the step shown, marked " .. step.status .. " by mistake, and the steps that"
+                .. " marking skipped or cut short."
+        end
+        return "Mark the step shown as done. A buy marked done with nothing counted counts as fully bought."
+    end)
     Style.Tooltip(f.skip, "Skip", "Skip the step shown and the steps that depend on it (posting what you"
         .. " skipped buying). A skipped buy stays out of new plans until newer data loads.")
     Style.SetBackgroundOpacity(f, ns.GetOpacity("stepopacity"))

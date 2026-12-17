@@ -967,6 +967,36 @@ return function(t)
         t.truthy(panel.shown)
     end)
 
+    t.it("Undo reopens a step marked done by mistake, from the panel or the plan window", function()
+        local ns, chat = setup(100 * 10000)
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        click("Quickest")
+        click("Follow")
+        local run = ForeverAHPlannerDB.chars["Tester-"].run
+        local first = ns.Run.Current(run, 0)
+        local index = first.index
+        click("Done")
+        t.eq(first.status, "done")
+        t.eq(find("Button", function(f) return f.text == "Undo" end), nil, "on the next step: Done")
+        ns.StepPanel.ShowStep(index)
+        click("Undo")
+        t.eq(first.status, "todo")
+        t.truthy(chatHas(chat, "Step " .. index .. " reopened"))
+        t.eq(ns.StepPanel.Title(), "Quickest gold - Step " .. index .. " of " .. #run.steps)
+        t.truthy(find("Button", function(f) return f.text == "Done" end), "back to Done")
+        -- The plan window's right-click menu does the same.
+        click("Skip")
+        t.eq(first.status, "skipped")
+        local r = rowWith(planRows(), "^" .. index .. " ")
+        r.row.scripts.OnClick(r.row, "RightButton")
+        local entry = world.menu.entries[3]
+        t.eq({ entry.text, entry.enabled }, { "Undo the skip", true })
+        entry.onClick()
+        t.eq(first.status, "todo")
+        r.row.scripts.OnClick(r.row, "RightButton")
+        t.eq({ world.menu.entries[3].text, world.menu.entries[3].enabled }, { "Mark not done", false })
+    end)
+
     t.it("colors each coin amount, and leaves gray subtext plain", function()
         local ns = setup(100 * 10000)
         local S = ns.Style

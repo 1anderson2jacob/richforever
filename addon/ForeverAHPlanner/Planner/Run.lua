@@ -211,28 +211,62 @@ local function dependents(run, step)
     return list
 end
 
---- Skip a step and everything that depends on it (posting what you never bought).
-function Run.Skip(run, step)
+local complete -- Run.Complete without the undo record (the two call each other)
+
+local function skip(run, step)
     if step.status ~= "todo" then
         return
     end
     if step.recurring and (step.done or 0) > 0 then
         -- The casts left are skipped; what was made is still sold.
-        Run.Complete(run, step)
+        complete(run, step)
         return
     end
     step.status = "skipped"
     for _, s in ipairs(dependents(run, step)) do
-        Run.Skip(run, s)
+        skip(run, s)
     end
+end
+
+local function snapshot(run)
+    local list = {}
+    for i, s in ipairs(run.steps) do
+        list[i] = { status = s.status, qty = s.qty, done = s.done }
+    end
+    return list
+end
+
+--- After `fn` finished `step`, record on it what changed in the run (its own status, the
+--- steps it skipped, the sales it capped), before and after, for Run.Undo. Plain data, saved.
+local function recorded(run, step, fn)
+    if step.status ~= "todo" then
+        return -- already finished: keep its record
+    end
+    local before = snapshot(run)
+    fn()
+    if step.status == "todo" then
+        return
+    end
+    local changes = {}
+    for i, s in ipairs(run.steps) do
+        local b = before[i]
+        if b and (b.status ~= s.status or b.qty ~= s.qty or b.done ~= s.done) then
+            changes[#changes + 1] = { index = i, before = b, after = { status = s.status, qty = s.qty, done = s.done } }
+        end
+    end
+    step.undo = changes
+end
+
+--- Skip a step and everything that depends on it (posting what you never bought).
+function Run.Skip(run, step)
+    recorded(run, step, function()
+        skip(run, step)
+    end)
 end
 
 local MAKES = { buy = true, vendorbuy = true, craft = true } -- steps whose units later steps use
 
---- Finish a step. A buy or craft that got fewer units than planned caps the steps that sell
---- them (a craft makes perCraft units per cast); with none, those steps are skipped. `manual`
---- (the Done button) trusts you: a step with nothing tracked counts as fully done.
-function Run.Complete(run, step, manual)
+complete = function(run, step, manual)
     if step.status ~= "todo" then
         return
     end
@@ -251,7 +285,7 @@ function Run.Complete(run, step, manual)
         end
         if got <= 0 then
             for _, s in ipairs(dependents(run, step)) do
-                Run.Skip(run, s)
+                skip(run, s)
             end
             return
         end
@@ -269,7 +303,7 @@ function Run.Complete(run, step, manual)
                         local per = r.need / math.max(1, s.plannedQty or s.qty)
                         local casts = math.floor((r.need - r.bought + share) / per + 1e-9)
                         if casts < 1 then
-                            Run.Skip(run, s)
+                            skip(run, s)
                         else
                             s.qty = math.min(s.qty, casts)
                         end
@@ -278,6 +312,44 @@ function Run.Complete(run, step, manual)
             end
         end
     end
+end
+
+--- Finish a step. A buy or craft that got fewer units than planned caps the steps that sell
+--- them (a craft makes perCraft units per cast); with none, those steps are skipped. `manual`
+--- (the Done button) trusts you: a step with nothing tracked counts as fully done.
+function Run.Complete(run, step, manual)
+    recorded(run, step, function()
+        complete(run, step, manual)
+    end)
+end
+
+--- Reopen a step marked done or skipped by mistake, putting back what that changed: the steps
+--- it skipped and the sale quantities it capped, each only while it is still as it was left
+--- (a capped post since finished stays finished; units since posted keep counting). A count
+--- that had reached the target starts over, or the next count would finish it again. A step
+--- finished without a record (before 17 Dec 2026) reopens alone. Returns true when it reopened.
+function Run.Undo(run, step)
+    if step.status == "todo" then
+        return false
+    end
+    for _, c in ipairs(step.undo or {}) do
+        local s = run.steps[c.index]
+        if s and s.status == c.after.status then
+            s.status = c.before.status
+            if s.qty == c.after.qty then
+                s.qty = c.before.qty
+            end
+            if s.done == c.after.done then
+                s.done = c.before.done
+            end
+            s.undo = nil
+        end
+    end
+    step.status, step.undo = "todo", nil
+    if (step.qty or 0) > 0 and (step.done or 0) >= step.qty then
+        step.done = 0
+    end
+    return true
 end
 
 --- Record how many units of the step are done; finishes it when the target is reached.

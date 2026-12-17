@@ -257,4 +257,47 @@ return function(t)
         t.eq(Run.Current(run), nil)
         t.eq({ Run.Counts(run) }, { 5, 5 })
     end)
+
+    t.it("undoes a skip, reopening the steps it skipped", function()
+        local ns = t.fresh()
+        local Run = ns.Run
+        local run = Run.New(plan(), 0)
+        Run.Skip(run, run.steps[1])
+        t.eq(Run.Undo(run, run.steps[1]), true)
+        t.eq({ run.steps[1].status, run.steps[2].status }, { "todo", "todo" })
+        t.eq(run.steps[1].undo, nil)
+        t.eq(Run.Current(run).index, 1)
+        t.eq(Run.Undo(run, run.steps[1]), false, "already open")
+    end)
+
+    t.it("undoes a Done, uncapping its sale but keeping what's been done since", function()
+        local ns = t.fresh()
+        local Run = ns.Run
+        local run = Run.New(plan(), 0)
+        Run.Progress(run, run.steps[1], 6)
+        Run.Complete(run, run.steps[1], true) -- Done pressed after 6: the post caps at 6
+        Run.Progress(run, run.steps[2], 2) -- 2 posted since
+        Run.Undo(run, run.steps[1])
+        t.eq({ run.steps[1].status, run.steps[1].done }, { "todo", 6 })
+        t.eq({ run.steps[2].qty, run.steps[2].done }, { 20, 2 })
+        -- A sale finished since stays finished (and capped) when its buy reopens.
+        Run.Complete(run, run.steps[1], true)
+        t.eq(run.steps[2].qty, 6)
+        Run.Complete(run, run.steps[2], true)
+        Run.Undo(run, run.steps[1])
+        t.eq({ run.steps[2].status, run.steps[2].qty }, { "done", 6 })
+    end)
+
+    t.it("undoes a step counted to its target from zero, and one finished without a record", function()
+        local ns = t.fresh()
+        local Run = ns.Run
+        local run = Run.New(plan(), 0)
+        Run.Progress(run, run.steps[3], 1) -- bought the 1: done by itself
+        t.eq(run.steps[3].status, "done")
+        Run.Undo(run, run.steps[3])
+        t.eq({ run.steps[3].status, run.steps[3].done }, { "todo", 0 }, "else the next count finishes it again")
+        run.steps[5].status = "done" -- an older save: no record
+        t.eq(Run.Undo(run, run.steps[5]), true)
+        t.eq(run.steps[5].status, "todo")
+    end)
 end

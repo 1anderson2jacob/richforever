@@ -528,6 +528,9 @@ function PlanWindow.RowMenuItems(row)
             onClick = function() toggleHighlight(step.index) end },
         { text = row.followed and "Open in the step panel" or "Open in the step panel (Follow this plan first)",
             enabled = row.followed == true, onClick = function() ns.StepPanel.ShowStep(step.index) end },
+        { text = step.status == "skipped" and "Undo the skip" or "Mark not done",
+            enabled = row.followed == true and step.status ~= nil and step.status ~= "todo",
+            onClick = function() ns.StepPanel.Undo(step.index) end },
     }
 end
 
