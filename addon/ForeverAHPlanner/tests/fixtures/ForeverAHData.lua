@@ -3,7 +3,7 @@
 -- Item rows: { mv, min, qty, soldPerDay, sellThru, trendPct, vol, conf, p10, p25, mvMed }; prices in copper per unit.
 -- Recipe sources: AKForeverRecipes, https://github.com/ajkatz/AKForeverRecipes (commit 190b079).
 -- MIT License
-FAHP_Data = {version=1,minor=4,generatedAt=1764470400,region="us",historyDays=9,itemFields={"mv","min","qty","soldPerDay","sellThru","trendPct","vol","conf","p10","p25","mvMed"},recipeFields={"item","qty","reagents","skillLine","yellow","gray","cooldown","cdCategory","station"},credits={"Recipe sources: AKForeverRecipes, https://github.com/ajkatz/AKForeverRecipes (commit 190b079).\nMIT License"},houses={},static={},recipes={},recipeItems={},recipeSources={}}
+FAHP_Data = {version=1,minor=5,generatedAt=1764470400,region="us",historyDays=9,itemFields={"mv","min","qty","soldPerDay","sellThru","trendPct","vol","conf","p10","p25","mvMed"},recipeFields={"item","qty","reagents","skillLine","yellow","gray","cooldown","cdCategory","station","tools"},credits={"Recipe sources: AKForeverRecipes, https://github.com/ajkatz/AKForeverRecipes (commit 190b079).\nMIT License"},houses={},static={},recipes={},recipeItems={},recipeSources={}}
 FAHP_Data.houses["normal-alliance"] = {id=111,ruleset="normal",faction="alliance",cut=0.05,snapshotAt=1764468000,items={},hourly={}}
 do
 local t = FAHP_Data.houses["normal-alliance"].items
@@ -152,16 +152,16 @@ end
 do
 local t = FAHP_Data.recipes
 local function fill()
-t["2330"]={118,1,{["765"]=1,["2447"]=1,["3371"]=1},171,55,95,0,0,0}
-t["3931"]={4365,2.5,{["2589"]=1,["4364"]=3},202,90,105,0,0,0}
+t["2330"]={118,1,{["765"]=1,["2447"]=1,["3371"]=1},171,55,95,0,0,0,{}}
+t["3931"]={4365,2.5,{["2589"]=1,["4364"]=3},202,90,105,0,0,0,{}}
 end
 fill()
 end
 do
 local t = FAHP_Data.recipes
 local function fill()
-t["7428"]={0,0,{["10938"]=1},333,80,120,0,0,0}
-t["17187"]={12360,1,{["12359"]=1,["12363"]=1},171,275,290,169200,310,0}
+t["7428"]={0,0,{["10938"]=1},333,80,120,0,0,0,{{6218,6339,11130,11145,16207}}}
+t["17187"]={12360,1,{["12359"]=1,["12363"]=1},171,275,290,169200,310,0,{{9149,13503}}}
 end
 fill()
 end

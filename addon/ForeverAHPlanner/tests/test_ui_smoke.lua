@@ -418,6 +418,14 @@ return function(t)
         b.scripts.OnClick(b)
     end
 
+    --- A Philosopher's Stone in a bag (soulbound, so never for sale): Transmute: Arcanite's tool.
+    local function holdStone()
+        world.containers[3] = { { itemID = 9149, stackCount = 1, isBound = true,
+            hyperlink = "|cffffffff|Hitem:9149::::::::60:::::::::|h[x]|h|r" } }
+        world.bags[9149] = 1
+        fire("BAG_UPDATE_DELAYED")
+    end
+
     --- The plan window's Settings tab: a gear icon, no label.
     local function clickSettings()
         local b = find("Button", function(f) return rawget(f, "isSettingsTab") == true end)
@@ -2227,7 +2235,7 @@ return function(t)
         -- and Transmute: Arcanite.
         world.containers[0] = { item(2447, 30) }
         world.bags[2447] = 30
-        fire("BAG_UPDATE_DELAYED")
+        holdStone()
         world.containers[6] = { item(765, 20) }
         fire("BANKFRAME_OPENED")
         fire("BANKFRAME_CLOSED")
@@ -2344,7 +2352,7 @@ return function(t)
         -- Bars and crystals for two casts in your bags; you know Transmute: Arcanite, ready now.
         world.containers[0] = { item(12359, 2), item(12363, 2) }
         world.bags[12359], world.bags[12363] = 2, 2
-        fire("BAG_UPDATE_DELAYED")
+        holdStone()
         world.trade = { skillLine = 171, name = "Alchemy", rank = 280, max = 300, recipes = { [17187] = true } }
         world.recipeCooldowns[17187] = 0
         fire("TRADE_SKILL_SHOW")
@@ -2366,6 +2374,18 @@ return function(t)
         t.eq(ns.Run.Current(run, now), casts[1], "the cast starts its clock first")
         t.truthy(panelText():find("Cast 1 of 2: cast it now%. Each cast is its own step, one per 47 h cooldown"),
             panelText())
+        t.eq(panelText():find("needs it in your bags"), nil, "the stone is in your bags")
+        -- Put in the bank: the step says to take it out (it still counts as held).
+        world.containers[3], world.bags[9149] = {}, nil
+        fire("BAG_UPDATE_DELAYED")
+        world.containers[6] = { { itemID = 9149, stackCount = 1, isBound = true,
+            hyperlink = "|cffffffff|Hitem:9149::::::::60:::::::::|h[x]|h|r" } }
+        fire("BANKFRAME_OPENED")
+        fire("BANKFRAME_CLOSED")
+        ns.StepPanel.Render()
+        t.truthy(panelText():find("Take your item 9149 from your bank: Transmute: Arcanite needs it in your bags%."),
+            panelText())
+        t.eq(ns.Run.Current(run, now), casts[1], "still the step")
         fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 17187)
         t.eq(casts[1].status, "done")
         t.eq(casts[2].readyAt, now + 169200, "the second cast waits a cooldown from the first")
@@ -2411,6 +2431,7 @@ return function(t)
         fire("SKILL_LINES_CHANGED")
         world.trade = { skillLine = 171, name = "Alchemy", rank = 280, max = 300, recipes = { [2330] = true } }
         fire("TRADE_SKILL_SHOW")
+        holdStone()
         SlashCmdList.FOREVERAHPLANNER("source arcanite")
         t.truthy(chatHas(chat, "Transmute: Arcanite:"), "the recipe")
         t.truthy(chatHas(chat, "Vendor: Alchemist Pestlezugg, Tanaris, "), "its vendor")
@@ -2477,6 +2498,7 @@ return function(t)
         fire("SKILL_LINES_CHANGED")
         world.trade = { skillLine = 171, name = "Alchemy", rank = 280, max = 300, recipes = { [2330] = true } }
         fire("TRADE_SKILL_SHOW")
+        holdStone()
         SlashCmdList.FOREVERAHPLANNER("plans")
         click("Investments")
         t.truthy(find("FontString", function(f) return f.text and plain(f.text) == "Investments" end))

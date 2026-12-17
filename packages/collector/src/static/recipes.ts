@@ -19,8 +19,8 @@ import snapshot from './wowf-recipes.json' with { type: 'json' };
 
 const CONCURRENCY = 8;
 
-/** recipe id -> [spellId, skillLine, yellow, gray, cooldownSeconds, cooldownCategory, station] */
-type SnapshotRow = [number, number, number, number, number, number, number];
+/** recipe id -> [spellId, skillLine, yellow, gray, cooldownSeconds, cooldownCategory, station, tools] */
+type SnapshotRow = [number, number, number, number, number, number, number, number[][]];
 const SNAPSHOT = snapshot.recipes as unknown as Record<string, SnapshotRow>;
 export const SNAPSHOT_BUILD = snapshot.build;
 
@@ -99,9 +99,9 @@ export function publishedRecipes(db: DB): Record<string, Recipe> {
   for (const r of rows) {
     const s = SNAPSHOT[String(r.id)];
     if (!s) continue;
-    const [spell, skillLine, yellow, gray, cooldown, cdCategory, station] = s;
+    const [spell, skillLine, yellow, gray, cooldown, cdCategory, station, tools] = s;
     if (recipes[String(spell)]) continue;
-    const row: Recipe = [r.item_id, r.qty, JSON.parse(r.reagents) as Record<string, number>, skillLine, yellow, gray, cooldown, cdCategory, station];
+    const row: Recipe = [r.item_id, r.qty, JSON.parse(r.reagents) as Record<string, number>, skillLine, yellow, gray, cooldown, cdCategory, station, tools];
     if (row.length !== RECIPE_FIELDS.length) throw new Error('recipe row does not match RECIPE_FIELDS');
     recipes[String(spell)] = row;
   }

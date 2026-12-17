@@ -230,6 +230,46 @@ local function pick(ctx, cands, score, limits)
     return plan
 end
 
+--- Collect steps for held units a plan uses (`need`: { [key] = units }) that aren't in your bags
+--- (`held`, Holdings.Merge, says where: bags first, then the mailbox, then the bank): one per
+--- place, bank then mailbox. Returns { [key] = { collect step indices } }.
+local function addCollects(add, need, held)
+    local keys = {}
+    for k in pairs(need) do
+        keys[#keys + 1] = k
+    end
+    table.sort(keys)
+    local fetch = { bank = {}, mail = {} }
+    for _, key in ipairs(keys) do
+        local e = held and held[key] or {}
+        local left = need[key] - (e.bags or 0)
+        local fromMail = math.max(0, math.min(left, e.mail or 0))
+        if fromMail > 0 then
+            fetch.mail[#fetch.mail + 1] = { key = key, itemId = ns.Market.ItemId(key), qty = fromMail }
+        end
+        left = left - fromMail
+        if left > 0 then
+            fetch.bank[#fetch.bank + 1] = { key = key, itemId = ns.Market.ItemId(key), qty = left }
+        end
+    end
+    local collectFor = {}
+    for _, place in ipairs({ "bank", "mail" }) do
+        local items = fetch[place]
+        if #items > 0 then
+            local total = 0
+            for _, it in ipairs(items) do
+                total = total + it.qty
+            end
+            local index = add({ type = "collect", where = place, items = items, qty = total, gold = 0 })
+            for _, it in ipairs(items) do
+                collectFor[it.key] = collectFor[it.key] or {}
+                table.insert(collectFor[it.key], index)
+            end
+        end
+    end
+    return collectFor
+end
+
 --- Steps in the order you'd walk them: collect what the plan uses from your bank and mailbox;
 --- then at each stop of the plan's route (plan.route, Travel.Route) post what you bring first
 --- (its sell clock starts), then buy everything (flips and reagents), post what sells there and
@@ -252,15 +292,6 @@ local function layoutSteps(plan, held, now, sessionMinutes)
             end
         end
     end
-    local function sortedKeys(map)
-        local keys = {}
-        for k in pairs(map) do
-            keys[#keys + 1] = k
-        end
-        table.sort(keys)
-        return keys
-    end
-
     -- Held units the plan uses that aren't in your bags: one Collect step per place.
     local need = {}
     each(function(c) return c.uses ~= nil end, function(c)
@@ -268,38 +299,12 @@ local function layoutSteps(plan, held, now, sessionMinutes)
             need[key] = (need[key] or 0) + units
         end
     end)
-    local fetch = { bank = {}, mail = {} }
-    for _, key in ipairs(sortedKeys(need)) do
-        local e = held and held[key] or {}
-        local left = need[key] - (e.bags or 0)
-        local fromMail = math.max(0, math.min(left, e.mail or 0))
-        if fromMail > 0 then
-            fetch.mail[#fetch.mail + 1] = { key = key, itemId = ns.Market.ItemId(key), qty = fromMail }
-        end
-        left = left - fromMail
-        if left > 0 then
-            fetch.bank[#fetch.bank + 1] = { key = key, itemId = ns.Market.ItemId(key), qty = left }
-        end
-    end
     local collectFor = {} -- key -> collect step indices
     -- Collect steps come first: you stop at the bank on the way to the first AH (the user, 7 Dec
     -- 2026: "Go to the AH", then "Get items from your bank" read backwards). Travel.PlaceSteps
     -- names the bank on the way.
     local function collect()
-        for _, place in ipairs({ "bank", "mail" }) do
-            local items = fetch[place]
-            if #items > 0 then
-                local total = 0
-                for _, it in ipairs(items) do
-                    total = total + it.qty
-                end
-                local index = add({ type = "collect", where = place, items = items, qty = total, gold = 0 })
-                for _, it in ipairs(items) do
-                    collectFor[it.key] = collectFor[it.key] or {}
-                    table.insert(collectFor[it.key], index)
-                end
-            end
-        end
+        collectFor = addCollects(add, need, held)
     end
     local function heldDepends(c)
         local deps, seen = {}, {}
@@ -848,10 +853,28 @@ local function rankStepFor(r, buyIndex, after)
         gold = paidThere and -r.price or 0, depends = depends }
 end
 
---- Level steps for `path` (Leveling.Path): one per stretch between recipes learned and ranks
---- gained on the way, each followed by learning the next recipe or gaining the next rank (a
---- rank first when both fall at one skill). `buyOf[spellId]` is the step buying a recipe item,
---- `buyOf[rankKey(r)]` a rank's book; `needs` the reagent buy steps. Returns the last step's index.
+--- A Craft step making a tool leveling needs (a Leveling.Path `tools` entry, how == "craft"),
+--- after `after` (the step learning its recipe, or the stretch before) and the reagent buys
+--- (`needs`). One cast; its reagents were bought with the leveling reagents.
+local function toolStepFor(t, needs, after)
+    local depends = { after }
+    for _, d in ipairs(needs) do
+        depends[#depends + 1] = d
+    end
+    local reagents = {}
+    for key, u in pairs(t.reagents or {}) do
+        reagents[#reagents + 1] = { itemId = tonumber(key), need = u.units, bought = 0 }
+    end
+    table.sort(reagents, function(a, b) return a.itemId < b.itemId end)
+    return { type = "craft", where = "any", key = t.key, itemId = t.itemId, spellId = t.spellId, qty = 1, perCraft = 1,
+        makes = 1, reagents = reagents, gold = 0, tool = true, toolFor = t.forSpell, depends = depends }
+end
+
+--- Level steps for `path` (Leveling.Path): one per stretch between recipes learned, tools made
+--- and ranks gained on the way, each followed by learning the next recipe, making the next tool
+--- or gaining the next rank (at one skill: a rank, then recipes, then tools, so a tool's recipe
+--- comes before it). `buyOf[spellId]` is the step buying a recipe item, `buyOf[rankKey(r)]` a
+--- rank's book; `needs` the reagent buy steps (bought tools among them). Returns the last step's index.
 local function addLevelSteps(add, path, buyOf, needs, after)
     local events = {}
     for _, r in ipairs(path.ranks or {}) do
@@ -859,6 +882,11 @@ local function addLevelSteps(add, path, buyOf, needs, after)
     end
     for _, l in ipairs(path.learn) do
         events[#events + 1] = { at = l.at, learn = l, order = 10 + l.spellId }
+    end
+    for i, t in ipairs(path.tools or {}) do
+        if t.how == "craft" then
+            events[#events + 1] = { at = t.at, tool = t, order = 1e9 + i } -- after every recipe (spell ids < 1e9)
+        end
     end
     table.sort(events, function(a, b)
         if a.at ~= b.at then
@@ -881,6 +909,8 @@ local function addLevelSteps(add, path, buyOf, needs, after)
             local e = events[li]
             if e.rank then
                 last = add(rankStepFor(e.rank, buyOf[rankKey(e.rank)], last))
+            elseif e.tool then
+                last = add(toolStepFor(e.tool, needs, last))
             else
                 last = add(learnStepFor(e.learn, buyOf[e.learn.spellId], last))
             end
@@ -907,8 +937,10 @@ end
 --- The Investments plan's steps: train what trainers teach (one stop each); then at your AH buy
 --- each recipe and what leveling needs; learn the recipes once out of the mailbox; buy vendor
 --- reagents; then for each leveling bundle, level (learning recipes on the way) and learn what
---- it unlocks. Crafting with them is left to the other plans, which use what you know.
-local function investSteps(plan, env)
+--- it unlocks. Crafting with them is left to the other plans, which use what you know. Leveling
+--- reagents you hold are used first (`held`, Holdings.Merge: where they are; those not in your
+--- bags are collected first), only the rest bought.
+local function investSteps(plan, env, held)
     local steps = {}
     local function add(step)
         steps[#steps + 1] = step
@@ -970,14 +1002,36 @@ local function investSteps(plan, env)
                 into, order = vendorItems, vendorOrder
             end
             if not into[key] then
-                into[key] = { key = key, units = 0, price = u.price }
+                into[key] = { key = key, units = 0, price = u.price, pool = 0 }
                 order[#order + 1] = into[key]
             end
             into[key].units = into[key].units + u.units
+            into[key].pool = math.max(into[key].pool, u.pool or 0) -- the same units, whichever bundle
+        end
+    end
+    -- Held units first: what's left of each is bought. Those not in your bags are collected
+    -- before anything else (Collect steps, as in the other plans).
+    local uses = {}
+    for _, list in ipairs({ reagentOrder, vendorOrder }) do
+        for _, r in ipairs(list) do
+            r.held = math.min(math.ceil(r.units), r.pool)
+            if r.held > 0 then
+                uses[r.key] = r.held
+            end
         end
     end
     local buyOf, reagentSteps = {}, {}
     local after
+    local collected = {}
+    for _, indices in pairs(addCollects(add, uses, held)) do
+        for _, i in ipairs(indices) do
+            collected[i] = true
+        end
+    end
+    for i in pairs(collected) do
+        reagentSteps[#reagentSteps + 1] = i
+    end
+    table.sort(reagentSteps)
     for _, l in ipairs(heldRecipes) do
         add(Plans.LearnStep(l, {}))
     end
@@ -986,7 +1040,13 @@ local function investSteps(plan, env)
         stops[#stops + 1] = { place = function() return env and ns.Travel.WhereToTrain(env, c.learn) end,
             emit = function() add(Plans.TrainStep(c)) end }
     end
-    if #recipeBuys > 0 or #reagentOrder > 0 or #rankBuys > 0 or #fromAH > 0 then
+    local toBuy = {}
+    for _, r in ipairs(reagentOrder) do
+        if math.ceil(r.units) - r.held > 0 then
+            toBuy[#toBuy + 1] = r
+        end
+    end
+    if #recipeBuys > 0 or #toBuy > 0 or #rankBuys > 0 or #fromAH > 0 then
         stops[#stops + 1] = { place = function() return env and ns.Travel.NearestAuction(env, "own") end, emit = function()
             after = add({ type = "travel", where = "own", start = true, gold = 0 })
             -- A rank's book: worth up to the AH stretch over its vendor's price (else the vendor).
@@ -1000,8 +1060,8 @@ local function investSteps(plan, env)
                     price = l.maxBuy or math.floor(ns.Candidates.RECIPE_STRETCH * l.price), avgBuy = l.price,
                     gold = -l.price, teaches = l.spellId, level = l.level, perDay = l.perDay, payback = l.payback })
             end
-            for _, r in ipairs(reagentOrder) do
-                local units = math.ceil(r.units)
+            for _, r in ipairs(toBuy) do
+                local units = math.ceil(r.units) - r.held
                 reagentSteps[#reagentSteps + 1] = add({ type = "buy", where = "own", key = r.key, itemId = tonumber(r.key),
                     qty = units, price = math.ceil(Plans.LEVEL_BUY_STRETCH * r.price), avgBuy = r.price,
                     gold = -units * r.price, reagent = true })
@@ -1033,9 +1093,11 @@ local function investSteps(plan, env)
         stop.emit()
     end
     for _, v in ipairs(vendorOrder) do
-        local units = math.ceil(v.units)
-        reagentSteps[#reagentSteps + 1] = add({ type = "vendorbuy", where = "vendor", key = v.key, itemId = tonumber(v.key),
-            qty = units, price = v.price, gold = -units * v.price })
+        local units = math.ceil(v.units) - v.held
+        if units > 0 then
+            reagentSteps[#reagentSteps + 1] = add({ type = "vendorbuy", where = "vendor", key = v.key,
+                itemId = tonumber(v.key), qty = units, price = v.price, gold = -units * v.price })
+        end
     end
     for _, c in ipairs(bundles) do
         local last = addLevelSteps(add, c.leveling, buyOf, reagentSteps, after)
@@ -1053,12 +1115,13 @@ local function investSteps(plan, env)
     return steps
 end
 
---- A plan that only levels a profession (/fahp level): buy what it needs, then level.
-function Plans.LevelPlan(path, title)
+--- A plan that only levels a profession (/fahp level): buy what it needs (`held`, Holdings.Merge:
+--- what you hold and where, used first), then level.
+function Plans.LevelPlan(path, title, held)
     local plan = { kind = "level", title = title, actions = {}, profit = -math.max(0, path.cost), risk = 0,
         capital = path.spend, minutes = path.minutes, days = 0, goldDays = 0, neutral = false, strengths = {},
         riskLevel = "none" }
-    plan.steps = investSteps({ actions = { { leveling = path } } })
+    plan.steps = investSteps({ actions = { { leveling = path } } }, nil, held)
     plan.mainRisk = "Skill-up chances are the community's formula, not Blizzard's"
     for _, r in ipairs(path.ranks or {}) do
         if not r.known then
@@ -1109,7 +1172,7 @@ local function finish(kind, plan, env, extra)
         c.riskInfo = Plans.ActionRisk(c, env)
     end
     if kind == "invest" then
-        plan.steps = investSteps(plan, env)
+        plan.steps = investSteps(plan, env, env.held)
         plan.riskLevel = riskLevel(plan)
         plan.strengths, plan.mainRisk = describeInvest(plan, env)
         return plan
@@ -1339,7 +1402,7 @@ function Plans.Leveling(env)
     local chosen = selectedLine or firstLine
     local plan
     if chosen and chosen.path then
-        plan = Plans.LevelPlan(chosen.path, "Leveling")
+        plan = Plans.LevelPlan(chosen.path, "Leveling", env.held)
         plan.skillLine, plan.target = chosen.skillLine, chosen.to
         local learned = #chosen.path.learn
         plan.strengths = {

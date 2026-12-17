@@ -4,9 +4,15 @@
 //   pnpm --filter @fahp/collector snapshot:wago
 //
 // Per profession recipe (SkillLineAbility.ID, which equals the Blizzard API recipe id):
-//   [spellId, skillLine, yellow, gray, cooldownSeconds, cooldownCategory, station]
+//   [spellId, skillLine, yellow, gray, cooldownSeconds, cooldownCategory, station, tools]
 // station: the workstation the cast needs (SpellCastingRequirements.RequiresSpellFocus, a
 // SpellFocusObject id: 1 Anvil, 3 Forge, 4 Cooking Fire, 2249 Tanning Rack, ...), 0 when none.
+// tools: the tools the cast needs in your bags (SpellTotems), each as the item ids that serve,
+// the tool itself first. Forever names most by category (RequiredTotemCategoryID: Runed Silver
+// Rod, Blacksmith Hammer, ...); an item serves when its TotemCategory (ItemSparse.TotemCategoryID)
+// has the same type and every bit of the required one's mask, as the game checks: a Runed Golden
+// Rod serves as a Runed Silver Rod, a Gnomish Army Knife as a hammer, pick or knife. A few name
+// an item (Totem). 17 Dec 2026: Enchant Bracer - Lesser Stamina was planned with no Runed Silver Rod.
 // Per recipe item (`recipeItems`, item id -> the recipe spell it teaches): the item's effect with
 // TriggerType 6 (learn spell), via ItemXItemEffect. The Blizzard API names the taught spell for
 // only about 1 in 9 recipe items (3 Dec 2026), though it gives every one's skill level.
@@ -73,7 +79,9 @@ const itemXEffects = await table('ItemXItemEffect', ['ItemEffectID', 'ItemID']);
 const categories = await table('SpellCategories', ['SpellID', 'Category', 'DifficultyID']);
 const cooldowns = await table('SpellCooldowns', ['SpellID', 'CategoryRecoveryTime', 'RecoveryTime', 'DifficultyID']);
 const requirements = await table('SpellCastingRequirements', ['SpellID', 'RequiresSpellFocus']);
-const itemSparse = await table('ItemSparse', ['ID', 'Flags_1']);
+const itemSparse = await table('ItemSparse', ['ID', 'Flags_1', 'TotemCategoryID']);
+const spellTotems = await table('SpellTotems', ['SpellID', 'RequiredTotemCategoryID_0', 'RequiredTotemCategoryID_1', 'Totem_0', 'Totem_1']);
+const totemCategories = await table('TotemCategory', ['ID', 'TotemCategoryType', 'TotemCategoryMask']);
 
 const categoryOf = new Map<number, number>();
 for (const r of categories) if (int(r.DifficultyID) === 0) categoryOf.set(int(r.SpellID), int(r.Category));
@@ -87,8 +95,44 @@ for (const r of cooldowns) {
 const stationOf = new Map<number, number>();
 for (const r of requirements) if (int(r.RequiresSpellFocus) > 0) stationOf.set(int(r.SpellID), int(r.RequiresSpellFocus));
 
+// Tools: each category's type and mask (unsigned), the items carrying a category, and what each
+// spell needs.
+const categoryInfo = new Map<number, { type: number; mask: number }>();
+for (const c of totemCategories) categoryInfo.set(int(c.ID), { type: int(c.TotemCategoryType), mask: int(c.TotemCategoryMask) >>> 0 });
+const toolItems: { item: number; category: number }[] = [];
+for (const r of itemSparse) if (int(r.TotemCategoryID) > 0) toolItems.push({ item: int(r.ID), category: int(r.TotemCategoryID) });
+const bits = (n: number) => n.toString(2).replace(/0/g, '').length;
+/** The items that serve as tool category `required`: the exact category first, then the fewest extra bits. */
+function serving(required: number): number[] {
+  const want = categoryInfo.get(required);
+  if (!want) throw new Error(`TotemCategory ${required} missing`);
+  const list = toolItems.filter(({ category }) => {
+    const has = categoryInfo.get(category);
+    return has !== undefined && has.type === want.type && ((has.mask & want.mask) >>> 0) === want.mask;
+  });
+  const rank = (t: { item: number; category: number }) => (t.category === required ? -1 : bits(categoryInfo.get(t.category)!.mask));
+  return list.sort((a, b) => rank(a) - rank(b) || a.item - b.item).map((t) => t.item);
+}
+const totemsOf = new Map<number, Record<string, string>>();
+for (const r of spellTotems) totemsOf.set(int(r.SpellID), r);
+/** What recipe spell `spell` needs (non-recipe spells name categories no item carries). */
+function toolsOf(spell: number): number[][] {
+  const r = totemsOf.get(spell);
+  const needs: number[][] = [];
+  if (!r) return needs;
+  for (const c of [int(r.RequiredTotemCategoryID_0), int(r.RequiredTotemCategoryID_1)]) {
+    if (c > 0) {
+      const items = serving(c);
+      if (items.length === 0) throw new Error(`no item serves as TotemCategory ${c} (recipe spell ${spell})`);
+      needs.push(items);
+    }
+  }
+  for (const t of [int(r.Totem_0), int(r.Totem_1)]) if (t > 0) needs.push([t]);
+  return needs;
+}
+
 const wanted = new Set(SKILL_LINES);
-const recipes: Record<string, [number, number, number, number, number, number, number]> = {};
+const recipes: Record<string, [number, number, number, number, number, number, number, number[][]]> = {};
 for (const r of abilities.sort((a, b) => int(a.ID) - int(b.ID))) {
   const skillLine = int(r.SkillLine);
   if (!wanted.has(skillLine)) continue;
@@ -102,6 +146,7 @@ for (const r of abilities.sort((a, b) => int(a.ID) - int(b.ID))) {
     cooldown,
     cooldown > 0 ? (categoryOf.get(spell) ?? 0) : 0,
     stationOf.get(spell) ?? 0,
+    toolsOf(spell),
   ];
 }
 

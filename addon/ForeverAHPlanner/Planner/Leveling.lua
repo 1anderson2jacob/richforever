@@ -67,9 +67,109 @@ function Leveling.CastCost(ctx, r)
     return reagents - resale, reagents, units
 end
 
+local madeByOf = setmetatable({}, { __mode = "k" }) -- data file -> { [itemId] = { spellId, ... } }
+
+--- The recipes in data file `data` that make `itemId`, lowest spell id first.
+local function madeBy(data, itemId)
+    local index = madeByOf[data]
+    if not index then
+        index = {}
+        local at
+        for i, name in ipairs(data.recipeFields or {}) do
+            if name == "item" then
+                at = i
+            end
+        end
+        for key, row in pairs(at and data.recipes or {}) do
+            local item, spellId = row[at], tonumber(key)
+            if spellId and item and item > 0 then
+                index[item] = index[item] or {}
+                table.insert(index[item], spellId)
+            end
+        end
+        for _, list in pairs(index) do
+            table.sort(list)
+        end
+        madeByOf[data] = index
+    end
+    return index[itemId] or {}
+end
+
+Leveling.TOOL_DEPTH = 2 -- a tool's recipe may need a tool (an Arclight Spanner needs a hammer); no deeper
+
+--- The cheapest way to get a tool you don't hold while leveling profession `skillLine` (`items`:
+--- what serves as it, a recipe's `tools` entry, Candidates.MissingTools): buy one on your AH (its
+--- cheapest listing) or from a vendor, or craft one with a recipe you know or a recipe of
+--- `skillLine` you can learn (Candidates.LearnSources), its reagents bought and its own tools got
+--- the same way. { key, itemId, how ("ah", "vendor" or "craft"), price (copper: all it costs,
+--- with a recipe to learn and the craft's tools), level (the skill it can be had at: its recipe's
+--- or its tools' learn level, else 0), and for a craft spellId, learn (a LearnSources entry, nil
+--- when known), reagents ({ [key] = { units, price, vendor } }), reagentCost and tools (its own,
+--- to get first) }, or nil when there's no way. Once per context, profession and tool.
+function Leveling.ToolSource(ctx, items, skillLine, depth)
+    local C = ns.Candidates
+    ctx.toolSources = ctx.toolSources or {}
+    local cacheKey = skillLine .. ":" .. items[1]
+    if ctx.toolSources[cacheKey] ~= nil then
+        return ctx.toolSources[cacheKey] or nil
+    end
+    ctx.toolSources[cacheKey] = false -- a tool whose making needs itself has no way
+    depth = depth or 1
+    local best
+    local function consider(t)
+        if not best or t.price < best.price or (t.price == best.price and t.level < best.level) then
+            best = t
+        end
+    end
+    for _, id in ipairs(items) do
+        local key = tostring(id)
+        local s = ctx.data.static and ctx.data.static[key]
+        if s and (s.vendorBuy or 0) > 0 then
+            consider({ how = "vendor", price = s.vendorBuy, level = 0, itemId = id, key = key })
+        end
+        local it = not ctx.skip[key .. "@own"] and ns.Market.View(ctx.fields, ctx.houses.own, key)
+        if it and it.qty > 0 and it.min > 0 then
+            consider({ how = "ah", price = it.min, level = 0, itemId = id, key = key })
+        end
+        for _, spellId in ipairs(madeBy(ctx.data, id)) do
+            local r = ns.Holdings.Recipe(ctx.data, spellId)
+            local learn = not ctx.known[spellId] and r.skillLine == skillLine
+                and C.BestSource(C.LearnSources(ctx)[spellId]) or nil
+            local reagentCost, units
+            if (ctx.known[spellId] or learn) and C.Craftable(ctx, r, true) then
+                reagentCost, units = select(2, Leveling.CastCost(ctx, r))
+            end
+            local price, level, tools = reagentCost, learn and learn.level or 0, {}
+            if price then
+                price = price + (learn and learn.price or 0)
+                for _, need in ipairs(C.MissingTools(ctx, r) or {}) do
+                    local t = depth < Leveling.TOOL_DEPTH and Leveling.ToolSource(ctx, need, skillLine, depth + 1)
+                    if not t then
+                        price = nil
+                        break
+                    end
+                    tools[#tools + 1] = t
+                    price, level = price + t.price, math.max(level, t.level)
+                end
+            end
+            if price then
+                local reagents = {}
+                for k, u in pairs(units) do
+                    reagents[k] = { units = r.reagents[k], price = u.price, vendor = u.vendor }
+                end
+                consider({ how = "craft", price = price, level = level, itemId = id, key = key, spellId = spellId,
+                    learn = learn, reagents = reagents, reagentCost = reagentCost, tools = tools })
+            end
+        end
+    end
+    ctx.toolSources[cacheKey] = best or false
+    return best
+end
+
 --- The recipes of profession `skillLine` a path may use: known ones, and ones you could learn
 --- (Candidates.LearnSources, at any level), each with { spellId, r, cost (net per cast), learn =
---- nil or a LearnSources entry }.
+--- nil or a LearnSources entry, tools = nil or the tools to get first (Leveling.ToolSource) }. A
+--- recipe needing a tool you don't hold and can't get isn't one.
 local function options(ctx, skillLine)
     local H = ns.Holdings
     local list, seen = {}, {}
@@ -78,7 +178,7 @@ local function options(ctx, skillLine)
         -- A recipe with a cooldown (the transmutes) can't be cast over and over; one needing a
         -- workstation you said not to use (settings tab) isn't counted.
         if not r or r.skillLine ~= skillLine or (r.gray or 0) <= 0 or (r.cooldown or 0) > 0
-            or not ns.Candidates.Craftable(ctx, r) then
+            or not ns.Candidates.Craftable(ctx, r, true) then
             return
         end
         local cost = Leveling.CastCost(ctx, r)
@@ -92,7 +192,16 @@ local function options(ctx, skillLine)
             end
             return
         end
-        e = { spellId = spellId, r = r, cost = cost, learn = learn }
+        local tools
+        for _, items in ipairs(ns.Candidates.MissingTools(ctx, r) or {}) do
+            local t = Leveling.ToolSource(ctx, items, skillLine)
+            if not t then
+                return
+            end
+            tools = tools or {}
+            tools[#tools + 1] = t
+        end
+        e = { spellId = spellId, r = r, cost = cost, learn = learn, tools = tools }
         seen[spellId] = e
         list[#list + 1] = e
     end
@@ -109,15 +218,46 @@ local function options(ctx, skillLine)
     return list
 end
 
---- The cheapest recipe for each point from `from` to `to` among `opts` (learnable ones only from
---- their level, and only if `allowed[spellId]`), as { [skill] = { e, casts } }, and the total.
+--- What each option waits for, as unlocks paid for once: learning it (keyed by its spell id) and
+--- each tool it needs ("tool:" .. the tool's key, shared by every recipe needing it). Sets e.needs
+--- (unlock keys) and e.level (the skill it's first usable at); returns the unlocks { key, price },
+--- in option order.
+local function unlocksOf(opts)
+    local list, byKey = {}, {}
+    local function unlock(key, price)
+        if not byKey[key] then
+            byKey[key] = { key = key, price = price }
+            list[#list + 1] = byKey[key]
+        end
+    end
+    for _, e in ipairs(opts) do
+        e.needs, e.level = {}, 0
+        if e.learn then
+            e.needs[1], e.level = e.spellId, e.learn.level
+            unlock(e.spellId, e.learn.price)
+        end
+        for _, t in ipairs(e.tools or {}) do
+            local key = "tool:" .. t.key
+            e.needs[#e.needs + 1] = key
+            e.level = math.max(e.level, t.level)
+            unlock(key, t.price)
+        end
+    end
+    return list
+end
+
+--- The cheapest recipe for each point from `from` to `to` among `opts` (each only from its level,
+--- and only while every unlock it needs is `allowed`), as { [skill] = { e, casts } }, and the total.
 local function greedy(opts, from, to, allowed)
     local per, total = {}, 0
     for skill = from, to - 1 do
         ns.Market.Pause()
         local best, bestCost
         for _, e in ipairs(opts) do
-            local usable = not e.learn or (allowed[e.spellId] and e.learn.level <= skill)
+            local usable = e.level <= skill
+            for _, k in ipairs(e.needs) do
+                usable = usable and allowed[k] == true
+            end
             local p = usable and Leveling.Chance(e.r, skill) or 0
             if p > 0 then
                 -- A cast that makes money still costs time: never count a point as free.
@@ -155,7 +295,10 @@ end
 --- { from, to, cost (copper: expected crafting cost net of resale, plus recipes and ranks),
 --- casts, segments = { { spellId, from, to, casts, cost } }, learn = { { spellId, price, level,
 --- trainer, key, itemId, at (skill first used) } }, ranks = { Ranks.Next entries, at = the old
---- maximum }, reagents = { [key] = { units, price, vendor } } (a rank quest's items included),
+--- maximum }, tools = { { key, itemId, how, price, spellId, reagents, at (skill first needed),
+--- forSpell (the recipe needing it) } } (tools you don't hold, Leveling.ToolSource; a bought one
+--- is in reagents, a crafted one's reagents too), reagents = { [key] = { units, price, vendor } }
+--- (a rank quest's items included; `held` of them are yours already, `pool` what you hold in all),
 --- spend (gold paid out: reagents, recipes and ranks, before any resale), minutes }, or nil and
 --- the skill no recipe can pass, or nil, the highest maximum reachable and why (a rank you
 --- can't gain).
@@ -163,7 +306,7 @@ function Leveling.Path(ctx, skillLine, from, to)
     to = math.min(to, from + Leveling.MAX_POINTS)
     if to <= from then
         return { skillLine = skillLine, from = from, to = from, cost = 0, casts = 0, segments = {}, learn = {},
-            ranks = {}, reagents = {}, spend = 0, minutes = 0 }
+            ranks = {}, reagents = {}, spend = 0, minutes = 0, tools = {} }
     end
     local ranks = {}
     local max = ctx.professionMax and ctx.professionMax[skillLine]
@@ -179,52 +322,54 @@ function Leveling.Path(ctx, skillLine, from, to)
         end
     end
     local opts = options(ctx, skillLine)
+    local unlocks = unlocksOf(opts)
     local allowed = {}
-    for _, e in ipairs(opts) do
-        if e.learn then
-            allowed[e.spellId] = true
-        end
+    for _, u in ipairs(unlocks) do
+        allowed[u.key] = true
     end
     local per, total = greedy(opts, from, to, allowed)
     if not per then
         return nil, total
     end
-    -- Recipes to learn that no point uses are dropped at once; then the used ones that don't
-    -- save more than they cost, the least useful first (each check re-plans without it).
+    -- Recipes to learn and tools to get that no point uses are dropped at once; then the used
+    -- ones that don't save more than they cost, the least useful first (each check re-plans
+    -- without it).
     local used = {}
     for skill = from, to - 1 do
-        used[per[skill].e] = true
+        for _, k in ipairs(per[skill].e.needs) do
+            used[k] = true
+        end
     end
-    for _, e in ipairs(opts) do
-        if e.learn and not used[e] then
-            allowed[e.spellId] = nil
+    for _, u in ipairs(unlocks) do
+        if not used[u.key] then
+            allowed[u.key] = nil
         end
     end
     local changed = true
     while changed do
         changed = false
         local worst, worstGain
-        for _, e in ipairs(opts) do
-            if e.learn and allowed[e.spellId] then
-                allowed[e.spellId] = nil
+        for _, u in ipairs(unlocks) do
+            if allowed[u.key] then
+                allowed[u.key] = nil
                 local ok, without = greedy(opts, from, to, allowed)
-                allowed[e.spellId] = true
+                allowed[u.key] = true
                 -- Without it the path may be impossible (greedy returns nil and the stuck skill).
-                local gain = ok and (without - total - e.learn.price) or math.huge
+                local gain = ok and (without - total - u.price) or math.huge
                 if gain <= 0 and (not worst or gain < worstGain) then
-                    worst, worstGain = e, gain
+                    worst, worstGain = u, gain
                 end
             end
         end
         if worst then
-            allowed[worst.spellId] = nil
+            allowed[worst.key] = nil
             per, total = greedy(opts, from, to, allowed)
             changed = true
         end
     end
 
     local path = { skillLine = skillLine, from = from, to = to, cost = 0, casts = 0, segments = {}, learn = {},
-        ranks = ranks, reagents = {}, spend = 0 }
+        ranks = ranks, reagents = {}, spend = 0, tools = {} }
     local seg
     for skill = from, to - 1 do
         local p = per[skill]
@@ -236,6 +381,49 @@ function Leveling.Path(ctx, skillLine, from, to)
         seg.expected = seg.expected + p.casts
     end
     local learned = {}
+    local function buy(key, units, price, vendor)
+        local acc = path.reagents[key] or { units = 0, price = price, vendor = vendor }
+        acc.units = acc.units + units
+        path.reagents[key] = acc
+    end
+    local function learnAt(spellId, l, at)
+        if learned[spellId] then
+            return
+        end
+        learned[spellId] = true
+        path.learn[#path.learn + 1] = { spellId = spellId, price = l.price, level = l.level, trainer = l.trainer,
+            how = l.how, npc = l.npc, zone = l.zone, listed = l.listed, limited = l.limited, held = l.held,
+            key = l.key, itemId = l.itemId, skillLine = skillLine, at = at }
+        path.cost = path.cost + l.price
+        path.spend = path.spend + l.price
+    end
+    -- A tool, got before the first stretch that needs it (a craft's own tools before it): bought
+    -- with the reagents, or crafted (its recipe learned first, its reagents bought with the rest).
+    local got = {}
+    local function getTool(t, at, forSpell)
+        if got[t] then
+            return
+        end
+        got[t] = true
+        for _, sub in ipairs(t.tools or {}) do
+            getTool(sub, at, t.spellId)
+        end
+        path.tools[#path.tools + 1] = { key = t.key, itemId = t.itemId, how = t.how, price = t.price,
+            spellId = t.spellId, reagents = t.reagents, at = at, forSpell = forSpell }
+        if t.how == "craft" then
+            if t.learn then
+                learnAt(t.spellId, t.learn, at)
+            end
+            for key, u in pairs(t.reagents) do
+                buy(key, u.units, u.price, u.vendor)
+            end
+            path.cost = path.cost + t.reagentCost
+            path.casts = path.casts + 1
+        else
+            buy(t.key, 1, t.price, t.how == "vendor")
+            path.cost = path.cost + t.price
+        end
+    end
     for _, s in ipairs(path.segments) do
         s.casts = math.ceil(s.expected - 1e-9)
         s.itemId = (s.e.r.item or 0) > 0 and s.e.r.item or nil
@@ -244,19 +432,13 @@ function Leveling.Path(ctx, skillLine, from, to)
         path.cost = path.cost + s.cost
         local _, _, units = Leveling.CastCost(ctx, s.e.r)
         for key, u in pairs(units) do
-            local need = s.e.r.reagents[key] * s.casts
-            local acc = path.reagents[key] or { units = 0, price = u.price, vendor = u.vendor }
-            acc.units = acc.units + need
-            path.reagents[key] = acc
+            buy(key, s.e.r.reagents[key] * s.casts, u.price, u.vendor)
         end
-        if s.e.learn and not learned[s.spellId] then
-            learned[s.spellId] = true
-            local l = s.e.learn
-            path.learn[#path.learn + 1] = { spellId = s.spellId, price = l.price, level = l.level, trainer = l.trainer,
-                how = l.how, npc = l.npc, zone = l.zone, listed = l.listed, limited = l.limited, held = l.held,
-                key = l.key, itemId = l.itemId, skillLine = skillLine, at = s.from }
-            path.cost = path.cost + l.price
-            path.spend = path.spend + l.price
+        for _, t in ipairs(s.e.tools or {}) do
+            getTool(t, s.from, s.spellId)
+        end
+        if s.e.learn then
+            learnAt(s.spellId, s.e.learn, s.from)
         end
         s.e = nil
     end
@@ -275,11 +457,20 @@ function Leveling.Path(ctx, skillLine, from, to)
             path.spend = path.spend + r.price
         end
     end
-    for _, u in pairs(path.reagents) do
-        path.spend = path.spend + u.units * u.price
+    -- What you hold (ctx.pool: the places the settings tab lets plans use, less what the followed
+    -- plan sells) is used before anything is bought (17 Dec 2026, the user: 19 Soul Dust in bags,
+    -- and the plan still bought 11). `held` units aren't bought; `spend` is gold paid out.
+    for key, u in pairs(path.reagents) do
+        u.pool = ctx.pool[key] and ctx.pool[key].all or 0
+        u.held = math.min(math.ceil(u.units), u.pool)
+        path.spend = path.spend + math.max(0, u.units - u.held) * u.price
     end
     local C = ns.Candidates
-    path.minutes = #path.segments * C.CRAFT_SETUP_MINUTES + path.casts * C.CRAFT_MINUTES + rankMinutes
+    local crafted = 0
+    for _, t in ipairs(path.tools) do
+        crafted = crafted + (t.how == "craft" and 1 or 0)
+    end
+    path.minutes = (#path.segments + crafted) * C.CRAFT_SETUP_MINUTES + path.casts * C.CRAFT_MINUTES + rankMinutes
     return path
 end
 

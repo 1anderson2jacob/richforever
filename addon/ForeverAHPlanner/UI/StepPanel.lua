@@ -130,6 +130,35 @@ local function levelNow(step)
     return seg, r and ns.Leveling.Chance(r, rank) or nil, rank
 end
 
+--- A line for each tool recipe `spellId` needs (data file minor 5) that isn't in your bags: take
+--- the one you have from the bank, or you have none. Empty when all are in your bags.
+local function toolLines(spellId)
+    local r = spellId and ns.Holdings.Recipe(FAHP_Data, spellId)
+    local lines, held = {}, nil
+    for _, items in ipairs(r and r.tools or {}) do
+        local inBags = false
+        for _, id in ipairs(items) do
+            inBags = inBags or Compat.ItemCount(id) > 0
+        end
+        if not inBags then
+            held = held or ns.Holdings.Tools(ns.CharState(), ForeverAHPlannerDB.warband)
+            local have
+            for _, id in ipairs(items) do
+                have = have or (held[id] and id)
+            end
+            local name = Style.RecipeName(spellId, r.item)
+            if have then
+                lines[#lines + 1] = Style.Yellow(string.format("Take your %s from your %s: %s needs it in your bags.",
+                    Style.ItemText(have), ns.Holdings.PLACE_NAMES[held[have]] or held[have], name))
+            else
+                lines[#lines + 1] = Style.Yellow(string.format("%s needs %s in your bags.", name,
+                    Style.ItemText(items[1])))
+            end
+        end
+    end
+    return lines
+end
+
 --- "Transmute: Arcanite" (the recipe's spell), else the item it makes.
 local function recipeText(step)
     return Compat.SpellName(step.spellId) or Style.ItemText(step.itemId)
@@ -578,6 +607,12 @@ local function messageLines(run, step, current)
             lines[#lines + 1] = string.format("Cast it now, then again each time it's ready (every %s).",
                 Style.Hours(step.cooldown))
         end
+        if step.tool and step.toolFor then
+            lines[#lines + 1] = string.format("A tool: %s needs it in your bags.", Style.RecipeName(step.toolFor))
+        end
+        for _, l in ipairs(toolLines(step.spellId)) do
+            lines[#lines + 1] = l
+        end
         -- Reagents in your bags for the casts left.
         local left, short = step.qty - step.done, false
         list = { title = string.format("Reagents for %d cast%s, in your bags:", left, left == 1 and "" or "s"),
@@ -600,6 +635,9 @@ local function messageLines(run, step, current)
         if seg then
             lines[#lines + 1] = string.format("Craft %s now: %d%% chance of a point at skill %d.",
                 Style.RecipeName(seg.spellId, seg.itemId), math.floor((chance or 0) * 100 + 0.5), rank)
+            for _, l in ipairs(toolLines(seg.spellId)) do
+                lines[#lines + 1] = l
+            end
         end
         list = { title = "The way there (casts are expected counts):", rows = {} }
         for _, sg in ipairs(step.segments or {}) do

@@ -669,6 +669,9 @@ function ns.BuildPlans(force)
         held = ns.Holdings.Merge(state, ForeverAHPlannerDB.warband, {
             bags = settings.useBags ~= false, mail = settings.useBags ~= false,
             bank = settings.useBank ~= false, warband = settings.useBank ~= false }),
+        -- Tools a recipe needs (Runed Silver Rod, Blacksmith Hammer): in your bags or bank,
+        -- whatever the bags and bank switches say (Holdings.Tools).
+        tools = ns.Holdings.Tools(state, ForeverAHPlannerDB.warband),
         reserve = reserve,
         known = ns.Holdings.Known(state),
         readyAt = readyAt,
@@ -1134,6 +1137,11 @@ local function levelCommand(arg)
         Compat.Print(string.format("  learn %s at %d (%s, %s)", ns.Style.RecipeName(l.spellId, l.itemId), l.at,
             l.trainer and "trainer" or "AH", money(l.price)))
     end
+    for _, t in ipairs(path.tools or {}) do
+        Compat.Print(string.format("  at %d: %s %s (a tool for %s, %s)", t.at, t.how == "craft" and "craft" or "buy",
+            ns.Style.ItemText(t.itemId), ns.Style.RecipeName(t.forSpell), t.how == "vendor" and "from a vendor"
+            or t.how == "ah" and "on the AH" or "its reagents bought"))
+    end
     for _, r in ipairs(path.ranks or {}) do
         Compat.Print(string.format("  at %d: %s, %s", r.at, ns.Ranks.HowText(r, prof.name, r.itemId
             and Compat.ItemName(r.itemId)), r.known and money(r.price) or "cost not seen yet"))
@@ -1142,7 +1150,7 @@ local function levelCommand(arg)
     ns.SelectLevelProfession(sl)
     ForeverAHPlannerDB.settings.levelTarget = path.to
     if follow then
-        ns.StepPanel.Start(ns.Plans.LevelPlan(path, string.format("Level %s to %d", prof.name, path.to)))
+        ns.StepPanel.Start(ns.Plans.LevelPlan(path, string.format("Level %s to %d", prof.name, path.to), env.held))
     else
         ns.PlanWindow.Open("level")
     end

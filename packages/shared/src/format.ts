@@ -1,11 +1,12 @@
 // Data-file format version. Bump MAJOR when an older addon would misread the file (it then shows
 // "update the addon"); bump MINOR for additive changes old addons can ignore.
 export const FORMAT_VERSION = 1;
-export const FORMAT_MINOR = 4;
+export const FORMAT_MINOR = 5;
 // Minor history: 1 = item fields p10/p25/mvMed, recipe fields after reagents, `recipeFields` header.
 // 2 = `recipeItems` (recipe item id -> [spellId, skill level]).
 // 3 = recipe field `station` (the workstation a recipe needs).
 // 4 = `recipeSources` (where each recipe is learned, from AKForeverRecipes) and `credits`.
+// 5 = recipe field `tools` (the tools a recipe needs in your bags: Runed Silver Rod, Blacksmith Hammer, ...).
 
 /**
  * Positions of the per-item array in `houses[key].items[itemKey]`. Arrays instead of named
@@ -72,5 +73,8 @@ export const LEARNING_DAYS = 3;
  * - cdCategory shared cooldown category, 0 when none (310 = alchemy transmutes)
  * - station    workstation the cast needs (minor 3): a SpellFocusObject id (1 Anvil, 3 Forge,
  *              4 Cooking Fire, 2249 Tanning Rack, ...), 0 when none
+ * - tools      tools the cast needs in your bags (minor 5), one list per tool: the item ids that
+ *              serve as it, the tool itself first (a Runed Golden Rod serves as a Runed Silver
+ *              Rod); empty when none
  */
-export const RECIPE_FIELDS = ['item', 'qty', 'reagents', 'skillLine', 'yellow', 'gray', 'cooldown', 'cdCategory', 'station'] as const;
+export const RECIPE_FIELDS = ['item', 'qty', 'reagents', 'skillLine', 'yellow', 'gray', 'cooldown', 'cdCategory', 'station', 'tools'] as const;

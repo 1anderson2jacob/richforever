@@ -97,8 +97,9 @@ end
 --- casts), historyDays and learningDays (the sell cap shrinks while learning), skip (buys left
 --- out), minProfit (copper after risk an action must make; default MIN_PROFIT), stations (false:
 --- leave out recipes that need an uncommon workstation, Candidates.NeedsStation), merchants
---- (recorded merchants, places.merchant: recipe items they sell) and standings ({ [faction id] =
---- standing, 0 Hated .. 7 Exalted }: reputation recipe sources ask for).
+--- (recorded merchants, places.merchant: recipe items they sell), standings ({ [faction id] =
+--- standing, 0 Hated .. 7 Exalted }: reputation recipe sources ask for) and tools (Holdings.Tools:
+--- items in your bags and bank, whatever the settings say; nil: tools aren't checked).
 function Candidates.Context(data, own, neutral, days, opts)
     opts = opts or {}
     local houses = { own = own }
@@ -137,14 +138,50 @@ function Candidates.Context(data, own, neutral, days, opts)
         skip = opts.skip or {},
         minProfit = opts.minProfit or Candidates.MIN_PROFIT,
         stations = opts.stations ~= false,
+        -- What you hold that serves as a tool ({ [itemId] = place }, Holdings.Tools); nil: not
+        -- known, tools aren't checked.
+        tools = opts.tools,
         merchants = opts.merchants or {},
         standings = opts.standings or {},
     }
 end
 
---- Whether recipe `r` can be crafted under ctx's settings (the workstation setting).
-function Candidates.Craftable(ctx, r)
-    return ctx.stations or not Candidates.NeedsStation(r)
+--- Whether you hold a tool (`items`: the items that serve as it, a recipe's `tools` entry) in
+--- your bags, bank or warband bank (ctx.tools, Holdings.Tools).
+function Candidates.HasTool(ctx, items)
+    for _, id in ipairs(items) do
+        if ctx.tools[id] then
+            return true
+        end
+    end
+    return false
+end
+
+--- The tools recipe `r` needs (data file minor 5: Runed Silver Rod, Blacksmith Hammer, ...) that
+--- you don't hold, as its `tools` entries, or nil when none (or when ctx doesn't know what you
+--- hold). 17 Dec 2026, the user: leveling planned Enchant Bracer - Lesser Stamina with no Runed
+--- Silver Rod, and no step to make one.
+function Candidates.MissingTools(ctx, r)
+    if not ctx.tools then
+        return nil
+    end
+    local missing
+    for _, items in ipairs(r and r.tools or {}) do
+        if not Candidates.HasTool(ctx, items) then
+            missing = missing or {}
+            missing[#missing + 1] = items
+        end
+    end
+    return missing
+end
+
+--- Whether recipe `r` can be crafted under ctx's settings (the workstation setting) and with the
+--- tools you hold; `anyTools`: whatever tools it needs (leveling plans getting them first).
+function Candidates.Craftable(ctx, r, anyTools)
+    if not ctx.stations and Candidates.NeedsStation(r) then
+        return false
+    end
+    return anyTools or Candidates.MissingTools(ctx, r) == nil
 end
 
 --- Seconds until recipe `spellId` is off cooldown (0: ready), or nil when it is on cooldown

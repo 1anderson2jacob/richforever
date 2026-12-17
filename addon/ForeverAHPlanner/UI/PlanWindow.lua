@@ -268,6 +268,9 @@ local function detailLines(step, travelMinutes)
             list[#list + 1] = r.need .. " x " .. Style.ItemText(r.itemId)
         end
         lines[#lines + 1] = gray("Reagents: " .. table.concat(list, ", ") .. ".")
+        if step.tool and step.toolFor then
+            lines[#lines + 1] = gray(string.format("A tool: %s needs it in your bags.", Style.RecipeName(step.toolFor)))
+        end
         lines[#lines + 1] = gray("Collect what you bought from the mailbox first. Each cast is counted.")
         if step.recurring then
             lines[#lines + 1] = gray(string.format("Cast once each time its %s cooldown ends; chat reminds you."

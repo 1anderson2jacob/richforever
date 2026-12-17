@@ -191,7 +191,8 @@ return function(t)
         local function classOf() return 7 end
         t.eq(H.RefreshBank(state, data, count, classOf, 100), false, "nothing changed")
         table.sort(asked)
-        t.eq(asked, { 765, 2447, 2589, 3371, 4338 }, "the reading's plain items and Minor Healing Potion's reagents")
+        t.eq(asked, { 765, 2447, 2589, 3371, 4338, 6218, 6339, 9149, 11130, 11145, 13503, 16207 },
+            "the reading's plain items, Minor Healing Potion's reagents and every recipe's tools")
         -- Taken out and put in while the addon was off.
         bank[4338], bank[2589], bank[2447] = 1, nil, 20
         t.eq(H.RefreshBank(state, data, count, classOf, 200), true)

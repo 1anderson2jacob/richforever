@@ -768,6 +768,105 @@ return function(t)
         t.eq(ns.Leveling.Path(levelingCtx(ns, data, { stations = false }), 171, 60, 120), nil)
     end)
 
+    t.it("a craft needing a tool you don't hold is left out; one in your bank or a better one serves", function()
+        local ns, data = t.fresh()
+        local function craft(tools)
+            data.recipes["2330"][10] = { { 9149, 13503 } } -- a Philosopher's Stone, or an Alchemist's Stone
+            return ns.Candidates.EvaluateCraft(context(ns, data, { known = { [2330] = true }, tools = tools }), 2330, "own")
+        end
+        t.eq(craft({}), nil, "no stone")
+        t.truthy(craft({ [9149] = "bank" }), "in the bank: held")
+        t.truthy(craft({ [13503] = "bags" }), "the better stone serves")
+        t.truthy(craft(nil), "what you hold isn't known: not checked")
+        -- What you hold, whatever the settings say: bags, bank and warband bank, not the mailbox.
+        local tools = ns.Holdings.Tools({ bags = { items = { ["6218"] = { n = 1, b = 1 } } },
+            bank = { items = { ["6339"] = { n = 1, b = 1 }, ["6218"] = { n = 1, b = 1 } } },
+            mail = { items = { ["5956"] = { n = 1, b = 0 } } } }, { items = { ["7005"] = { n = 1, b = 0 } } })
+        t.eq(tools, { [6218] = "bags", [6339] = "bank", [7005] = "warband" })
+    end)
+
+    t.it("leveling uses the reagents you hold first: buys only the rest, collects them from the bank", function()
+        local ns, data = t.fresh()
+        local none = ns.Leveling.Path(levelingCtx(ns, data), 171, 60, 120)
+        local herbs, vials = none.reagents["2447"], none.reagents["3371"]
+        t.eq({ herbs.held, vials.held }, { 0, 0 })
+        -- 10 Peacebloom in your bags and 5 in the bank; more vials than the potions need.
+        local held = { ["2447"] = { n = 15, b = 0, c = 7, bags = 10, bank = 5 },
+            ["3371"] = { n = 500, b = 0, c = 7, bags = 500 } }
+        local path = ns.Leveling.Path(levelingCtx(ns, data, { held = held }), 171, 60, 120)
+        t.eq({ path.reagents["2447"].held, path.reagents["3371"].held }, { 15, vials.units })
+        t.eq(path.spend, none.spend - 15 * herbs.price - vials.units * vials.price, "held units aren't paid for")
+        t.eq(path.cost, none.cost, "using them still costs what they're worth")
+        local plan = ns.Plans.LevelPlan(path, "Level Alchemy to 120", held)
+        local kinds, buy = {}, nil
+        for _, s in ipairs(plan.steps) do
+            kinds[#kinds + 1] = s.type .. (s.key and (":" .. s.key) or "")
+            buy = (s.type == "buy" and s.key == "2447") and s or buy
+        end
+        t.eq(kinds, { "collect", "travel", "buy:2447", "buy:765", "level", "train", "level" },
+            "the 5 from the bank first; no vials bought")
+        t.eq({ plan.steps[1].where, plan.steps[1].items[1].qty }, { "bank", 5 })
+        t.eq(buy.qty, herbs.units - 15)
+        t.eq(plan.steps[5].depends, { 2, 1, 3, 4 }, "levels after collecting and buying")
+        -- Holding all of them: no trip to the AH for them.
+        held["2447"], held["765"] = { n = 999, b = 0, c = 7, bags = 999 }, { n = 999, b = 0, c = 7, bags = 999 }
+        path = ns.Leveling.Path(levelingCtx(ns, data, { held = held }), 171, 60, 120)
+        kinds = {}
+        for _, s in ipairs(ns.Plans.LevelPlan(path, "Level Alchemy to 120", held).steps) do
+            kinds[#kinds + 1] = s.type
+        end
+        t.eq(kinds, { "level", "train", "level" })
+    end)
+
+    t.it("leveling gets a tool it needs first: crafted (its recipe trained), bought, or the recipe isn't used", function()
+        local ns, data = t.fresh()
+        -- The trainer recipe opening at 90 needs a rod (item 900020), made by recipe 900021: two
+        -- Peacebloom, trained at 60 for 10c (no skill-ups of its own: it isn't a leveling recipe).
+        data.recipes["900021"] = { 900020, 1, { ["2447"] = 2 }, 171, 0, 0, 0, 0, 0, {} }
+        local function ctx(opts)
+            local c = levelingCtx(ns, data, opts)
+            data.recipes["900010"][9], data.recipes["900010"][10] = 0, { { 900020 } }
+            return c
+        end
+        local trainers = { [900010] = { cost = 50, level = 90 }, [900021] = { cost = 10, level = 60 } }
+        local held = ns.Leveling.Path(ctx({ trainers = trainers, tools = { [900020] = "bank" } }), 171, 60, 120)
+        t.eq(#held.tools, 0, "held (in the bank): nothing to get")
+        local path = ns.Leveling.Path(ctx({ trainers = trainers, tools = {} }), 171, 60, 120)
+        t.eq({ path.segments[2].spellId, path.segments[2].from }, { 900010, 90 }, "the same path")
+        t.eq(#path.tools, 1)
+        local tool = path.tools[1]
+        t.eq({ tool.itemId, tool.how, tool.spellId, tool.at, tool.forSpell }, { 900020, "craft", 900021, 90, 900010 })
+        local learnRod
+        for _, l in ipairs(path.learn) do
+            learnRod = l.spellId == 900021 and l or learnRod
+        end
+        t.eq({ #path.learn, learnRod.at, learnRod.price }, { 2, 90, 10 }, "its recipe trained")
+        local peacebloom = path.reagents["2447"].price
+        t.eq(path.reagents["2447"].units, held.reagents["2447"].units + 2, "its reagents bought with the rest")
+        t.eq(path.cost, held.cost + 10 + 2 * peacebloom)
+        -- The plan: at 90, train the recipe, train the rod's, craft the rod, then level on.
+        local plan = ns.Plans.LevelPlan(path, "Level Alchemy to 120")
+        local kinds = {}
+        for _, s in ipairs(plan.steps) do
+            kinds[#kinds + 1] = s.type .. (s.spellId and (":" .. s.spellId) or "")
+        end
+        t.eq(kinds, { "travel", "buy", "buy", "vendorbuy", "level", "train:900010", "train:900021", "craft:900021",
+            "level" })
+        local rod = plan.steps[8]
+        t.eq({ rod.itemId, rod.qty, rod.tool, rod.toolFor, rod.reagents }, { 900020, 1, true, 900010,
+            { { itemId = 2447, need = 2, bought = 0 } } })
+        t.eq(rod.depends, { 7, 2, 3, 4 }, "after its recipe and the reagent buys")
+        t.eq(plan.steps[9].depends[1], 8, "levels on with it")
+        -- No way to get it: the recipe isn't used, and the potion turns gray at 95.
+        t.eq({ ns.Leveling.Path(ctx({ trainers = { [900010] = trainers[900010] }, tools = {} }), 171, 60, 120) },
+            { nil, 95 })
+        -- On the AH: bought with the reagents.
+        listItem(data, "900020", 500)
+        path = ns.Leveling.Path(ctx({ trainers = { [900010] = trainers[900010] }, tools = {} }), 171, 60, 120)
+        t.eq({ path.tools[1].how, path.reagents["900020"].units, path.reagents["900020"].price }, { "ah", 1, 500 })
+        t.eq(#path.learn, 1)
+    end)
+
     t.it("a craft must clear the minimum profit per step after risk", function()
         local ns, data = t.fresh()
         local c = ns.Candidates.EvaluateCraft(context(ns, data, { known = { [2330] = true } }), 2330, "own")

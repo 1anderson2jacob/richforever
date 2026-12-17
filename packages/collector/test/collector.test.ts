@@ -157,9 +157,9 @@ describe('Collector end to end', () => {
     expect(json.static['5530']).toEqual({ vendorSell: 0, vendorBuy: 0, stackable: true }); // "No sell price" in game
 
     // Recipes are keyed by the client's spell id, with skill and cooldown data from the snapshot.
-    expect(json.recipes['17187']).toEqual([12360, 1, { '12359': 1, '12363': 1 }, 171, 275, 290, 169200, 310, 0]);
-    expect(json.recipes['3931']).toEqual([4365, 2.5, { '4364': 3, '2589': 1 }, 202, 90, 105, 0, 0, 0]);
-    expect(json.recipes['7428']).toEqual([0, 0, { '10938': 1 }, 333, 80, 120, 0, 0, 0]);
+    expect(json.recipes['17187']).toEqual([12360, 1, { '12359': 1, '12363': 1 }, 171, 275, 290, 169200, 310, 0, [[9149, 13503]]]);
+    expect(json.recipes['3931']).toEqual([4365, 2.5, { '4364': 3, '2589': 1 }, 202, 90, 105, 0, 0, 0, []]);
+    expect(json.recipes['7428']).toEqual([0, 0, { '10938': 1 }, 333, 80, 120, 0, 0, 0, [[6218, 6339, 11130, 11145, 16207]]]);
     expect(Object.keys(json.recipes)).toHaveLength(3); // test profession and unmatched recipe left out
     expect(readItemRow(na.items['2589'] as ItemRow).p10).toBe(25);
 

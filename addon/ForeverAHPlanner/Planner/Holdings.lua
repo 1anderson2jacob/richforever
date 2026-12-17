@@ -69,6 +69,52 @@ function Holdings.Merge(state, warband, use)
     return all
 end
 
+--- What you hold that may serve as a recipe's tool (Candidates.MissingTools): { [itemId] = place }
+--- for every item in your bags, bank or warband bank ("bags" when any are there, else "bank" or
+--- "warband"), whatever the settings tab says: those switches are about selling and using up what
+--- you hold, and a tool is neither (the user, 17 Dec 2026).
+function Holdings.Tools(state, warband)
+    local tools = {}
+    for key, e in pairs(Holdings.Merge(state, warband, { bags = true, bank = true, warband = true })) do
+        local id = tonumber(key)
+        if id and e.n > 0 then
+            tools[id] = (e.bags or 0) > 0 and "bags" or (e.bank or 0) > 0 and "bank" or "warband"
+        end
+    end
+    return tools
+end
+
+local toolItemsOf = setmetatable({}, { __mode = "k" }) -- data file -> its tool item ids
+
+--- Every item id that serves as some recipe's tool in data file `data` (worked out once per file).
+function Holdings.ToolItems(data)
+    local list = toolItemsOf[data]
+    if list then
+        return list
+    end
+    list = {}
+    local seen = {}
+    local at
+    for i, name in ipairs(data and data.recipeFields or {}) do
+        if name == "tools" then
+            at = i
+        end
+    end
+    for _, row in pairs(at and data.recipes or {}) do
+        for _, items in ipairs(row[at] or {}) do
+            for _, id in ipairs(items) do
+                if not seen[id] then
+                    seen[id] = true
+                    list[#list + 1] = id
+                end
+            end
+        end
+    end
+    table.sort(list)
+    toolItemsOf[data] = list
+    return list
+end
+
 --- Units of a held entry that plans may sell as they are: unbound trade goods and consumables.
 function Holdings.Sellable(e)
     if not (e and e.c and Holdings.SELLABLE_CLASSES[e.c]) then
@@ -293,6 +339,10 @@ function Holdings.RefreshBank(state, data, bankCount, classOf, now, extra)
                 ask[tonumber(item)] = true
             end
         end
+    end
+    -- Tools (Holdings.Tools): about twenty items, asked about whatever you know.
+    for _, id in ipairs(Holdings.ToolItems(data)) do
+        ask[id] = true
     end
     local items, changed = {}, false
     for key, e in pairs(old) do
