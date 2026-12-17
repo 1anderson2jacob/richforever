@@ -27,7 +27,8 @@ export const RISK_GAIN = 0.02;
 /** Starting days a horizon needs before its numbers feed a flag. */
 export const MIN_CUTOFFS = 3;
 
-const dateOf = (t: number) => new Date(t * 1000).toISOString().slice(0, 10);
+/** A report's UTC date (YYYY-MM-DD): its file name, and `/backtest.json?date=`. */
+export const dateOf = (t: number) => new Date(t * 1000).toISOString().slice(0, 10);
 
 export function saveReport(outputDir: string, report: BacktestReport, keep = REPORTS_KEPT): string {
   const dir = join(outputDir, REPORT_DIR);
@@ -74,66 +75,82 @@ function mainHorizon(h: HouseReport | undefined): HorizonReport | undefined {
   return h?.horizons.filter((x) => x.cutoffs >= MIN_CUTOFFS).sort((a, b) => b.days - a.days)[0];
 }
 
+/** A house's horizons scored on enough starting days, longest first. */
+const wellScored = (h: HouseReport | undefined) => (h?.horizons ?? []).filter((x) => x.cutoffs >= MIN_CUTOFFS).sort((x, y) => y.days - x.days);
+
 /**
- * The longest horizon both reports scored on enough starting days, as [newest, previous]. Not
- * simply the newest's longest: as history grows a run gains a longer horizon the run before
- * lacked, and comparing only there would compare nothing.
+ * The horizons a finding is judged on: every well-scored one in the newest run, and those the
+ * previous run also scored well (which must be at least one). A finding must hold at all of them,
+ * so a win at one horizon that loses at another is no verdict, and a run that gained a longer
+ * horizon still compares with the run before at the horizons they share.
  */
-function sharedHorizon(latest: HouseReport, previous: HouseReport | undefined): [HorizonReport, HorizonReport] | undefined {
-  for (const a of latest.horizons.filter((x) => x.cutoffs >= MIN_CUTOFFS).sort((x, y) => y.days - x.days)) {
-    const b = previous?.horizons.find((x) => x.days === a.days && x.cutoffs >= MIN_CUTOFFS);
-    if (b) return [a, b];
-  }
-  return undefined;
+function judgedHorizons(latest: HouseReport, previous: HouseReport | undefined): { newest: HorizonReport[]; shared: HorizonReport[] } {
+  const newest = wellScored(latest);
+  const before = wellScored(previous);
+  return { newest, shared: before.filter((b) => newest.some((a) => a.days === b.days)) };
 }
 
 /** Whether the newest two reports share a well-scored horizon in any house, so findings could be compared. */
 function comparable(history: BacktestReport[]): boolean {
   const [latest, previous] = history;
-  return !!latest && !!previous && latest.houses.some((h) => sharedHorizon(h, previous.houses.find((x) => x.key === h.key)));
+  return !!latest && !!previous && latest.houses.some((h) => judgedHorizons(h, previous.houses.find((x) => x.key === h.key)).shared.length > 0);
+}
+
+/** "1 day", "1 and 3 days", "1, 3 and 7 days". */
+function daysText(days: number[]): string {
+  const d = [...days].sort((x, y) => x - y);
+  const list = d.length > 1 ? `${d.slice(0, -1).join(', ')} and ${d[d.length - 1]}` : String(d[0]);
+  return `${list} day${d.length === 1 && d[0] === 1 ? '' : 's'}`;
 }
 
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 
 /**
- * Findings that held in the newest two reports, as sentences: a setting that beat today's by a
- * clear margin both times, prices continuing their trend, a recent move explaining price errors
- * beyond vol. Each compares one house at the longest horizon both runs scored well.
+ * Findings that held in the newest two reports at every horizon judged (judgedHorizons), as
+ * sentences: a setting that beat today's by a clear margin, prices continuing their trend, a recent
+ * move explaining price errors beyond vol. Figures quoted are the newest run's at its longest.
  */
 export function flags(history: BacktestReport[]): string[] {
   const [latest, previous] = history;
   if (!latest || !previous) return [];
   const out: string[] = [];
   for (const house of latest.houses) {
-    const pair = sharedHorizon(house, previous.houses.find((h) => h.key === house.key));
-    if (!pair) continue;
-    const [a, b] = pair;
-    const where = `${house.key}, next ${a.days} day${a.days === 1 ? '' : 's'}`;
+    const { newest, shared } = judgedHorizons(house, previous.houses.find((h) => h.key === house.key));
+    if (!shared.length) continue;
+    const runs = [...newest, ...shared];
+    const a = newest[0]!;
+    const before = shared[0]!;
+    const where = `${house.key}, next ${daysText(newest.map((x) => x.days))}`;
 
-    for (const [kind, current, rowsA, rowsB] of [
-      ['sale rate', CURRENT_SALE_WINDOW, a.sales, b.sales],
-      ['price', CURRENT_PRICE_METHOD, a.price, b.price],
+    for (const [kind, current, rowsOf] of [
+      ['sale rate', CURRENT_SALE_WINDOW, (h: HorizonReport): MethodRow<Score>[] => h.sales],
+      ['price', CURRENT_PRICE_METHOD, (h: HorizonReport): MethodRow<Score>[] => h.price],
     ] as const) {
-      const now = contest(rowsA, current);
-      if (!now.cur || !now.best) continue;
-      const before = contest(rowsB, current);
-      const prevBest = rowsB.find((r) => r.method === now.best!.method);
-      if (goldOf(now.best) <= CLEAR_WIN * goldOf(now.cur) && goldOf(prevBest) <= CLEAR_WIN * goldOf(before.cur)) {
-        out.push(`${where}: ${kind} "${now.best.method}" beat today's "${current}" two runs in a row (gold-weighted error ${pct(goldOf(now.best))} vs ${pct(goldOf(now.cur))}).`);
+      const gold = (h: HorizonReport, method: string) => goldOf(rowsOf(h).find((r) => r.method === method));
+      // A method a run didn't score (added since) has no second run yet: Infinity never wins.
+      const wins = (h: HorizonReport, method: string) => Number.isFinite(gold(h, current)) && gold(h, method) <= CLEAR_WIN * gold(h, current);
+      const best = rowsOf(a)
+        .filter((r) => r.method !== current && runs.every((h) => wins(h, r.method)))
+        .sort((x, y) => goldOf(x) - goldOf(y))[0];
+      if (best) {
+        out.push(`${where}: ${kind} "${best.method}" beat today's "${current}" two runs in a row (gold-weighted error ${pct(goldOf(best))} vs ${pct(gold(a, current))} at ${daysText([a.days])}).`);
       }
     }
 
-    const cont = [...a.trend].sort((x, y) => y.multiplier - x.multiplier)[0];
-    const contBefore = b.trend.find((t) => t.estimator === cont?.estimator);
-    if (cont && contBefore && cont.multiplier >= CONTINUES && contBefore.multiplier >= CONTINUES) {
-      out.push(`${where}: prices now continue their trend (${cont.estimator}, multiplier ${cont.multiplier.toFixed(2)}, before ${contBefore.multiplier.toFixed(2)}); a trend in the planner's price may pay.`);
+    const multiplier = (h: HorizonReport, e: string) => h.trend.find((t) => t.estimator === e)?.multiplier ?? -Infinity;
+    const cont = a.trend
+      .filter((t) => runs.every((h) => multiplier(h, t.estimator) >= CONTINUES))
+      .sort((x, y) => y.multiplier - x.multiplier)[0];
+    if (cont) {
+      out.push(`${where}: prices now continue their trend (${cont.estimator}, multiplier ${cont.multiplier.toFixed(2)} at ${daysText([a.days])}, before ${multiplier(before, cont.estimator).toFixed(2)} at ${daysText([before.days])}); a trend in the planner's price may pay.`);
     }
 
-    const gain = (r: { r2Both: number; r2Vol: number }) => r.r2Both - r.r2Vol;
-    const risk = [...a.risk].sort((x, y) => gain(y) - gain(x))[0];
-    const riskBefore = b.risk.find((r) => r.estimator === risk?.estimator);
-    if (risk && riskBefore && gain(risk) >= RISK_GAIN && gain(riskBefore) >= RISK_GAIN) {
-      out.push(`${where}: a recent price move (${risk.estimator}) explains price errors beyond vol (${pct(risk.r2Vol)} → ${pct(risk.r2Both)} of their spread); worth adding to risk.`);
+    const gain = (r: { r2Both: number; r2Vol: number } | undefined) => (r ? r.r2Both - r.r2Vol : -Infinity);
+    const risk = a.risk
+      .filter((r) => runs.every((h) => gain(h.risk.find((x) => x.estimator === r.estimator)) >= RISK_GAIN))
+      .sort((x, y) => gain(y) - gain(x))[0];
+    if (risk) {
+      out.push(`${where}: a recent price move (${risk.estimator}) explains price errors beyond vol (${pct(risk.r2Vol)} → ${pct(risk.r2Both)} of their spread at ${daysText([a.days])}); worth adding to risk.`);
     }
   }
   return out;
@@ -195,12 +212,12 @@ function historyTable(history: BacktestReport[], key: string): string {
       const p = contest(h.price, CURRENT_PRICE_METHOD);
       const m = Math.max(...h.trend.map((t) => t.multiplier));
       const cell = (c: ReturnType<typeof contest>) => `${pct(goldOf(c.cur))}</td><td>${c.best ? `${esc(c.best.method)} ${pct(goldOf(c.best))}` : '–'}`;
-      return `<tr><td>${dateOf(r.generatedAt)}</td><td>${h.days} d × ${h.cutoffs}</td><td>${cell(s)}</td><td>${cell(p)}</td><td>${m.toFixed(2)}</td></tr>`;
+      return `<tr><td><a href="backtest.json?date=${dateOf(r.generatedAt)}">${dateOf(r.generatedAt)}</a></td><td>${h.days} d × ${h.cutoffs}</td><td>${cell(s)}</td><td>${cell(p)}</td><td>${m.toFixed(2)}</td></tr>`;
     })
     .filter(Boolean)
     .join('');
   if (!rows) return '';
-  return `<h3>Run history</h3><p class="muted">Gold-weighted error at the longest horizon with ${MIN_CUTOFFS}+ starting days.</p>
+  return `<h3>Run history</h3><p class="muted">Gold-weighted error at the longest horizon with ${MIN_CUTOFFS}+ starting days. Each date links to that run's full report (JSON).</p>
 <div class="scroll"><table><thead><tr><th>Run</th><th>Horizon</th><th>Sale rate today</th><th>Best other</th><th>Price today</th><th>Best other</th><th>Best trend multiplier</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 

@@ -54,18 +54,28 @@ describe('backtest findings', () => {
     expect(flags([report(T0 + 7 * DAY, { hl: 0.3, cutoffs: 2 }), report(T0, { hl: 0.3, cutoffs: 2 })])).toEqual([]);
   });
 
-  it('compares at the longest horizon both runs scored, not just the newest\'s longest', () => {
-    // The newest run gained a 7-day horizon the previous lacked; the win at 3 days still counts.
+  it('judges every horizon the newest run scored, against the previous run where they share one', () => {
+    // The newest run gained a 7-day horizon the previous lacked; it wins there too, so the win at
+    // 3 days (shared) counts.
     const latest = report(T0 + 7 * DAY, { hl: 0.3 });
-    const longer = report(T0 + 7 * DAY, { days: 7, hl: 0.4 }).houses[0]!.horizons[0]!;
-    latest.houses[0]!.horizons.push(longer);
+    latest.houses[0]!.horizons.push(report(T0 + 7 * DAY, { days: 7, hl: 0.3 }).houses[0]!.horizons[0]!);
     const found = flags([latest, report(T0, { hl: 0.35 })]);
     expect(found).toHaveLength(1);
-    expect(found[0]).toMatch(/next 3 days: sale rate "half-life 4d"/);
-    // With both runs at 7 days, 7 days decides (no win there).
-    const before = report(T0, { hl: 0.35 });
-    before.houses[0]!.horizons.push(report(T0, { days: 7, hl: 0.4 }).houses[0]!.horizons[0]!);
-    expect(flags([latest, before])).toEqual([]);
+    expect(found[0]).toMatch(/next 3 and 7 days: sale rate "half-life 4d"/);
+    // Losing at the new 7-day horizon vetoes it, though the previous run never scored 7 days.
+    const loses = report(T0 + 7 * DAY, { hl: 0.3 });
+    loses.houses[0]!.horizons.push(report(T0 + 7 * DAY, { days: 7, hl: 0.4 }).houses[0]!.horizons[0]!);
+    expect(flags([loses, report(T0, { hl: 0.35 })])).toEqual([]);
+    // No shared horizon: nothing to compare.
+    expect(flags([report(T0 + 7 * DAY, { days: 7, hl: 0.3 }), report(T0, { hl: 0.3 })])).toEqual([]);
+  });
+
+  it('never flags a method the previous run did not score', () => {
+    const latest = report(T0 + 7 * DAY, { hl: 0.3 });
+    latest.houses[0]!.horizons[0]!.sales.push({ ...row('flat 14d shrink 2', 0.2), sellThru: { n: 10, mae: 0.1 } });
+    const found = flags([latest, report(T0, { hl: 0.35 })]);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatch(/half-life 4d/);
   });
 
   it('flags trends that continue and moves that explain risk', () => {
@@ -95,6 +105,7 @@ describe('backtest reports', () => {
     expect(html).toContain('rp-alliance');
     expect(html).toMatch(/half-life 4d.*beat/);
     expect(html).toContain('Run history');
+    expect(html).toContain(`href="backtest.json?date=${new Date(T0 * 1000).toISOString().slice(0, 10)}"`);
     expect(renderHtml([])).toContain('No backtest has run yet');
     expect(renderHtml([report(T0 + 7 * DAY), report(T0)])).toContain('Nothing beats today');
     expect(renderHtml([report(T0 + 7 * DAY, { days: 7 }), report(T0)])).toContain('share no horizon');

@@ -73,6 +73,16 @@ export function saleRate(sales: readonly SaleHour[], now: number, w: SaleWindow,
   };
 }
 
+/**
+ * A sale rate shrunk toward zero for thin items: rate x events / (events + k), events being the
+ * item's sale events in the 14 days before. Items are picked because they sold lately, and some
+ * of those sold by chance, so their past rate overstates what follows; the fewer events, the
+ * more so. k = 0 leaves the rate as is.
+ */
+export function shrinkRate(perDay: number, events: number, k: number): number {
+  return k > 0 && events > 0 ? (perDay * events) / (events + k) : perDay;
+}
+
 /** One hourly market value (item_hour.mv), copper per unit. */
 export interface PricePoint {
   hour: number;

@@ -13,6 +13,7 @@ import {
   hourlyTrend,
   project,
   saleRate,
+  shrinkRate,
   trendSpread,
 } from '../src/metrics/forecast';
 
@@ -53,6 +54,13 @@ describe('sale windows', () => {
     expect(hlRate.perDay).toBeLessThan(flatRate.perDay);
     expect(hlRate.perDay).toBeGreaterThan(6);
     expect(flatRate.sellThru).toBeCloseTo(78 / (78 + 96));
+  });
+
+  it('shrinks thin items\' rates toward zero, busy ones barely', () => {
+    expect(shrinkRate(2, 1, 1)).toBe(1);
+    expect(shrinkRate(2, 99, 1)).toBeCloseTo(1.98);
+    expect(shrinkRate(2, 3, 0)).toBe(2);
+    expect(shrinkRate(2, 0, 1)).toBe(2);
   });
 
   it('ignores sales and coverage from `now` on', () => {
@@ -162,6 +170,11 @@ describe('backtest', () => {
     const flat14 = one.sales.find((r) => r.method === 'flat 14d')!;
     expect(flat14.scores.all.typical).toBeLessThan(0.01);
     expect(flat14.sellThru.mae).toBeLessThan(0.2);
+    // Shrunk candidates are scored too, and only ever lower the forecast.
+    const shrunk = one.sales.find((r) => r.method === 'flat 14d shrink 4')!;
+    expect(one.sales.map((r) => r.method)).toContain('half-life 3d shrink 1');
+    expect(shrunk.scores.all.bias).toBeLessThanOrEqual(flat14.scores.all.bias);
+    expect(shrunk.sellThru).toEqual(flat14.sellThru);
     const none = one.price.find((r) => r.method === 'no trend (today)')!;
     const trend = one.price.find((r) => r.method === 'hourly 7d raw')!;
     expect(none.scores.all.bias).toBeGreaterThan(0); // a falling price is overestimated without a trend

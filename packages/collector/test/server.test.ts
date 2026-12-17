@@ -81,6 +81,12 @@ describe('server', () => {
     const json = await fetch(`${base}/backtest.json`);
     expect(json.status).toBe(200);
     expect(await json.json()).toMatchObject({ generatedAt: 1000 });
+
+    // An earlier run by date; the newest without one.
+    saveReport(dir, { generatedAt: 1000 + 7 * 86400, options: { horizons: [1], minHistoryDays: 3, minFutureCoverage: 0.5, cap: 0.25, rising: 0.5 }, houses: [] });
+    expect(await (await fetch(`${base}/backtest.json`)).json()).toMatchObject({ generatedAt: 1000 + 7 * 86400 });
+    expect(await (await fetch(`${base}/backtest.json?date=1970-01-01`)).json()).toMatchObject({ generatedAt: 1000 });
+    expect((await fetch(`${base}/backtest.json?date=1999-01-01`)).status).toBe(404);
   });
 
   it('404s unknown paths', async () => {

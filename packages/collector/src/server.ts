@@ -7,7 +7,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import type { Status } from './collector';
-import { loadReports, renderHtml } from './metrics/backtest-report';
+import { dateOf, loadReports, renderHtml } from './metrics/backtest-report';
 import type { Logger } from './log';
 import { JSON_FILE, LUA_FILE } from './publish/build';
 
@@ -83,8 +83,11 @@ export function createAppServer(opts: ServerOptions): Server {
     if (url.pathname === '/backtest' || url.pathname === '/backtest.json') {
       const reports = loadReports(opts.outputDir);
       if (url.pathname === '/backtest') return send(res, 200, renderHtml(reports), { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
-      if (!reports.length) return send(res, 404, 'no backtest yet');
-      return send(res, 200, JSON.stringify(reports[0]), { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
+      // ?date=YYYY-MM-DD picks an earlier kept run; without it, the newest.
+      const date = url.searchParams.get('date');
+      const report = date ? reports.find((r) => dateOf(r.generatedAt) === date) : reports[0];
+      if (!report) return send(res, 404, date ? 'no backtest on that date' : 'no backtest yet');
+      return send(res, 200, JSON.stringify(report), { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
     }
 
     const route = ROUTES[url.pathname];

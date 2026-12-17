@@ -3,8 +3,9 @@
 // the sale-rate window and the price trend (docs/spec.md, "Forecast backtest").
 //
 // At each UTC midnight T with enough history before it, for each horizon H (days):
-// - Sales: each window's sale rate before T, times the covered days in [T, T+H), against the
-//   units sold in [T, T+H). Error = ln((forecast + 1) / (actual + 1)).
+// - Sales: each window's sale rate before T (some also shrunk toward zero for thin items), times
+//   the covered days in [T, T+H), against the units sold in [T, T+H).
+//   Error = ln((forecast + 1) / (actual + 1)).
 // - Sell-through: each window's sold / (sold + ambiguous) against [T, T+H)'s.
 // - Price: a value at T (the planner's: the lower of the latest market value and its 72 h
 //   median; or another choice), possibly carried H/2 days along a trend, against the median
@@ -36,6 +37,7 @@ import {
   median,
   project,
   saleRate,
+  shrinkRate,
   trendSpread,
   windowLabel,
 } from './forecast';
@@ -50,6 +52,19 @@ export const SALE_WINDOWS: SaleWindow[] = [
   { kind: 'flat', days: 7 },
   { kind: 'flat', days: 3 },
   ...[1, 2, 3, 4, 6, 8].map((days): SaleWindow => ({ kind: 'halfLife', days, maxDays: 28 })),
+];
+
+/** Pseudo-events k in rate x events / (events + k) (forecast.ts shrinkRate), each tried on these windows. */
+const SALE_SHRINKS = [1, 2, 4];
+const SHRUNK_WINDOWS = ['flat 14d', 'half-life 3d'];
+
+/** Every sale-rate candidate: each window as is, then the shrunk ones. */
+export const SALE_METHODS: { label: string; window: number; shrink: number }[] = [
+  ...SALE_WINDOWS.map((w, i) => ({ label: windowLabel(w), window: i, shrink: 0 })),
+  ...SHRUNK_WINDOWS.flatMap((label) => {
+    const window = SALE_WINDOWS.findIndex((w) => windowLabel(w) === label);
+    return SALE_SHRINKS.map((k) => ({ label: `${label} shrink ${k}`, window, shrink: k }));
+  }),
 ];
 
 interface Estimator {
@@ -471,8 +486,8 @@ async function backtestHouse(db: DB, house: { id: number; key: string }, o: type
       h,
       {
         cutoffs: new Set<number>(),
-        sales: SALE_WINDOWS.map(accs),
-        st: SALE_WINDOWS.map(() => new StAcc()),
+        sales: SALE_METHODS.map(accs),
+        st: SALE_METHODS.map(() => new StAcc()),
         values: VALUES.map(accs),
         trends: TREND_ESTIMATORS.map(() => Object.fromEntries(VARIANTS.map((v) => [v, accs()])) as Record<Variant, Record<Bucket, Acc>>),
         cont: TREND_ESTIMATORS.map(() => new TrendAcc()),
@@ -509,8 +524,9 @@ async function backtestHouse(db: DB, house: { id: number; key: string }, o: type
           left += x.sold + x.ambiguous;
         }
         const days = covered(c.t, end);
-        rates.forEach((r, i) => {
-          const err = Math.log((r.perDay * days + 1) / (sold + 1));
+        SALE_METHODS.forEach((m, i) => {
+          const r = rates[m.window]!;
+          const err = Math.log((shrinkRate(r.perDay, it.events, m.shrink) * days + 1) / (sold + 1));
           acc.sales[i]!.all.add(err, gold);
           acc.sales[i]![bucket].add(err, gold);
           if (left > 0) acc.st[i]!.add(r.sellThru - sold / left, left);
@@ -555,7 +571,7 @@ async function backtestHouse(db: DB, house: { id: number; key: string }, o: type
     report.horizons.push({
       days: h,
       cutoffs: acc.cutoffs.size,
-      sales: SALE_WINDOWS.map((w, i) => ({ method: windowLabel(w), scores: scores(acc.sales[i]!), sellThru: acc.st[i]!.score() })),
+      sales: SALE_METHODS.map((m, i) => ({ method: m.label, scores: scores(acc.sales[i]!), sellThru: acc.st[i]!.score() })),
       price,
       trend: TREND_ESTIMATORS.map((e, i) => acc.cont[i]!.result(e.label)),
       risk: TREND_ESTIMATORS.map((e, i) => acc.risk[i]!.result(e.label)),
