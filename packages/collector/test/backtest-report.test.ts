@@ -18,9 +18,9 @@ const score = (gold: number): Record<Bucket, Score> =>
 const row = (method: string, gold: number): MethodRow<Score> => ({ method, scores: score(gold) });
 
 /** A one-house report: today's sale window at 0.40, a half-life at `hl`; today's price at 0.20, a trend at 0.195. */
-function report(at: number, o: { hl?: number; multiplier?: number; r2Both?: number; cutoffs?: number } = {}): BacktestReport {
+function report(at: number, o: { hl?: number; multiplier?: number; r2Both?: number; cutoffs?: number; days?: number } = {}): BacktestReport {
   const horizon: HorizonReport = {
-    days: 3,
+    days: o.days ?? 3,
     cutoffs: o.cutoffs ?? 5,
     sales: [
       { ...row('flat 14d', 0.4), sellThru: { n: 10, mae: 0.1 } },
@@ -54,6 +54,20 @@ describe('backtest findings', () => {
     expect(flags([report(T0 + 7 * DAY, { hl: 0.3, cutoffs: 2 }), report(T0, { hl: 0.3, cutoffs: 2 })])).toEqual([]);
   });
 
+  it('compares at the longest horizon both runs scored, not just the newest\'s longest', () => {
+    // The newest run gained a 7-day horizon the previous lacked; the win at 3 days still counts.
+    const latest = report(T0 + 7 * DAY, { hl: 0.3 });
+    const longer = report(T0 + 7 * DAY, { days: 7, hl: 0.4 }).houses[0]!.horizons[0]!;
+    latest.houses[0]!.horizons.push(longer);
+    const found = flags([latest, report(T0, { hl: 0.35 })]);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatch(/next 3 days: sale rate "half-life 4d"/);
+    // With both runs at 7 days, 7 days decides (no win there).
+    const before = report(T0, { hl: 0.35 });
+    before.houses[0]!.horizons.push(report(T0, { days: 7, hl: 0.4 }).houses[0]!.horizons[0]!);
+    expect(flags([latest, before])).toEqual([]);
+  });
+
   it('flags trends that continue and moves that explain risk', () => {
     const found = flags([report(T0 + 7 * DAY, { multiplier: 0.5, r2Both: 0.12 }), report(T0, { multiplier: 0.4, r2Both: 0.1 })]);
     expect(found.some((f) => /continue their trend/.test(f))).toBe(true);
@@ -82,6 +96,8 @@ describe('backtest reports', () => {
     expect(html).toMatch(/half-life 4d.*beat/);
     expect(html).toContain('Run history');
     expect(renderHtml([])).toContain('No backtest has run yet');
+    expect(renderHtml([report(T0 + 7 * DAY), report(T0)])).toContain('Nothing beats today');
+    expect(renderHtml([report(T0 + 7 * DAY, { days: 7 }), report(T0)])).toContain('share no horizon');
   });
 });
 

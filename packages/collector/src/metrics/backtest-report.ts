@@ -74,21 +74,40 @@ function mainHorizon(h: HouseReport | undefined): HorizonReport | undefined {
   return h?.horizons.filter((x) => x.cutoffs >= MIN_CUTOFFS).sort((a, b) => b.days - a.days)[0];
 }
 
+/**
+ * The longest horizon both reports scored on enough starting days, as [newest, previous]. Not
+ * simply the newest's longest: as history grows a run gains a longer horizon the run before
+ * lacked, and comparing only there would compare nothing.
+ */
+function sharedHorizon(latest: HouseReport, previous: HouseReport | undefined): [HorizonReport, HorizonReport] | undefined {
+  for (const a of latest.horizons.filter((x) => x.cutoffs >= MIN_CUTOFFS).sort((x, y) => y.days - x.days)) {
+    const b = previous?.horizons.find((x) => x.days === a.days && x.cutoffs >= MIN_CUTOFFS);
+    if (b) return [a, b];
+  }
+  return undefined;
+}
+
+/** Whether the newest two reports share a well-scored horizon in any house, so findings could be compared. */
+function comparable(history: BacktestReport[]): boolean {
+  const [latest, previous] = history;
+  return !!latest && !!previous && latest.houses.some((h) => sharedHorizon(h, previous.houses.find((x) => x.key === h.key)));
+}
+
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 
 /**
  * Findings that held in the newest two reports, as sentences: a setting that beat today's by a
  * clear margin both times, prices continuing their trend, a recent move explaining price errors
- * beyond vol. Each compares one house at its longest well-scored horizon.
+ * beyond vol. Each compares one house at the longest horizon both runs scored well.
  */
 export function flags(history: BacktestReport[]): string[] {
   const [latest, previous] = history;
   if (!latest || !previous) return [];
   const out: string[] = [];
   for (const house of latest.houses) {
-    const a = mainHorizon(house);
-    const b = previous.houses.find((h) => h.key === house.key)?.horizons.find((x) => x.days === a?.days && x.cutoffs >= MIN_CUTOFFS);
-    if (!a || !b) continue;
+    const pair = sharedHorizon(house, previous.houses.find((h) => h.key === house.key));
+    if (!pair) continue;
+    const [a, b] = pair;
     const where = `${house.key}, next ${a.days} day${a.days === 1 ? '' : 's'}`;
 
     for (const [kind, current, rowsA, rowsB] of [
@@ -194,7 +213,9 @@ export function renderHtml(history: BacktestReport[]): string {
       ? '<p class="muted">Findings need two runs to agree; check back after next week\'s.</p>'
       : found.length
         ? `<ul class="flags">${found.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>`
-        : '<p>Nothing beats today\'s settings two runs in a row.</p>';
+        : comparable(history)
+          ? '<p>Nothing beats today\'s settings two runs in a row.</p>'
+          : `<p class="muted">The newest two runs share no horizon with ${MIN_CUTOFFS}+ starting days yet; check back after next week's.</p>`;
   const houses = (latest?.houses ?? [])
     .map(
       (h) => `<h2>${esc(h.key)}</h2><p class="muted">${dateOf(h.from)} to ${dateOf(h.to)}, ${h.coveredDays.toFixed(1)} covered days, ${h.items} items with sales.</p>
