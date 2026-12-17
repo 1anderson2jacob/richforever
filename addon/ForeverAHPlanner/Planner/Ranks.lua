@@ -21,7 +21,8 @@ Ranks.TOP = 300
 Ranks.MINUTES = { trainer = 1, book = 1, quest = 15 } -- the trip there isn't counted (like Train steps)
 Ranks.BOOK_AH_STRETCH = 2 -- buy a rank's book on the AH unless it costs over twice the vendor's price
 
--- Crafting professions: trained everywhere up to Expert; Artisan at one trainer per faction.
+-- Crafting professions: trained everywhere up to Expert (Enchanting's Expert below);
+-- Artisan at one trainer per faction.
 local CRAFT = {
     [2] = { skill = 50, level = 10 },
     [3] = { skill = 125, level = 20 },
@@ -69,6 +70,12 @@ for skillLine, artisan in pairs(ARTISAN_TRAINERS) do
         [4] = { how = "trainer", skill = CRAFT[4].skill, level = CRAFT[4].level, npc = artisan },
     }
 end
+-- Expert Enchanting only at one trainer per faction (17 Dec 2026, the user: the plan sent them to
+-- Lucan Cordell, Stormwind, who doesn't teach it; his services read at skill 139 listed only
+-- Journeyman). As in Classic; the data file's recipe sources agree: half of Enchanting's
+-- Expert-range trainer recipes are taught only by these two (and Annora), no other profession's.
+Ranks.RULES[333][3].npc = { Alliance = "Kitta Firewind, Tower of Azora (Elwynn Forest)",
+    Horde = "Hgarth, Sun Rock Retreat (Stonetalon Mountains)" }
 
 --- The rank a maximum skill means: 75 Apprentice (1) ... 300 Artisan (4).
 function Ranks.TierOf(max)
@@ -79,6 +86,16 @@ end
 function Ranks.Where(rule, faction)
     local npc = rule and rule.npc
     return npc and (npc.all or npc[faction or "Alliance"] or npc.Alliance) or nil
+end
+
+--- The NPC a rule names for `faction` and the zone they're in, from its "Name, place (Zone)" (nil
+--- when the rule names none: any trainer of the profession). Trips go there (Travel.Needs).
+function Ranks.NpcOf(rule, faction)
+    local where = Ranks.Where(rule, faction)
+    if not where then
+        return nil
+    end
+    return string.match(where, "^([^,]+),") or where, string.match(where, "%(([^()]+)%)%s*$")
 end
 
 --- The rank a trainer service is (Holdings.SaveTrainer): from its subtext ("Artisan"), else the
@@ -111,6 +128,7 @@ end
 --- "needs level 35", "no rank rules"). ctx (Candidates.Context) gives playerLevel, faction,
 --- rankCosts ({ [skillLine] = { [tier] = copper } } recorded at trainers) and the market.
 --- Returns { skillLine, tier, name, at (= max), to (the new maximum), how, skill, level, where,
+--- npc and zone (Ranks.NpcOf),
 --- quest, note, price (copper, everything it costs), known (false: a trainer's cost not seen
 --- yet, counted as 0), itemId and key (a book), fromAH (the book bought on your AH), items
 --- ({ [key] = { units, price, vendor } } a quest wants), minutes }.
@@ -129,6 +147,7 @@ function Ranks.Next(ctx, skillLine, max)
     local r = { skillLine = skillLine, tier = tier, name = Ranks.NAMES[tier], at = max, to = max + Ranks.POINTS,
         how = rule.how, skill = rule.skill, level = rule.level, where = Ranks.Where(rule, ctx.faction),
         quest = rule.quest, note = rule.note, price = 0, known = true, minutes = Ranks.MINUTES[rule.how] }
+    r.npc, r.zone = Ranks.NpcOf(rule, ctx.faction)
     if rule.how == "trainer" then
         local cost = ctx.rankCosts and ctx.rankCosts[skillLine] and ctx.rankCosts[skillLine][tier]
         r.price, r.known = cost or 0, cost ~= nil

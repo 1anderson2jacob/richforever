@@ -848,9 +848,14 @@ local function rankStepFor(r, buyIndex, after)
     end
     local where = r.how == "trainer" and "trainer" or r.how == "quest" and "quest" or r.fromAH and "bags" or "vendor"
     local paidThere = r.how == "trainer" or (r.how == "book" and not r.fromAH)
+    -- Only one NPC trains it or sells its book (Artisan, Expert Enchanting, Cooking's and First
+    -- Aid's books): the trip goes to them (`named`, as for a Train step the recipe sources name),
+    -- not to whichever trainer of the profession you recorded.
+    local named = paidThere and r.npc ~= nil
     return { type = "rank", where = where, how = r.how, skillLine = r.skillLine, tier = r.tier, from = r.at,
         to = r.to, qty = 1, itemId = r.itemId, price = r.price, costKnown = r.known, level = r.level, items = items,
-        gold = paidThere and -r.price or 0, depends = depends }
+        gold = paidThere and -r.price or 0, depends = depends, npc = named and r.npc or nil,
+        place = named and r.zone or nil, named = named or nil }
 end
 
 --- A Craft step making a tool leveling needs (a Leveling.Path `tools` entry, how == "craft"),
@@ -902,17 +907,28 @@ local function addLevelSteps(add, path, buyOf, needs, after)
     end
     bounds[#bounds + 1] = path.to
     local last = after
+    -- Each step at a skill also waits for the Level step reaching it, not only the step before
+    -- it: done out of order (a recipe trained early, one already known), that one no longer holds
+    -- the rest back (17 Dec 2026, the user at 150: with Runed Golden Rod trained early, Train
+    -- Lesser Agility, at 160, was ready next to Kitta Firewind, who can't teach it yet).
+    local reached
+    local function atSkill(step)
+        if reached and step.depends[1] ~= reached then
+            table.insert(step.depends, 2, reached)
+        end
+        return step
+    end
     local li = 1
     for b = 1, #bounds - 1 do
         local from, to = bounds[b], bounds[b + 1]
         while events[li] and events[li].at <= from do
             local e = events[li]
             if e.rank then
-                last = add(rankStepFor(e.rank, buyOf[rankKey(e.rank)], last))
+                last = add(atSkill(rankStepFor(e.rank, buyOf[rankKey(e.rank)], last)))
             elseif e.tool then
-                last = add(toolStepFor(e.tool, needs, last))
+                last = add(atSkill(toolStepFor(e.tool, needs, last)))
             else
-                last = add(learnStepFor(e.learn, buyOf[e.learn.spellId], last))
+                last = add(atSkill(learnStepFor(e.learn, buyOf[e.learn.spellId], last)))
             end
             li = li + 1
         end
@@ -930,6 +946,7 @@ local function addLevelSteps(add, path, buyOf, needs, after)
         end
         last = add({ type = "level", where = "any", skillLine = path.skillLine, from = from, to = to, qty = to - from,
             segments = segments, itemId = segments[1] and segments[1].itemId, gold = 0, depends = depends })
+        reached = last
     end
     return last
 end

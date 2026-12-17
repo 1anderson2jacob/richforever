@@ -737,6 +737,38 @@ return function(t)
             { { itemId = 7974, qty = 10 }, { itemId = 8932, qty = 20 }, { itemId = 12207, qty = 12 } } })
     end)
 
+    t.it("Expert Enchanting only at its trainer: the trip goes there, not to the trainer you recorded", function()
+        local ns, data = t.fresh()
+        local R = ns.Ranks
+        local expert = R.Next(levelingCtx(ns, data, { playerLevel = 60, faction = "Alliance" }), 333, 150)
+        t.eq({ expert.how, expert.npc, expert.zone }, { "trainer", "Kitta Firewind", "Elwynn Forest" })
+        expert = R.Next(levelingCtx(ns, data, { playerLevel = 60, faction = "Horde" }), 333, 150)
+        t.eq({ expert.npc, expert.zone }, { "Hgarth", "Stonetalon Mountains" })
+        t.eq(R.Next(levelingCtx(ns, data, { playerLevel = 60 }), 171, 150).npc, nil, "Expert Alchemy: any trainer")
+        local artisan = R.Next(levelingCtx(ns, data, { playerLevel = 60, faction = "Alliance" }), 333, 225)
+        t.eq({ artisan.npc, artisan.zone }, { "Annora", "Badlands" })
+        -- Leveling past 150: the Rank step names her.
+        data.recipes["900040"] = { 0, 0, { ["2447"] = 1 }, 333, 299, 300, 0, 0 } -- levels 1 to 300 on Peacebloom
+        local ctx = levelingCtx(ns, data, { known = { [900040] = true }, professions = { [333] = 140 },
+            professionMax = { [333] = 150 }, playerLevel = 60, faction = "Alliance" })
+        local plan = ns.Plans.LevelPlan(ns.Leveling.Path(ctx, 333, 140, 160), "Level Enchanting to 160")
+        local rank
+        for _, s in ipairs(plan.steps) do
+            rank = s.type == "rank" and s or rank
+        end
+        t.eq({ rank.where, rank.named, rank.npc, rank.place }, { "trainer", true, "Kitta Firewind", "Elwynn Forest" })
+        -- You recorded Lucan Cordell (Stormwind's enchanting trainer, who doesn't teach it): not him.
+        local lucan = { skillLine = 333, npc = "Lucan Cordell", map = 1453, x = 0.53, y = 0.74, name = "Stormwind City" }
+        local where = { places = { trainer = { lucan } } }
+        t.eq({ ns.Travel.Needs(where, rank) }, { "trainer", {} }, "an untimed trip to her in Elwynn Forest")
+        local kitta = { skillLine = 333, npc = "Kitta Firewind", map = 1429, x = 0.4, y = 0.86, name = "Elwynn Forest" }
+        where.places.trainer[2] = kitta
+        t.eq({ ns.Travel.Needs(where, rank) }, { "trainer", { kitta } }, "recorded: there")
+        -- Journeyman is at any trainer: Lucan does.
+        rank = { type = "rank", where = "trainer", skillLine = 333, tier = 2 }
+        t.eq({ ns.Travel.Needs(where, rank) }, { "trainer", { lucan, kitta } })
+    end)
+
     t.it("two transmutes in one cooldown category never share a plan", function()
         local ns, data = t.fresh()
         data.recipes["17559"] = { 12360, 1, { ["12359"] = 2 }, 171, 275, 290, 82800, 310 } -- a made-up second one
@@ -855,8 +887,12 @@ return function(t)
         local rod = plan.steps[8]
         t.eq({ rod.itemId, rod.qty, rod.tool, rod.toolFor, rod.reagents }, { 900020, 1, true, 900010,
             { { itemId = 2447, need = 2, bought = 0 } } })
-        t.eq(rod.depends, { 7, 2, 3, 4 }, "after its recipe and the reagent buys")
+        t.eq(rod.depends, { 7, 5, 2, 3, 4 }, "after its recipe, the stretch reaching 90 and the reagent buys")
         t.eq(plan.steps[9].depends[1], 8, "levels on with it")
+        -- A recipe trained early (before reaching 90) doesn't free the next: it waits for the skill.
+        local run = ns.Run.New(plan, 0)
+        ns.Run.Complete(run, run.steps[6], true)
+        t.eq(ns.Run.Blocker(run, run.steps[7]).index, 5, "still waits for the Level step to 90")
         -- No way to get it: the recipe isn't used, and the potion turns gray at 95.
         t.eq({ ns.Leveling.Path(ctx({ trainers = { [900010] = trainers[900010] }, tools = {} }), 171, 60, 120) },
             { nil, 95 })
