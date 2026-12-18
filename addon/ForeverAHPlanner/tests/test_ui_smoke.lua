@@ -1686,6 +1686,28 @@ return function(t)
         t.truthy(skipped["2589@neutral"], "Blackwater wasn't scanned: still skipped")
     end)
 
+    t.it("the first build shows only the tabs, a centered spinner and the buttons", function()
+        local ns = setup(100 * 10000)
+        queuedTimers()
+        ns.SLICE_MS = -1 -- every pause gives the frame back
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        t.eq(ns.PlansBuilding(), true, "still building")
+        local window = find("Frame", function(f) return f.name == "ForeverAHPlannerPlans" end)
+        local spinner = find("Frame", function(f)
+            return rawget(f, "template") == "SpinnerTemplate" and f.parent == window
+        end)
+        t.eq({ spinner.shown, spinner.note.shown }, { true, true }, "the spinner, and what plans are built from")
+        t.truthy(find("FontString", function(f) return f.text and plain(f.text):find("building your plans$") end),
+            "the header names the tab")
+        t.eq({ window.input.shown, window.risk.shown, window.statsPanel.shown, window.columns.shown, window.scroll.shown },
+            { false, false, false, false, false }, "nothing empty is drawn")
+        flush()
+        t.eq(ns.PlansBuilding(), false)
+        t.eq({ spinner.shown, window.input.shown, window.statsPanel.shown, window.columns.shown, window.scroll.shown },
+            { false, true, true, true, true }, "the plan, once built")
+        ns.SLICE_MS = 8
+    end)
+
     t.it("Replan builds a slice per frame behind a spinner, then shows the plans", function()
         local ns, chat = setup(100 * 10000)
         SlashCmdList.FOREVERAHPLANNER("plans")

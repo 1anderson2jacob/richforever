@@ -887,11 +887,28 @@ render = function()
     if result then
         drawPlan()
     else
-        frame.header:SetText(gold(Style.PLANNING))
+        -- No plans yet (the first build): only the tabs, the spinner and the buttons. An empty
+        -- input, Max risk button, figures panel and scroll bar looked broken (the user, 18 Dec 2026).
+        markTabs()
+        for _, part in ipairs({ frame.input, frame.inputLabel, frame.inputUnit, frame.risk, frame.statsPanel,
+            frame.bullets, frame.fixed, frame.columns, frame.scroll }) do
+            part:Hide()
+        end
+        frame.header:SetWidth(WIDTH - 32)
+        frame.header:SetText(gold(TAB_LABELS[selected] or "") .. gray("  |  building your plans"))
         renderRows({}, nil)
         frame.empty:SetText("")
     end
     if planning then
+        -- Over the dimmed rows on a replan; mid-window on the first build, with nothing above it.
+        frame.spinner:ClearAllPoints()
+        if result then
+            frame.spinner:SetPoint("CENTER", frame.scroll, "CENTER", 0, 20)
+            frame.spinner.note:Hide()
+        else
+            frame.spinner:SetPoint("CENTER", frame, "CENTER", 0, 10)
+            frame.spinner.note:Show()
+        end
         frame.spinner:Show()
         frame.content:SetAlpha(0.35)
         frame.fixed:SetAlpha(0.35)
@@ -1352,6 +1369,11 @@ local function create()
     local spinText = spinner:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     spinText:SetPoint("TOP", spinner, "BOTTOM", 0, -6)
     spinText:SetText(Style.PLANNING)
+    -- What plans are built from, under it (the first build only: a replan shows the last plans dimmed).
+    local spinNote = spinner:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    spinNote:SetPoint("TOP", spinText, "BOTTOM", 0, -4)
+    spinNote:SetText(Style.Gray("From your gold, what you hold and the latest AH data"))
+    spinner.note = spinNote
     spinner:Hide()
     f.spinner = spinner
 
