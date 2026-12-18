@@ -27,13 +27,18 @@ local CELLS = {
     mark = { "CENTER", 0, 18 },
     num = { "RIGHT", 18, 22 },
     action = { "LEFT", 46, 34 },
-    item = { "LEFT", 84, 254 },
-    risk = { "LEFT", 344, 56 }, -- the item's risk level
-    price = { "RIGHT", 404, 92 },
-    extra = { "LEFT", 502, 52 },
+    item = { "LEFT", 84, 206 },
+    risk = { "LEFT", 294, 46 }, -- the item's risk level
+    -- Price each and what the step comes to (the user, 18 Dec 2026: "50 x Medium Leather 55s in all"
+    -- after the name crowded it, and a buy's max price beside its planned total read as a mismatch).
+    -- Their coins line up by kind (moneyCell).
+    each = { "RIGHT", 344, 74 },
+    total = { "RIGHT", 422, 86 },
+    extra = { "LEFT", 512, 48 },
     heading = { "LEFT", 18, 530 },
 }
-local COLUMN_LABELS = { num = "#", action = "STEP", risk = "RISK", price = "PRICE" }
+local COLUMN_LABELS = { num = "#", action = "STEP", risk = "RISK", each = "EACH", total = "TOTAL" }
+local ROW_CELLS = { "mark", "num", "action", "item", "risk", "each", "total", "extra", "heading" }
 local TAB_LABELS = { quickest = "Quickest", most = "Deadline", invest = "Investments", level = "Leveling",
     settings = "Settings" }
 local SETTINGS_TAB = "settings"
@@ -259,9 +264,8 @@ local function detailLines(step, travelMinutes)
             step.place and (" in " .. step.place) or "", step.listed and "its list price: reputation may lower it"
             or "seen there", step.limited and "; limited stock" or ""))
     elseif step.type == "vendorbuy" then
-        lines[#lines + 1] = gray(string.format("%s in all. A reagent for a craft below.%s", plainMoney(step.price * step.qty),
-            step.npc and string.format(" Sold by %s%s (seen there).", step.npc, step.place and (" in " .. step.place) or "")
-            or ""))
+        lines[#lines + 1] = gray("A reagent for a craft below." .. (step.npc and string.format(" Sold by %s%s (seen there).",
+            step.npc, step.place and (" in " .. step.place) or "") or ""))
     elseif step.type == "craft" then
         local list = {}
         for _, r in ipairs(step.reagents or {}) do
@@ -362,9 +366,60 @@ local function cell(row, key)
     return fs
 end
 
+-- A money cell's coin slots, from its right edge: copper, then silver, each this wide (two digits
+-- and a coin); gold takes the rest of the cell.
+local COIN_SLOT = 26
+-- The coins' height against the digits in a row's small text (Style.Coins' `y`): the default -2 sat
+-- them below the numbers there (18 Dec 2026). Raise or lower by a unit if they're still off in game.
+local ROW_COIN_Y = 0
+
+--- A money cell of `row` where CELLS puts `key`: gold, silver and copper each right-aligned in a
+--- slot of its own, so amounts down a column line up by coin (the user, 18 Dec 2026: 2s 3c above
+--- 1s should put the silver under the silver). SetMoney(copper) fills the slots, zeros below the
+--- largest coin included ("1g 0s 3c"); SetText(text)
+--- writes plain text over the whole cell ("not seen", or "" to clear). `text` is what it shows,
+--- as one string.
+local function moneyCell(row, key)
+    local c = CELLS[key]
+    local m = { full = cell(row, key), slots = {}, text = "" }
+    local right = c[2] + c[3]
+    for i, unit in ipairs({ "c", "s", "g" }) do
+        local fs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        local left = unit == "g" and c[2] or (right - i * COIN_SLOT)
+        fs:SetPoint("LEFT", row, "LEFT", left, 0)
+        fs:SetWidth(unit == "g" and (c[3] - 2 * COIN_SLOT) or COIN_SLOT)
+        fs:SetJustifyH("RIGHT")
+        fs:SetWordWrap(false)
+        m.slots[unit] = fs
+    end
+    function m.SetText(self, text)
+        self.full:SetText(text)
+        for _, fs in pairs(self.slots) do
+            fs:SetText("")
+        end
+        self.text = text
+    end
+    -- Every coin from the largest one in the amount down, zeros too (the user, 18 Dec 2026: "1g 0s 3c",
+    -- "2s 0c"; a blank slot between coins looked odd).
+    function m.SetMoney(self, copper)
+        copper = math.floor(copper + 0.5)
+        local amounts = { g = math.floor(copper / 10000), s = math.floor((copper % 10000) / 100), c = copper % 100 }
+        local shown = {}
+        local from = amounts.g > 0 and 1 or amounts.s > 0 and 2 or 3
+        self.full:SetText("")
+        for i, unit in ipairs({ "g", "s", "c" }) do
+            local text = i >= from and (amounts[unit] .. unit) or nil
+            self.slots[unit]:SetText(text and Style.Coins(text, ROW_COIN_Y) or "")
+            shown[#shown + 1] = text
+        end
+        self.text = Style.Coins(table.concat(shown, " "))
+    end
+    return m
+end
+
 local function rowCells(row)
-    for _, key in ipairs({ "mark", "num", "action", "item", "risk", "price", "extra", "heading" }) do
-        row[key] = cell(row, key)
+    for _, key in ipairs(ROW_CELLS) do
+        row[key] = (key == "each" or key == "total") and moneyCell(row, key) or cell(row, key)
     end
     -- The highlight of a clicked step (stronger) and of the steps tied to it, over the stripe.
     row.sel = row:CreateTexture(nil, "BACKGROUND", nil, 1)
@@ -397,10 +452,25 @@ local function markHighlight()
     end
 end
 
+--- A step's price each and what it comes to, in copper (nil: none). Buys at the plan's expected
+--- price (their max is in the step panel and the tooltip), posts at their price before the AH's
+--- cut; a one-off cost (training, a rank) is a total only.
+local function priceOf(s)
+    local each
+    if s.type == "buy" then
+        each = s.avgBuy or s.price
+    elseif s.type == "vendorbuy" or s.type == "vendor" or s.type == "post" then
+        each = s.price
+    elseif s.type == "train" or s.type == "rank" then
+        return nil, s.price
+    end
+    return each, each and each * (s.qty or 1)
+end
+
 --- Fill a row: a step (with its followed status when `run` is given) or a heading.
 local function fillRow(row, entry, run, current)
     local s = entry.step
-    for _, k in ipairs({ "mark", "num", "action", "item", "risk", "price", "extra", "heading" }) do
+    for _, k in ipairs(ROW_CELLS) do
         row[k]:SetText("")
     end
     row:SetAlpha(1)
@@ -457,10 +527,14 @@ local function fillRow(row, entry, run, current)
     else
         row.item:SetText(string.format("%d x %s", s.qty, Style.ItemText(s.itemId)))
     end
+    local each, total = priceOf(s)
+    if each and (s.qty or 1) > 1 then -- one unit: its total says it
+        row.each:SetMoney(each)
+    end
     if s.type == "rank" and s.costKnown == false then
-        row.price:SetText(gray("not seen"))
-    elseif s.price then
-        row.price:SetText(Style.Money(s.price))
+        row.total:SetText(gray("not seen"))
+    elseif total then
+        row.total:SetMoney(total)
     end
     if s.risk then
         row.risk:SetText(Style.RiskTag(s.risk.level))
@@ -469,16 +543,10 @@ local function fillRow(row, entry, run, current)
         row.extra:SetText(gray("skipped"))
     elseif (s.type == "buy" or s.type == "train" or (s.type == "vendorbuy" and s.teaches)) and s.payback then
         row.extra:SetText(gray(string.format("%d d back", math.ceil(s.payback)))) -- a recipe: its payback
-    elseif s.type == "buy" then
-        row.extra:SetText(gray("max"))
     elseif s.type == "post" then
         row.extra:SetText(gray((s.hours or 24) .. " h"))
-    elseif s.type == "vendorbuy" then
-        row.extra:SetText(gray("vendor"))
     elseif s.type == "rank" then
         row.extra:SetText(gray(s.how == "book" and s.where == "vendor" and "vendor" or s.how))
-    elseif s.type == "vendor" then
-        row.extra:SetText(gray("each"))
     elseif s.type == "level" then
         local casts = 0
         for _, sg in ipairs(s.segments or {}) do

@@ -476,7 +476,7 @@ return function(t)
         for _, f in ipairs(frames) do
             if f.kind == "Button" and rawget(f, "num") and f.shown then
                 local parts = {}
-                for _, k in ipairs({ "num", "action", "item", "price", "extra", "heading" }) do
+                for _, k in ipairs({ "num", "action", "item", "each", "total", "extra", "heading" }) do
                     local text = f[k].text
                     if text and text ~= "" then
                         parts[#parts + 1] = plain(text)
@@ -516,9 +516,10 @@ return function(t)
             "the risk level sits in the label")
         local rows = planRows()
         t.eq(rows[1].text, "1 Go to the Alliance AH", "step 1 takes you there; no heading")
-        t.eq(rows[2].text, "2 Buy 1 x item 13926 3g max", "unknown names fall back to the id")
+        -- One unit: its total only, at the plan's expected price (the max is in the step panel).
+        t.eq(rows[2].text, "2 Buy 1 x item 13926 2g 81s 25c", "unknown names fall back to the id")
         t.truthy(rowWith(rows, "Buy 23 x Mageweave Cloth"), "steps name items")
-        t.truthy(rowWith(rows, "Post 23 x Mageweave Cloth 13s 50c 24 h"))
+        t.truthy(rowWith(rows, "Post 23 x Mageweave Cloth 13s 50c 3g 10s 50c 24 h"), "each, then in all")
         local trip = rowWith(rows, "^7 Go to a Blackwater AH$")
         t.truthy(trip, "the trip spans the row")
         -- Hover: the item's own tooltip plus what the row leaves out.
@@ -2253,7 +2254,7 @@ return function(t)
         t.truthy(rowWith(planRows(), "Craft 60 x item 118"), "the potion craft")
         t.truthy(rowWith(planRows(), "Craft 1 x item 12360 cast 1 of 2 47 h cd"), "the transmute's first cast")
         t.truthy(rowWith(planRows(), "Craft 1 x item 12360 cast 2 of 2 in 47 h"), "its second, 47 h later")
-        t.truthy(rowWith(planRows(), "Buy 60 x item 3371 from a vendor.*4c.*vendor"), "vials from a vendor, said on the row")
+        t.truthy(rowWith(planRows(), "Buy 60 x item 3371 from a vendor 4c 2s 40c$"), "vials from a vendor, said on the row")
         click("Follow")
         local run = ForeverAHPlannerDB.chars["Tester-"].run
         t.truthy(chatHas(chat, "Step 1 of %d+: Get from your bank: 20 x item 765"))

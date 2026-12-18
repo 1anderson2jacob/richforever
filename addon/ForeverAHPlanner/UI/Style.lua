@@ -63,13 +63,20 @@ function Style.CoinIcons()
     return not (db and db.ui and db.ui.coinLetters)
 end
 
+-- The coin icons' textures, for an icon at another height (Style.Coins' `y`).
+Style.COIN_TEXTURES = { g = "Interface\\MoneyFrame\\UI-GoldIcon", s = "Interface\\MoneyFrame\\UI-SilverIcon",
+    c = "Interface\\MoneyFrame\\UI-CopperIcon" }
+
 --- Color each coin amount of a formatted amount ("1g", "24s", "4c"), with its coin's icon in
---- place of the letter unless letters are chosen.
-function Style.Coins(text)
+--- place of the letter unless letters are chosen. `y`: the icon's offset from the baseline
+--- (default -2, Style.COIN_ICONS: right for the larger fonts; the plan window's small row text
+--- wants 0, the user, 18 Dec 2026: the coins sat below the digits there).
+function Style.Coins(text, y)
     local icons = Style.CoinIcons()
     return (string.gsub(text, "(%d+)([gsc])", function(digits, unit)
         if icons then
-            return "|c" .. Style.COIN_COLORS[unit] .. digits .. "|r" .. Style.COIN_ICONS[unit]
+            local icon = y and string.format("|T%s:0:0:2:%d|t", Style.COIN_TEXTURES[unit], y) or Style.COIN_ICONS[unit]
+            return "|c" .. Style.COIN_COLORS[unit] .. digits .. "|r" .. icon
         end
         return "|c" .. Style.COIN_COLORS[unit] .. digits .. unit .. "|r"
     end))
@@ -373,7 +380,8 @@ function Style.StepText(step, opts)
             Style.Gray(step.held and step.held ~= "bags" and ("(you have it: " .. Style.CollectPlace(step.held) .. ")")
                 or step.held and "(you have it: right-click it in your bags)" or "(right-click it in your bags)"))
     elseif step.type == "buy" then
-        local about = step.avgBuy and (", about " .. plainMoney(step.avgBuy) .. " each") or ""
+        local about = step.avgBuy and string.format(", about %s each, %s in all", plainMoney(step.avgBuy),
+            plainMoney(step.avgBuy * step.qty)) or ""
         return string.format("%s up to %d x %s at %s or less  %s", Style.Action("buy"), step.qty, item,
             money(step.price), Style.Gray("(" .. Style.PlaceName(step.where) .. about .. ")"))
     elseif step.type == "post" then
@@ -381,15 +389,17 @@ function Style.StepText(step, opts)
             step.hours or 24, Style.Gray("(" .. Style.PlaceName(step.where) .. ", not below "
                 .. plainMoney(step.minPrice or 0) .. ")"))
     elseif step.type == "vendor" then
-        return string.format("%s %d x %s to a vendor for %s each", Style.Action("vendor"), step.qty, item,
-            money(step.price))
+        return string.format("%s %d x %s to a vendor for %s each  %s", Style.Action("vendor"), step.qty, item,
+            money(step.price), Style.Gray("(" .. plainMoney(step.price * step.qty) .. " in all)"))
     elseif step.type == "vendorbuy" then
+        local total = plainMoney(step.price * step.qty) .. " in all"
         if step.npc or step.place then
-            return string.format("%s %d x %s from %s for %s each%s", Style.Action("vendorbuy"), step.qty, item,
-                step.npc or "a vendor", money(step.price), step.place and ("  " .. Style.Gray("(" .. step.place .. ")")) or "")
+            return string.format("%s %d x %s from %s for %s each  %s", Style.Action("vendorbuy"), step.qty, item,
+                step.npc or "a vendor", money(step.price),
+                Style.Gray("(" .. (step.place and (step.place .. ", ") or "") .. total .. ")"))
         end
         return string.format("%s %d x %s from a vendor for %s each  %s", Style.Action("vendorbuy"), step.qty, item,
-            money(step.price), Style.Gray("(trade goods vendors, or your profession's supplier)"))
+            money(step.price), Style.Gray("(" .. total .. "; trade goods vendors, or your profession's supplier)"))
     elseif step.type == "craft" then
         local notes = {}
         if step.makes and step.makes ~= step.qty then

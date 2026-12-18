@@ -740,7 +740,9 @@ local function figuresFor(step)
     if step.type == "buy" then
         return {
             { "MAX PRICE", money(step.price) },
-            { "PLANNED", step.avgBuy and (money(step.avgBuy) .. " each") or "-" },
+            -- The plan's total (the headline says each); what the listings ask once you open them.
+            check and check.ok and { "TOTAL (LIVE)", money(check.cost) }
+                or { "TOTAL", step.avgBuy and money(step.avgBuy * step.qty) or "-" },
             -- Until you open its listings (the message lines say how).
             { "UNDER MAX", check and (check.available .. " listed") or "-" },
         }
