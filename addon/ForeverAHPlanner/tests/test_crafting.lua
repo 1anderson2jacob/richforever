@@ -903,6 +903,59 @@ return function(t)
         t.eq(#path.learn, 1)
     end)
 
+    t.it("leveling buys no more of a reagent than the AH lists, and crafts the rest when it can", function()
+        -- 18 Dec 2026, the user: Dark Leather Gloves planned 57 Fine Leather Gloves with 2 listed.
+        -- Here: a leveling recipe (900032, yellow 60, gray 100) using a Base (900030), 5 listed at
+        -- 1s (dearer listings not counted), or made from two Peacebloom (60c each) by 900031.
+        local ns, data = t.fresh()
+        data.recipeSources, data.recipeItems = nil, {}
+        data.recipes["900031"] = { 900030, 1, { ["2447"] = 2 }, 171, 0, 0, 0, 0, 0, {} }
+        data.recipes["900032"] = { 0, 0, { ["900030"] = 1 }, 171, 60, 100, 0, 0, 0, {} }
+        listItem(data, "900030", 100)
+        data.houses["normal-alliance"].items["900030"][3] = 5
+        local function ctx(known, held)
+            return levelingCtx(ns, data, { known = known, trainers = {}, held = held })
+        end
+        local both = { [900031] = true, [900032] = true }
+        t.eq(ns.Leveling.Supply(ctx(both), "900030"), 5)
+        t.eq(ns.Leveling.Supply(ctx(both, { ["900030"] = { n = 3, b = 0, c = 7, bags = 3 } }), "900030"), 8,
+            "what you hold counts too")
+        local L = ns.Leveling
+        local path = L.Path(ctx(both), 171, 60, 80)
+        t.eq(#path.segments, 2, "bought while the listings last, then crafted")
+        local a, b = path.segments[1], path.segments[2]
+        t.eq({ a.spellId, a.from, a.to, b.spellId, b.from, b.to }, { 900032, 60, 63, 900032, 63, 80 })
+        t.truthy(path.reagents["900030"].units <= 5, "never more than listed: " .. path.reagents["900030"].units)
+        t.eq(path.reagents["900030"].units, a.casts)
+        t.eq(#path.crafts, 1)
+        local c = path.crafts[1]
+        t.eq({ c.key, c.spellId, c.casts, c.makes, c.at, c.forSpell }, { "900030", 900031, b.casts, 1, 63, 900032 })
+        t.eq(path.reagents["2447"].units, 2 * b.casts, "the Bases' Peacebloom bought with the rest")
+        t.eq(path.casts, a.casts + 2 * b.casts)
+        -- The plan: buy both, level to 63, make the Bases, level on with them.
+        local plan = ns.Plans.LevelPlan(path, "Level Alchemy to 80")
+        local kinds = {}
+        for _, s in ipairs(plan.steps) do
+            kinds[#kinds + 1] = s.type .. (s.key and (":" .. s.key) or "")
+        end
+        t.eq(kinds, { "travel", "buy:2447", "buy:900030", "level", "craft:900030", "level" })
+        local craft = plan.steps[5]
+        t.eq({ craft.spellId, craft.qty, craft.perCraft, craft.makes, craft.tool, craft.reagentFor, craft.reagents },
+            { 900031, b.casts, 1, b.casts, nil, 900032, { { itemId = 2447, need = 2 * b.casts, bought = 0 } } })
+        t.eq(craft.depends, { 4, 2, 3 }, "after the stretch to 63 and the buys")
+        t.eq(plan.steps[6].depends[1], 5, "levels on with them")
+        -- A scan that found none: every Base is crafted.
+        data.houses["normal-alliance"].items["900030"][3] = 0
+        path = L.Path(ctx(both), 171, 60, 80)
+        t.eq({ #path.segments, path.reagents["900030"], path.crafts[1].at }, { 1, nil, 60 })
+        -- None listed and no recipe for it: no way past 60.
+        t.eq({ L.Path(ctx({ [900032] = true }), 171, 60, 80) }, { nil, 60 })
+        -- Plenty listed: bought, nothing crafted (dearer to make).
+        data.houses["normal-alliance"].items["900030"][3] = 500
+        path = L.Path(ctx(both), 171, 60, 80)
+        t.eq({ #path.segments, #path.crafts }, { 1, 0 })
+    end)
+
     t.it("a craft must clear the minimum profit per step after risk", function()
         local ns, data = t.fresh()
         local c = ns.Candidates.EvaluateCraft(context(ns, data, { known = { [2330] = true } }), 2330, "own")

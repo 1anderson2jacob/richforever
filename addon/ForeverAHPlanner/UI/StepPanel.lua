@@ -609,6 +609,9 @@ local function messageLines(run, step, current)
         end
         if step.tool and step.toolFor then
             lines[#lines + 1] = string.format("A tool: %s needs it in your bags.", Style.RecipeName(step.toolFor))
+        elseif step.reagentFor then
+            lines[#lines + 1] = string.format("A reagent: leveling with %s uses them (too few on the AH, or dearer"
+                .. " there).", Style.RecipeName(step.reagentFor))
         end
         for _, l in ipairs(toolLines(step.spellId)) do
             lines[#lines + 1] = l

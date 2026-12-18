@@ -858,21 +858,25 @@ local function rankStepFor(r, buyIndex, after)
         place = named and r.zone or nil, named = named or nil }
 end
 
---- A Craft step making a tool leveling needs (a Leveling.Path `tools` entry, how == "craft"),
---- after `after` (the step learning its recipe, or the stretch before) and the reagent buys
---- (`needs`). One cast; its reagents were bought with the leveling reagents.
+--- A Craft step making a tool leveling needs (a Leveling.Path `tools` entry, how == "craft": one
+--- cast) or a reagent it crafts (a `crafts` entry: `casts` casts, `reagentFor` the recipe using
+--- it), after `after` (the step learning its recipe, or the stretch before) and the reagent buys
+--- (`needs`). Its reagents were bought with the leveling reagents.
 local function toolStepFor(t, needs, after)
     local depends = { after }
     for _, d in ipairs(needs) do
         depends[#depends + 1] = d
     end
+    local casts, makes = t.casts or 1, t.makes or 1
     local reagents = {}
     for key, u in pairs(t.reagents or {}) do
-        reagents[#reagents + 1] = { itemId = tonumber(key), need = u.units, bought = 0 }
+        reagents[#reagents + 1] = { itemId = tonumber(key), need = u.units * casts, bought = 0 }
     end
     table.sort(reagents, function(a, b) return a.itemId < b.itemId end)
-    return { type = "craft", where = "any", key = t.key, itemId = t.itemId, spellId = t.spellId, qty = 1, perCraft = 1,
-        makes = 1, reagents = reagents, gold = 0, tool = true, toolFor = t.forSpell, depends = depends }
+    local tool = not t.casts
+    return { type = "craft", where = "any", key = t.key, itemId = t.itemId, spellId = t.spellId, qty = casts,
+        perCraft = makes, makes = math.floor(casts * makes), reagents = reagents, gold = 0, tool = tool or nil,
+        toolFor = tool and t.forSpell or nil, reagentFor = not tool and t.forSpell or nil, depends = depends }
 end
 
 --- Level steps for `path` (Leveling.Path): one per stretch between recipes learned, tools made
@@ -892,6 +896,9 @@ local function addLevelSteps(add, path, buyOf, needs, after)
         if t.how == "craft" then
             events[#events + 1] = { at = t.at, tool = t, order = 1e9 + i } -- after every recipe (spell ids < 1e9)
         end
+    end
+    for i, c in ipairs(path.crafts or {}) do
+        events[#events + 1] = { at = c.at, tool = c, order = 2e9 + i } -- crafted reagents last, after tools
     end
     table.sort(events, function(a, b)
         if a.at ~= b.at then
@@ -1405,7 +1412,8 @@ function Plans.Leveling(env)
             if path then
                 line.text = string.format("to %d: about %d casts, %s %s%s%s", to, path.casts,
                     path.cost >= 0 and "costs" or "makes", money(math.abs(path.cost)), Plans.RankNote(path),
-                    short and string.format(" (no recipe you know or have seen gives a point past %d)", short) or "")
+                    short and string.format(" (no recipe you know or have seen gives a point past %d, or your AH"
+                        .. " lists too few of their reagents)", short) or "")
                 firstLine = firstLine or line
             else
                 line.text = string.format("no recipe you know or have seen gives a point at %d", stuck)

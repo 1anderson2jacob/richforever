@@ -1121,8 +1121,9 @@ local function levelCommand(arg)
     end
     local path, stuck = ns.Leveling.Path(ctx, sl, rank, target)
     if not path then
-        Compat.Print(string.format("No recipe you know or have seen can give %s points at %d. Visit its trainer"
-            .. " (with 'Unavailable' ticked) so the addon knows what it teaches.", prof.name, stuck))
+        Compat.Print(string.format("No recipe you know or have seen can give %s points at %d, or your AH lists too"
+            .. " few of their reagents. Visit its trainer (with 'Unavailable' ticked) so the addon knows what it"
+            .. " teaches.", prof.name, stuck))
         return
     end
     local money = DataFile.FormatMoneyShort
@@ -1141,6 +1142,10 @@ local function levelCommand(arg)
         Compat.Print(string.format("  at %d: %s %s (a tool for %s, %s)", t.at, t.how == "craft" and "craft" or "buy",
             ns.Style.ItemText(t.itemId), ns.Style.RecipeName(t.forSpell), t.how == "vendor" and "from a vendor"
             or t.how == "ah" and "on the AH" or "its reagents bought"))
+    end
+    for _, c in ipairs(path.crafts or {}) do
+        Compat.Print(string.format("  at %d: craft %d x %s (a reagent for %s; its reagents bought)", c.at,
+            math.floor(c.casts * c.makes), ns.Style.ItemText(c.itemId), ns.Style.RecipeName(c.forSpell)))
     end
     for _, r in ipairs(path.ranks or {}) do
         Compat.Print(string.format("  at %d: %s, %s", r.at, ns.Ranks.HowText(r, prof.name, r.itemId
