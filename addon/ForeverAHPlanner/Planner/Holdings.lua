@@ -13,6 +13,10 @@ ns.Holdings = Holdings
 -- consumables, never gear, recipes, containers or quest items. Enum.ItemClass: 0 Consumable,
 -- 3 Gem, 5 Reagent, 7 Tradegoods. Soulbound units never count.
 Holdings.SELLABLE_CLASSES = { [0] = true, [3] = true, [5] = true, [7] = true }
+-- Gear plans may sell too when a recipe makes it (the user, 18 Dec 2026: Red Linen Vests left from
+-- leveling were in no plan, though leveling counted their resale). Gear you found stays yours.
+-- Enum.ItemClass: 2 Weapon, 4 Armor.
+Holdings.CRAFTED_GEAR_CLASSES = { [2] = true, [4] = true }
 
 -- Where held items are, in the order /fahp held lists them.
 Holdings.PLACES = { "bags", "bank", "mail", "warband" }
@@ -115,12 +119,40 @@ function Holdings.ToolItems(data)
     return list
 end
 
---- Units of a held entry that plans may sell as they are: unbound trade goods and consumables.
-function Holdings.Sellable(e)
-    if not (e and e.c and Holdings.SELLABLE_CLASSES[e.c]) then
+--- Units of a held entry that plans may sell as they are: unbound trade goods and consumables,
+--- and unbound weapons and armor when `crafted` (a recipe makes the item: Holdings.Crafted).
+function Holdings.Sellable(e, crafted)
+    if not (e and e.c and (Holdings.SELLABLE_CLASSES[e.c] or (crafted and Holdings.CRAFTED_GEAR_CLASSES[e.c]))) then
         return 0
     end
     return math.max(0, e.n - (e.b or 0))
+end
+
+local craftedOf = setmetatable({}, { __mode = "k" }) -- data file -> { [itemId] = true }
+
+--- Whether a recipe in data file `data` makes the item of `key` ("id" or "id:bonus").
+function Holdings.Crafted(data, key)
+    if not (data and data.recipes) then
+        return false
+    end
+    local index = craftedOf[data]
+    if not index then
+        index = {}
+        local at
+        for i, name in ipairs(data.recipeFields or {}) do
+            if name == "item" then
+                at = i
+            end
+        end
+        for _, row in pairs(at and data.recipes or {}) do
+            local item = row[at]
+            if item and item > 0 then
+                index[item] = true
+            end
+        end
+        craftedOf[data] = index
+    end
+    return index[tonumber(string.match(key, "^(%d+)"))] == true
 end
 
 --- Totals of a place's items: kinds, units.
@@ -169,11 +201,12 @@ end
 
 --- Held items worth selling as they are, most valuable first: { key, units, value (per unit),
 --- total, e }, valued at the house's market value (Market.View's `value`; 0 when it has no
---- market). Also returns the number of kinds held that plans won't sell as they are.
-function Holdings.ForSale(held, fields, house)
+--- market). Also returns the number of kinds held that plans won't sell as they are. `data`
+--- (the data file) lets crafted gear count (Holdings.Sellable).
+function Holdings.ForSale(held, fields, house, data)
     local list, other = {}, 0
     for key, e in pairs(held) do
-        local units = Holdings.Sellable(e)
+        local units = Holdings.Sellable(e, Holdings.Crafted(data, key))
         if units > 0 then
             local view = ns.Market.View(fields, house, key)
             local value = view and view.value or 0

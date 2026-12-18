@@ -75,6 +75,26 @@ return function(t)
         t.eq(H.Sellable({ n = 1, b = 0 }), 0, "unknown class")
     end)
 
+    t.it("sells unbound gear a recipe makes (leveling leftovers), never gear you found", function()
+        local ns, data = t.fresh()
+        local H = ns.Holdings
+        t.eq(H.Sellable({ n = 3, b = 0, c = 4 }, true), 3, "crafted armor")
+        t.eq(H.Sellable({ n = 3, b = 1, c = 2 }, true), 2, "crafted weapons; soulbound units don't count")
+        t.eq(H.Sellable({ n = 1, b = 0, c = 9 }, true), 0, "a recipe item still isn't sold")
+        -- A made-up Tailoring recipe making a vest (900041).
+        data.recipes["900040"] = { 900041, 1, { ["2589"] = 3 }, 197, 70, 110, 0, 0, 0, {} }
+        t.eq({ H.Crafted(data, "900041"), H.Crafted(data, "900041:1234.5"), H.Crafted(data, "15226"),
+            H.Crafted(nil, "900041") }, { true, true, false, false })
+        local held = H.Merge({ bags = { at = 1, items = H.Tally({
+            slot(900041, 4, { class = 4 }), -- the vests: sold
+            slot(15226, 1, { class = 4 }), -- a green you found: kept
+        }) } })
+        local list, other = H.ForSale(held, ns.DataFile.FieldIndex(data), data.houses["normal-alliance"], data)
+        t.eq({ #list, list[1].key, list[1].units, other }, { 1, "900041", 4, 1 })
+        local ctx = ns.Candidates.Context(data, data.houses["normal-alliance"], nil, 7, { held = held })
+        t.eq({ ctx.pool["900041"].sell, ctx.pool["15226"].sell }, { 4, 0 })
+    end)
+
     t.it("lists what you could sell, most valuable first, valued at the house's market value", function()
         local ns, data = t.fresh()
         local H = ns.Holdings

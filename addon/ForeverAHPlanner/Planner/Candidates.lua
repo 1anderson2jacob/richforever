@@ -112,7 +112,7 @@ function Candidates.Context(data, own, neutral, days, opts)
         local reserved = opts.reserve and opts.reserve[key] or 0
         local all = math.max(0, e.n - reserved)
         if all > 0 then
-            pool[key] = { all = all, sell = math.max(0, math.min(all, ns.Holdings.Sellable(e) - reserved)) }
+            pool[key] = { all = all, sell = math.max(0, math.min(all, ns.Holdings.Sellable(e, ns.Holdings.Crafted(data, key)) - reserved)) }
         end
     end
     return {

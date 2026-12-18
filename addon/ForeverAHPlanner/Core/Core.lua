@@ -294,7 +294,7 @@ local function holdingsLines(own)
     end
     lines[#lines + 1] = "Held: " .. table.concat(parts, "; ") .. "."
     if own and data then
-        local forSale = H.ForSale(H.Merge(s, ForeverAHPlannerDB.warband), DataFile.FieldIndex(data), own)
+        local forSale = H.ForSale(H.Merge(s, ForeverAHPlannerDB.warband), DataFile.FieldIndex(data), own, data)
         local total = 0
         for _, f in ipairs(forSale) do
             total = total + f.total
@@ -350,14 +350,14 @@ local function holdingsLines(own)
     return lines
 end
 
---- /fahp held [text]: trade goods and consumables you hold (bags, bank, mailbox), most
+--- /fahp held [text]: trade goods, consumables and crafted gear you hold (bags, bank, mailbox), most
 --- valuable first, with where they are; `text` filters by name.
 local function printHeld(filter)
     local H, s = ns.Holdings, charState()
     local own = plannedHouses()
     local data = FAHP_Data
     local fields = data and data.itemFields and DataFile.FieldIndex(data) or {}
-    local list, other = H.ForSale(H.Merge(s, ForeverAHPlannerDB.warband), fields, own)
+    local list, other = H.ForSale(H.Merge(s, ForeverAHPlannerDB.warband), fields, own, data)
     filter = filter ~= "" and string.lower(filter) or nil
     local shown = 0
     for _, f in ipairs(list) do
