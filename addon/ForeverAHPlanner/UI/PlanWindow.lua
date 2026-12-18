@@ -323,7 +323,7 @@ end
 
 --- The rows to draw: `fixed` ones above the scrolling list, then one per step (trip steps, "Go to
 --- ...", span the row). Fixed: the Leveling tab's professions (click one to plan it), those that
---- can level before those that can't (under their own heading), and the steps' heading; only the
+--- can level before those that can't (under their own heading); only the
 --- steps scroll (the user, 6 Dec 2026). Other tabs have no fixed rows.
 local function rowsFor(steps, professions)
     local fixed, rows = {}, {}
@@ -341,9 +341,8 @@ local function rowsFor(steps, professions)
             fixed[#fixed + 1] = { profession = line }
         end
     end
-    if professions and #professions > 0 and #steps > 0 then
-        fixed[#fixed + 1] = { heading = "The way there" }
-    end
+    -- No heading over the steps: the column labels start them (the user, 18 Dec 2026, removed "The way
+    -- there").
     local later = false
     for _, s in ipairs(steps) do
         if s.later and not later then

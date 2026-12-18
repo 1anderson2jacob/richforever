@@ -2745,13 +2745,14 @@ return function(t)
             end
         end
         t.eq(order, { "Alchemy", "Cooking", "heading", "Engineering" })
-        -- The professions and the steps' heading stay put; only the steps scroll (the user, 6 Dec 2026).
+        -- The professions stay put; only the steps scroll (the user, 6 Dec 2026). No heading over the
+        -- steps (18 Dec 2026).
         local window = find("Frame", function(f) return f.name == "ForeverAHPlannerPlans" end)
         local function scrolls(r)
             return r.row.parent.parent ~= window and r.row.parent.parent.kind == "ScrollFrame"
         end
         t.truthy(not scrolls(rowWith(planRows(), "Alchemy 60 / 90")), "a profession is fixed")
-        t.truthy(not scrolls(rowWith(planRows(), "THE WAY THERE")), "the steps' heading is fixed")
+        t.eq(rowWith(planRows(), "THE WAY THERE"), nil, "no heading over the steps")
         t.truthy(scrolls(rowWith(planRows(), "Level Alchemy 60 to 90")), "a step scrolls")
         click("Quickest")
         for _, r in ipairs(planRows()) do
