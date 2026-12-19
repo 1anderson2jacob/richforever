@@ -2661,6 +2661,45 @@ return function(t)
         input.scripts.OnEnterPressed(input)
         t.eq(ForeverAHPlannerDB.settings.levelTarget, 80)
         t.truthy(rowWith(planRows(), "Alchemy 60 / 150: to 80"), "replanned to 80")
+        -- At or below the skill you have (60) becomes the next point up; 0 (the maximum) stays.
+        input:SetFocus()
+        input:SetText("10")
+        input.scripts.OnEnterPressed(input)
+        t.eq(ForeverAHPlannerDB.settings.levelTarget, 61, "10 is below Alchemy's 60: 61")
+        t.eq(input.text, "61")
+        t.truthy(chatHas(chat, "levelto set to 61 skill %(Alchemy is at 60 already%)"), chat[#chat])
+        ns.SetSetting("levelto", 60)
+        t.eq(ForeverAHPlannerDB.settings.levelTarget, 61, "the skill you have: 61 too")
+        ns.SetSetting("levelto", 0)
+        t.eq(ForeverAHPlannerDB.settings.levelTarget, 0, "0 is the maximum")
+        t.eq(ns.SetSetting("levelto", 80), true)
+        -- Saved on another character for a profession this one lacks (the settings are
+        -- account-wide): the tab shows Alchemy, the box its planned skill, and 1 is refused.
+        ForeverAHPlannerDB.settings.levelSkillLine, ForeverAHPlannerDB.settings.levelTarget = 197, 1
+        ns.PlanWindow.Refresh()
+        t.truthy(rowWith(planRows(), "Alchemy 60 / 150: to 95"), "Alchemy planned as far as it goes")
+        t.eq(input.text, "95", "the box shows the skill planned to, not the 1 saved for Tailoring")
+        ns.SetSetting("levelto", 1)
+        t.eq(ForeverAHPlannerDB.settings.levelTarget, 61, "1 is below Alchemy's 60: 61")
+        t.eq(ns.SetSetting("levelto", 80), true)
+        t.eq(ForeverAHPlannerDB.settings.levelSkillLine, 171, "the target is for the profession shown")
+        ns.PlanWindow.Refresh()
+        t.truthy(rowWith(planRows(), "Alchemy 60 / 150: to 80"), "and the plans use it")
+        -- While the plans rebuild with a new target, the box keeps it (not the last plans' 80).
+        local timer = C_Timer
+        queuedTimers()
+        ns.SLICE_MS = -1 -- every pause gives the frame back
+        input:SetFocus()
+        input:SetText("85")
+        input.scripts.OnEnterPressed(input)
+        t.eq(ns.PlansBuilding(), true, "still building")
+        t.eq(input.text, "85", "the number entered, while they build")
+        flush()
+        ns.SLICE_MS, C_Timer = 8, timer
+        t.eq(input.text, "85")
+        t.truthy(rowWith(planRows(), "Alchemy 60 / 150: to 85"), "built to 85")
+        ns.PlanWindow.Refresh(true)
+        t.eq(input.text, "85", "a later replan shows the planned skill again")
         SlashCmdList.FOREVERAHPLANNER("level alchemy 90 follow")
         local run = ns.CharState().run
         t.eq(run.kind, "level")

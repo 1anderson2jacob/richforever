@@ -1029,6 +1029,26 @@ function ns.GetSetting(name)
     return ForeverAHPlannerDB.settings[def.key] / def.scale, def
 end
 
+--- The profession the Leveling tab shows (the one the last plans picked: settings.levelSkillLine
+--- is account-wide, so it may name one this character doesn't have) and its name, skill now and
+--- skill line; nil when none is known.
+local function levelingProfession()
+    local plan = lastResult and lastResult.plans and lastResult.plans.level
+    local sl = plan and plan.skillLine or ForeverAHPlannerDB.settings.levelSkillLine
+    if (sl or 0) == 0 then
+        return nil
+    end
+    local state = charState()
+    local rank = ns.Holdings.ProfessionRanks(state)[sl]
+    local name = "the profession"
+    for _, p in ipairs(state.professions and state.professions.list or {}) do
+        if tonumber(p.skillLine) == sl then
+            name = p.name
+        end
+    end
+    return name, rank, sl
+end
+
 --- Set a plan input (target, window, session, travel, ...) in its unit. Returns ok and a
 --- message to show.
 function ns.SetSetting(name, n)
@@ -1038,8 +1058,18 @@ function ns.SetSetting(name, n)
     elseif n < def.min or n > def.max then
         return false, string.format("%s must be between %s and %s %s.", name, def.min, def.max, def.unit)
     end
+    local note = ""
+    if name == "levelto" then
+        local prof, rank, sl = levelingProfession()
+        if n ~= 0 and rank and n <= rank then
+            -- At or below the skill you have: the next point up (0 still means its maximum).
+            n, note = math.min(rank + 1, def.max), string.format(" (%s is at %d already)", prof, rank)
+        end
+        -- The target is for the profession shown: the plans apply it to that one only.
+        ForeverAHPlannerDB.settings.levelSkillLine = sl or ForeverAHPlannerDB.settings.levelSkillLine
+    end
     ForeverAHPlannerDB.settings[def.key] = math.floor(n * def.scale + 0.5)
-    return true, string.format("%s set to %s %s.", name, n, def.unit)
+    return true, string.format("%s set to %s %s%s.", name, n, def.unit, note)
 end
 
 --- /fahp skillups [reset]: the skill-up formula's predicted chance against what your crafting

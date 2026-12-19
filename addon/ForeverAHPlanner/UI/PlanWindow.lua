@@ -772,6 +772,10 @@ local function markTabs()
     end
 end
 
+-- A "Level to" value you entered, shown in the box until the plans built with it are in (the
+-- last plans' target would put the old number back while they build).
+local enteredTarget
+
 --- Draw the plan the selected tab shows, from `result`.
 local function drawPlan()
     markTabs()
@@ -789,8 +793,10 @@ local function drawPlan()
     local plan = result.plans and result.plans[selected]
     if not frame.input:HasFocus() then -- don't overwrite what you're typing
         local value = ns.GetSetting(input.setting)
-        if selected == "level" and value == 0 then
-            value = plan and plan.target or 0 -- 0 means "its maximum": show the skill planned to
+        if selected == "level" then
+            -- The skill planned to: 0 means "its maximum", and a target saved for another
+            -- profession (the setting is account-wide) or below the skill now isn't used.
+            value = enteredTarget or plan and plan.target or value
         end
         frame.input:SetText(tostring(value))
     end
@@ -985,6 +991,11 @@ local function applyInput()
     local ok, message = ns.SetSetting(setting, typed)
     if not ok then
         Compat.Print(message)
+    elseif setting == "levelto" then
+        enteredTarget = ns.GetSetting(setting) -- raised to the next point when at or below your skill
+        if enteredTarget ~= typed then
+            ns.Notice(message)
+        end
     end
 end
 
@@ -1493,7 +1504,7 @@ function PlanWindow.Refresh(force)
     nameRetries = 0
     local t0 = Compat.Clock()
     ns.BuildPlansSliced(force, function(r, slices)
-        result = r
+        result, enteredTarget = r, nil
         local t1 = Compat.Clock()
         render()
         if ns.debug then -- where a Replan's time goes (6 Dec 2026: it held the game about 0.5 s)
