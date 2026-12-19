@@ -1484,6 +1484,7 @@ local function create()
         self:UnregisterEvent("GET_ITEM_INFO_RECEIVED")
     end)
     f:SetScript("OnEvent", renderSoon)
+    Style.PlainBackground(f)
     Style.SetBackgroundOpacity(f, ns.GetOpacity("planopacity"))
     f:Hide()
     return f

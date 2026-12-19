@@ -1571,6 +1571,7 @@ local function create()
     end)
     Style.Tooltip(f.skip, "Skip", "Skip the step shown and the steps that depend on it (posting what you"
         .. " skipped buying). A skipped buy stays out of new plans until newer data loads.")
+    Style.PlainBackground(f)
     Style.SetBackgroundOpacity(f, ns.GetOpacity("stepopacity"))
     f:Hide()
     return f

@@ -189,6 +189,19 @@ end
 -- streaks and the marble inset. The borders, text and buttons are left solid.
 local BACKGROUNDS = { "Bg", "TitleBg", "TopTileStreaks", "InsetBg" }
 
+--- Replace a BasicFrameTemplateWithInset window's textured backgrounds (the rock behind it all
+--- and the marble inset) with a flat dark fill, so text over them reads evenly. Both go: below
+--- full opacity the rock shows through the inset. The opacity setting still fades them
+--- (SetAlpha, not the color's alpha).
+function Style.PlainBackground(f)
+    for _, key in ipairs({ "Bg", "InsetBg" }) do
+        local tex = f[key]
+        if type(tex) == "table" and tex.SetColorTexture then
+            tex:SetColorTexture(0.07, 0.07, 0.08, 1)
+        end
+    end
+end
+
 --- Fade a window's background to `percent` opacity (the Settings tab's opacity sliders).
 function Style.SetBackgroundOpacity(f, percent)
     for _, key in ipairs(BACKGROUNDS) do
