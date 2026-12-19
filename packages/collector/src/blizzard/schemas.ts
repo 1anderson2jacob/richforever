@@ -107,7 +107,12 @@ export const recipeApiSchema = z.looseObject({
   /** Absent for recipes that make no item (most enchants). */
   crafted_item: ref.optional(),
   crafted_quantity: craftedQuantity.optional(),
-  reagents: z.array(z.looseObject({ reagent: ref, quantity: z.number().int().positive() })).default([]),
+  /**
+   * A quantity of 0 is a slot the game doesn't ask for: 30 Forever Tailoring recipes (Silky Gown
+   * 55462, the Nether cuffs and shoulders, ...) list an enchanting essence at 0 in the API and the
+   * client tables alike, and the game shows no such reagent (18 Dec 2026). toStored drops them.
+   */
+  reagents: z.array(z.looseObject({ reagent: ref, quantity: z.number().int().nonnegative() })).default([]),
 });
 export type RecipeApi = z.infer<typeof recipeApiSchema>;
 

@@ -23,7 +23,7 @@ import type { House } from '../blizzard/houses';
 import type { Region } from '../blizzard/client';
 import type { DB } from '../db/db';
 import { deriveHouse } from '../metrics/derive';
-import { NO_VENDOR_VALUE } from '../static/items';
+import { noVendorValue } from '../static/client-tables';
 import { publishedRecipeItems } from '../static/recipe-items';
 import { publishedRecipeSources, sourcesCredit } from '../static/recipe-sources';
 import { publishedRecipes } from '../static/recipes';
@@ -92,13 +92,16 @@ export function buildDataFile(db: DB, houses: House[], opts: BuildOptions): Data
     for (const k of Object.keys(m.items)) itemIds.add(Number.parseInt(k, 10));
   }
 
+  // Items a vendor won't buy ("No sell price" in game) per the client tables: Blizzard's API still
+  // gives them a sell_price (Blinding Powder 1s 25c, enchanting dusts and shards 1c).
+  const noVendor = noVendorValue(db);
   const rows = db.prepare('SELECT item_id, vendor_sell, vendor_buy, stackable FROM static_item WHERE unknown = 0').all() as {
     item_id: number; vendor_sell: number; vendor_buy: number; stackable: number;
   }[];
   for (const r of rows.sort((a, b) => a.item_id - b.item_id)) {
     if (!itemIds.has(r.item_id)) continue;
     const s: StaticItem = {
-      vendorSell: NO_VENDOR_VALUE.has(r.item_id) ? 0 : r.vendor_sell,
+      vendorSell: noVendor.has(r.item_id) ? 0 : r.vendor_sell,
       vendorBuy: VENDOR_ITEMS.has(r.item_id) ? r.vendor_buy : 0,
       stackable: r.stackable === 1,
     };

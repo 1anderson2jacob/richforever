@@ -28,6 +28,7 @@ import type { Logger } from './log';
 import { runBacktest } from './metrics/backtest';
 import { flags, loadReports, saveReport } from './metrics/backtest-report';
 import { buildDataFile, selectPublishHouses, writeOutputs } from './publish/build';
+import { clientTablesStatus, refreshClientTables, type ClientTablesStatus } from './static/client-tables';
 import { ensureStaticItems } from './static/items';
 import { refreshRecipeItems } from './static/recipe-items';
 import { refreshSources, sourcesStatus, type SourcesStatus } from './static/recipe-sources';
@@ -44,6 +45,9 @@ const RECIPE_RETRY_SECONDS = DAY;
 /** Recipe sources (AKForeverRecipes) change often: checked daily, a failed check retried in 6 h. */
 const SOURCES_CHECK_SECONDS = DAY;
 const SOURCES_RETRY_SECONDS = 6 * 3600;
+/** Client tables (wago.tools): Forever ships a build or two a week; checked daily, a failed check retried in 6 h. */
+const CLIENT_TABLES_CHECK_SECONDS = DAY;
+const CLIENT_TABLES_RETRY_SECONDS = 6 * 3600;
 
 export type CollectorConfig = Pick<
   Config,
@@ -60,6 +64,7 @@ export type CollectorConfig = Pick<
   | 'BACKUP_KEEP'
   | 'BACKTEST_DAYS'
   | 'SOURCES_REPO'
+  | 'WAGO_PRODUCT'
 >;
 
 export interface Status {
@@ -74,6 +79,8 @@ export interface Status {
   feedErrors: Record<string, string>;
   /** The recipe sources in use, and a newer version held back by the review (doesn't halt publishing). */
   recipeSources: SourcesStatus;
+  /** The client-table build in use, and a newer one held back by the review (doesn't halt publishing). */
+  clientTables: ClientTablesStatus;
 }
 
 export interface CollectorDeps {
@@ -83,7 +90,7 @@ export interface CollectorDeps {
   log: Logger;
   /** Unix seconds. */
   now?: () => number;
-  /** For the recipe sources' GitHub downloads (tests pass a fake). */
+  /** For the recipe sources' GitHub and the client tables' wago.tools downloads (tests pass a fake). */
   fetch?: typeof fetch;
 }
 
@@ -115,6 +122,7 @@ export class Collector {
       halted: null,
       feedErrors: {},
       recipeSources: sourcesStatus(deps.db),
+      clientTables: clientTablesStatus(deps.db),
     };
   }
 
@@ -296,6 +304,7 @@ export class Collector {
       });
       await timed('recipes', async () => {
         await this.maybeRefreshRecipes(now);
+        await this.maybeRefreshClientTables(now);
         await this.maybeRefreshRecipeItems(now);
         await this.maybeRefreshSources(now);
       });
@@ -363,6 +372,31 @@ export class Collector {
     } catch (e) {
       this.log.error('recipe item refresh failed; keeping the stored ones, retrying in a day', { err: e as Error });
     }
+  }
+
+  /**
+   * Daily client-table check (static/client-tables.ts): a newer live game build on wago.tools is
+   * downloaded and reviewed against the API's recipes, then adopted or held back. Held back on
+   * reagents, the API's recipes may be the stale side (they refresh weekly), so they are refetched
+   * on the next poll and the build reviewed again the next day. A failure keeps the snapshot in
+   * use and retries in 6 h; nothing here halts price publishing.
+   */
+  async maybeRefreshClientTables(now: number): Promise<void> {
+    if (!this.cfg.WAGO_PRODUCT) return;
+    const last = Number(getMeta(this.db, 'client_tables_checked_at') ?? 0);
+    const tried = Number(getMeta(this.db, 'client_tables_attempted_at') ?? 0);
+    if (now - last < CLIENT_TABLES_CHECK_SECONDS || now - tried < CLIENT_TABLES_RETRY_SECONDS) return;
+    setMeta(this.db, 'client_tables_attempted_at', String(now));
+    try {
+      const r = await refreshClientTables(this.db, this.deps.fetch ?? globalThis.fetch, this.cfg.WAGO_PRODUCT, now, this.log);
+      if (r === 'held' && this.status.clientTables.held?.build !== clientTablesStatus(this.db).held?.build) {
+        setMeta(this.db, 'recipes_fetched_at', '0'); // once per held build: maybe the API side is stale
+      }
+      if (r !== 'waiting') setMeta(this.db, 'client_tables_checked_at', String(now));
+    } catch (e) {
+      this.log.error('client table check failed; keeping the snapshot in use, retrying in 6 h', { err: e as Error });
+    }
+    this.status.clientTables = clientTablesStatus(this.db);
   }
 
   /**

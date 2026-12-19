@@ -111,9 +111,11 @@ export class FakeApi {
 
   /** Recipe responses by id, shaped like the real ones (verified 2 Dec 2026). */
   recipes = new Map<number, unknown>([
-    // Transmute: Arcanite (spell 17187 in the client-table snapshot)
+    // Transmute: Arcanite (spell 17187 in the client-table snapshot). The essence at quantity 0 is
+    // how Forever lists a slot the game doesn't ask for (Silky Gown, 18 Dec 2026): never published.
     [9840, { id: 9840, name: 'Transmute: Arcanite', crafted_item: { id: 12360, name: 'Arcanite Bar' }, crafted_quantity: { value: 1 },
-      reagents: [{ reagent: { id: 12359, name: 'Thorium Bar' }, quantity: 1 }, { reagent: { id: 12363, name: 'Arcane Crystal' }, quantity: 1 }] }],
+      reagents: [{ reagent: { id: 12359, name: 'Thorium Bar' }, quantity: 1 }, { reagent: { id: 12363, name: 'Arcane Crystal' }, quantity: 1 },
+        { reagent: { id: 11082, name: 'Greater Astral Essence' }, quantity: 0 }] }],
     // Coarse Dynamite: a min/max quantity
     [2427, { id: 2427, name: 'Coarse Dynamite', crafted_item: { id: 4365 }, crafted_quantity: { minimum: 1, maximum: 4 },
       reagents: [{ reagent: { id: 4364 }, quantity: 3 }, { reagent: { id: 2589 }, quantity: 1 }] }],

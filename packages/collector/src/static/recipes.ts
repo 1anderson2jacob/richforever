@@ -1,7 +1,7 @@
 // Profession recipes: reagents and output from the Blizzard static API (stored in SQLite and
-// refreshed weekly), joined at publish time with a committed snapshot of Forever's client tables
-// (wowf-recipes.json, see scripts/snapshot-wago.ts) for spell ids, skill thresholds, cooldowns and
-// workstations.
+// refreshed weekly), joined at publish time with the snapshot of Forever's client tables in use
+// (client-tables.ts, kept current from wago.tools) for spell ids, skill thresholds, cooldowns,
+// workstations and tools.
 
 import { RECIPE_FIELDS, type Recipe } from '@fahp/shared';
 import type { BlizzardClient } from '../blizzard/client';
@@ -15,14 +15,9 @@ import {
 } from '../blizzard/schemas';
 import type { DB } from '../db/db';
 import type { Logger } from '../log';
-import snapshot from './wowf-recipes.json' with { type: 'json' };
+import { clientSnapshot } from './client-tables';
 
 const CONCURRENCY = 8;
-
-/** recipe id -> [spellId, skillLine, yellow, gray, cooldownSeconds, cooldownCategory, station, tools] */
-type SnapshotRow = [number, number, number, number, number, number, number, number[][]];
-const SNAPSHOT = snapshot.recipes as unknown as Record<string, SnapshotRow>;
-export const SNAPSHOT_BUILD = snapshot.build;
 
 interface StoredRecipe {
   id: number;
@@ -38,7 +33,10 @@ function toStored(professionId: number, r: RecipeApi): StoredRecipe {
   let qty = 0;
   if (r.crafted_item && cq) qty = typeof cq.value === 'number' ? cq.value : (Number(cq.minimum) + Number(cq.maximum)) / 2;
   const reagents: Record<string, number> = {};
-  for (const g of r.reagents) reagents[String(g.reagent.id)] = (reagents[String(g.reagent.id)] ?? 0) + g.quantity;
+  for (const g of r.reagents) {
+    if (g.quantity === 0) continue; // listed, but the game doesn't ask for it (see recipeApiSchema)
+    reagents[String(g.reagent.id)] = (reagents[String(g.reagent.id)] ?? 0) + g.quantity;
+  }
   return { id: r.id, professionId, name: localizedText(r.name), itemId: r.crafted_item?.id ?? 0, qty, reagents };
 }
 
@@ -77,9 +75,11 @@ export async function refreshRecipes(db: DB, client: BlizzardClient, now: number
     db.prepare('DELETE FROM recipe').run();
     for (const r of out) ins.run(r.id, r.professionId, r.name, r.itemId, r.qty, JSON.stringify(r.reagents), now);
   })();
-  const unmatched = out.filter((r) => !SNAPSHOT[String(r.id)]).map((r) => `${r.id} ${r.name}`);
-  log.info('recipes refreshed', { recipes: out.length, snapshotBuild: SNAPSHOT_BUILD });
-  // Expected: 1 ("Smelt Copper (Test)"). More means the game changed; re-run snapshot:wago.
+  const snapshot = clientSnapshot(db);
+  const unmatched = out.filter((r) => !snapshot.recipes[String(r.id)]).map((r) => `${r.id} ${r.name}`);
+  log.info('recipes refreshed', { recipes: out.length, clientBuild: snapshot.build });
+  // Expected: 1 ("Smelt Copper (Test)"). More means the client tables lag the API; the daily
+  // client-table check adopts the next build that covers them.
   if (unmatched.length > 1) log.warn('recipes missing from the client-table snapshot; they are not published', { unmatched: unmatched.slice(0, 20), count: unmatched.length });
   return out.length;
 }
@@ -87,7 +87,7 @@ export async function refreshRecipes(db: DB, client: BlizzardClient, now: number
 /**
  * The data file's `recipes` map, keyed by the spell id the game client uses (RECIPE_FIELDS).
  * Recipes missing from the client-table snapshot are left out: without a spell id the addon
- * can't match them to what a character knows. A new game build needs a new snapshot.
+ * can't match them to what a character knows.
  * Two spells are taught by two identical recipes in different professions (Synthetic Gordok
  * Ogre Suit: Tailoring and Leatherworking); the lower recipe id wins.
  */
@@ -95,9 +95,10 @@ export function publishedRecipes(db: DB): Record<string, Recipe> {
   const rows = db.prepare('SELECT id, item_id, qty, reagents FROM recipe ORDER BY id').all() as {
     id: number; item_id: number; qty: number; reagents: string;
   }[];
+  const snapshot = clientSnapshot(db).recipes;
   const recipes: Record<string, Recipe> = {};
   for (const r of rows) {
-    const s = SNAPSHOT[String(r.id)];
+    const s = snapshot[String(r.id)];
     if (!s) continue;
     const [spell, skillLine, yellow, gray, cooldown, cdCategory, station, tools] = s;
     if (recipes[String(spell)]) continue;

@@ -16,6 +16,7 @@ let base: string;
 const status: Status = {
   startedAt: 0, lastPollAt: 100, lastPollUpdatedFeeds: 2, lastPublishAt: 1000, lastPublishBytes: 10, halted: null, feedErrors: {},
   recipeSources: { commit: null, acceptedAt: null, checkedAt: null, held: null },
+  clientTables: { build: '1.60.1.71542', held: null },
 };
 
 beforeAll(async () => {

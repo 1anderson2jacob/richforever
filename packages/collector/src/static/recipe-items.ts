@@ -9,10 +9,7 @@ import { ApiError } from '../blizzard/client';
 import { itemSearchSchema, recipeItemApiSchema } from '../blizzard/schemas';
 import type { DB } from '../db/db';
 import type { Logger } from '../log';
-import snapshot from './wowf-recipes.json' with { type: 'json' };
-
-/** Recipe item id -> the recipe spell it teaches, from the client tables (snapshot-wago.ts). */
-const SNAPSHOT_ITEMS = (snapshot as unknown as { recipeItems: Record<string, number> }).recipeItems;
+import { clientSnapshot } from './client-tables';
 
 const RECIPE_CLASS = 9;
 /** The search returns at most this many results per query; a full range is split in two. */
@@ -56,7 +53,8 @@ export async function refreshRecipeItems(
   const ns = { namespace: client.staticNs, locale: 'en_US' };
   const all = await recipeItemIds(client, searchCap);
   const known = new Set((db.prepare('SELECT item_id FROM recipe_item').all() as { item_id: number }[]).map((r) => r.item_id));
-  const todo = all.filter((id) => !known.has(id) && SNAPSHOT_ITEMS[String(id)]);
+  const taught = clientSnapshot(db).recipeItems;
+  const todo = all.filter((id) => !known.has(id) && taught[String(id)]);
   const ins = db.prepare(
     'INSERT OR REPLACE INTO recipe_item (item_id, spell_id, profession_id, skill_level, fetched_at) VALUES (?, ?, ?, ?, ?)',
   );
@@ -99,9 +97,10 @@ export function publishedRecipeItems(db: DB, recipes: Record<string, unknown>): 
   const rows = db.prepare('SELECT item_id, spell_id, skill_level FROM recipe_item WHERE profession_id > 0 ORDER BY item_id').all() as {
     item_id: number; spell_id: number; skill_level: number;
   }[];
+  const taught = clientSnapshot(db).recipeItems;
   const out: Record<string, [number, number]> = {};
   for (const r of rows) {
-    const spell = r.spell_id || SNAPSHOT_ITEMS[String(r.item_id)] || 0;
+    const spell = r.spell_id || taught[String(r.item_id)] || 0;
     if (spell && recipes[String(spell)]) out[String(r.item_id)] = [spell, r.skill_level];
   }
   return out;

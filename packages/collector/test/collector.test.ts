@@ -13,6 +13,8 @@ import { LUA_FILE } from '../src/publish/build';
 import { refreshRecipeItems } from '../src/static/recipe-items';
 import { acceptVersion, readVersion } from '../src/static/recipe-sources';
 import { FakeApi, HOUSE_INDEX, auction, itemAuction } from './fake-api';
+import { fakeWago } from './fake-wago';
+import { getMeta } from '../src/db/db';
 import { LUA_BIN, runLua } from '../../shared/test/lua-runtime';
 
 const T0 = Date.UTC(2026, 10, 20, 0, 0, 0) / 1000; // midnight UTC
@@ -93,6 +95,7 @@ describe('Collector end to end', () => {
       BLIZZARD_CLIENT_ID: 'x', BLIZZARD_CLIENT_SECRET: 'y', SYNC_TOKEN: 'z'.repeat(32),
       RULESETS: 'normal', PUBLISH_HOUSES: 'normal-alliance', OUTPUT_DIR: join(dir, 'out'), BACKUP_DIR: join(dir, 'bk'),
       SOURCES_REPO: '', // the recipe-source test turns it on with a fake GitHub
+      WAGO_PRODUCT: '', // the client-table tests turn it on with a fake wago
     });
     config = env;
     api.staticItems.set(2589, { id: 2589, name: 'Linen Cloth', sell_price: 13, purchase_price: 0, is_stackable: true });
@@ -303,6 +306,67 @@ describe('Collector end to end', () => {
     const r = await collector.pollOnce();
     expect(r.updated).toBe(5);
     expect(collector.status.feedErrors['114/items']).toMatch(/500/);
+  });
+
+  describe('client tables', () => {
+    const NEXT = '1.60.1.99999';
+    const withWago = (wago: ReturnType<typeof fakeWago>) => {
+      collector = new Collector({ db, client: makeClient(api), config: { ...config, WAGO_PRODUCT: 'wowf' }, log: silentLogger, now: () => now, fetch: wago.fetch });
+    };
+    const published = () => dataFileSchema.parse(JSON.parse(readFileSync(join(dir, 'out', 'data.json'), 'utf8')));
+    const tableCalls = (calls: string[]) => calls.filter((u) => u.includes('/db2/')).length;
+
+    it('adopts a newer live build that agrees with the API, and publishes from it', async () => {
+      const wago = fakeWago({
+        builds: [{ version: NEXT }],
+        tweak: (s) => {
+          s.recipes['9840']![3] = 300; // Arcanite turns gray at 300 now
+          s.noVendorValue.push(2589); // and Linen Cloth no longer vendors
+        },
+      });
+      withWago(wago);
+      hour(0, 500);
+      await collector.pollOnce();
+      expect(collector.status.clientTables).toEqual({ build: NEXT, held: null });
+      const json = published();
+      expect(json.recipes['17187']!.slice(4, 6)).toEqual([275, 300]);
+      expect(json.static['2589']!.vendorSell).toBe(0);
+      expect(tableCalls(wago.calls)).toBe(10);
+
+      hour(1, 490);
+      await collector.pollOnce();
+      expect(wago.calls).toHaveLength(11); // checked daily, not every poll
+      hour(25, 480);
+      await collector.pollOnce();
+      expect(wago.calls).toHaveLength(12); // the build list only: nothing newer
+    });
+
+    it('holds back a build whose reagents disagree, refetches the API recipes, and keeps the snapshot in use', async () => {
+      const wago = fakeWago({ builds: [{ version: NEXT }], reagents: { 17187: { 12359: 2, 12363: 1 }, 3931: { 4364: 3, 2589: 1 }, 7428: { 10938: 1 } } });
+      withWago(wago);
+      hour(0, 500);
+      await collector.pollOnce();
+      const { build } = collector.status.clientTables;
+      expect(build).not.toBe(NEXT);
+      expect(collector.status.clientTables.held).toEqual({ build: NEXT, reasons: [expect.stringMatching(/agree with the API on 2 of 3/)] });
+      expect(published().recipes['17187']).toBeDefined(); // still published from the snapshot in use
+      expect(getMeta(db, 'recipes_fetched_at')).toBe('0'); // the API side may be the stale one
+    });
+
+    it('keeps the snapshot in use when wago fails, and retries in 6 h', async () => {
+      const calls: string[] = [];
+      withWago({ calls, fetch: (async (u: string) => { calls.push(u); return new Response('down', { status: 503 }); }) as unknown as typeof fetch });
+      hour(0, 500);
+      const r = await collector.pollOnce();
+      expect(r.published).toBe(true);
+      expect(collector.status.halted).toBeNull();
+      hour(1, 490);
+      await collector.pollOnce();
+      expect(calls).toHaveLength(1);
+      hour(7, 480);
+      await collector.pollOnce();
+      expect(calls).toHaveLength(2);
+    });
   });
 
   it('writes a nightly backup', async () => {

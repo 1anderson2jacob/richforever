@@ -73,6 +73,8 @@ export const configSchema = z.object({
   BACKTEST_DAYS: z.coerce.number().int().min(0).default(7),
   /** GitHub repository the recipe sources come from, checked daily ("" = off). */
   SOURCES_REPO: z.string().regex(/^([\w.-]+\/[\w.-]+)?$/).default('ajkatz/AKForeverRecipes'),
+  /** wago.tools product whose client tables are kept current, checked daily ("" = off: the bundled snapshot only). */
+  WAGO_PRODUCT: z.string().regex(/^[a-z0-9_]*$/).default('wowf'),
   SYNC_TOKEN: z.string().min(24, 'SYNC_TOKEN must be at least 24 characters (try: openssl rand -hex 32)'),
   PORT: z.coerce.number().int().default(8080),
   HOST: z.string().default('0.0.0.0'),
