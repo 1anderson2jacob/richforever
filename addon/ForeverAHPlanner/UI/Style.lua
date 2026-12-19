@@ -202,6 +202,37 @@ function Style.PlainBackground(f)
     end
 end
 
+-- A BasicFrameTemplate window's border pieces (UIPanelTemplates.xml): the old "UI-Frame" art.
+local OLD_BORDER = { "TopLeftCorner", "TopRightCorner", "TopBorder", "BotLeftCorner", "BotRightCorner",
+    "BottomBorder", "LeftBorder", "RightBorder" }
+
+--- Give a BasicFrameTemplateWithInset window the bags' metal border in place of the template's
+--- old one. Its close button is the 24x24 red one (UIPanelCloseButtonDefaultAnchors), drawn for
+--- the metal frame's top-right corner (the bags', PortraitFrameFlatTemplate); in the old border's
+--- thin title bar it looked too big. The metal border is a NineSlice panel with the portrait-less
+--- layout (ButtonFrameTemplateNoPortrait, as DefaultPanelTemplate uses; NineSliceLayouts.lua in
+--- Forever's UI source): its top edge rises above the window and holds the button, as on the
+--- bags. It sits at the window's own frame level, under the title buttons and content.
+function Style.MetalBorder(f)
+    for _, key in ipairs(OLD_BORDER) do
+        local tex = f[key]
+        if type(tex) == "table" and tex.Hide then
+            tex:Hide()
+        end
+    end
+    -- The metal left edge is 4 px further in than the old one (DefaultPanelTemplate's Bg starts at
+    -- x 6, the template's at 2): move the backgrounds' left sides in, or they show outside it.
+    for key, left in pairs({ Bg = { 6, -21 }, TitleBg = { 6, -1 }, TopTileStreaks = { 4, -21 }, InsetBg = { 8, -24 } }) do
+        local tex = f[key]
+        if type(tex) == "table" and tex.SetPoint then
+            tex:SetPoint("TOPLEFT", f, "TOPLEFT", left[1], left[2])
+        end
+    end
+    f.layoutType = "ButtonFrameTemplateNoPortrait" -- read by the NineSlice panel's OnLoad
+    f.NineSlice = CreateFrame("Frame", nil, f, "NineSlicePanelTemplate")
+    f.NineSlice:SetFrameLevel(f:GetFrameLevel())
+end
+
 --- Fade a window's background to `percent` opacity (the Settings tab's opacity sliders).
 function Style.SetBackgroundOpacity(f, percent)
     for _, key in ipairs(BACKGROUNDS) do

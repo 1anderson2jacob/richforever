@@ -1485,6 +1485,7 @@ local function create()
     end)
     f:SetScript("OnEvent", renderSoon)
     Style.PlainBackground(f)
+    Style.MetalBorder(f)
     Style.SetBackgroundOpacity(f, ns.GetOpacity("planopacity"))
     f:Hide()
     return f
