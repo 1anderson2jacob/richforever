@@ -15,11 +15,12 @@ ns.PlanWindow = PlanWindow
 
 local WIDTH, HEIGHT = 620, 564
 local ROW_HEIGHT = 18
-local ROWS_TOP = 170 -- where the rows start, below the figures and bullets
+local ROWS_TOP = 170 -- where the rows start, below the figures and the main-risk bar
 -- The steps' column labels over the scrolling list, and the rule under them (15 Dec 2026).
 local COLUMNS_HEIGHT = 18
 -- The figures sit on a darker panel, five equal columns split by thin rules (15 Dec 2026).
-local STATS_TOP, STATS_HEIGHT, STATS_LEFT = 82, 40, 10
+local STATS_TOP, STATS_HEIGHT, STATS_LEFT = 82, 54, 10 -- label, value, caption
+local BANNER_GAP, BANNER_HEIGHT = 6, 20 -- the main-risk bar under the figures
 local STATS_COLUMN = math.floor((WIDTH - 2 * STATS_LEFT) / 5)
 local FOOTER_TOP = 62 -- the scrolling lists end this far above the window's bottom, over the footer's rule
 -- A row's cells: justify, left edge, width. The column labels use the same.
@@ -161,52 +162,38 @@ local function headerText(plan, following)
     return text
 end
 
---- The five figures under the header, as { label, value }. The risk level sits in the label so
---- the large value has room for its coins.
+--- The five figures under the header, as { label, value, key }; `key` finds the figure's caption
+--- in `plan.notes`. The risk level sits in the label so the large value has room for its coins.
 local function stats(plan)
     if plan.kind == "level" then
         local path = plan.path or { cost = 0, spend = 0, casts = 0, minutes = 0 }
         return {
-            { path.cost >= 0 and "COST" or "MAKES", coins(math.abs(path.cost)) },
-            { "UP FRONT", coins(path.spend) },
-            { "SKILL", string.format("%d to %d", path.from or 0, path.to or 0) }, -- a wide column: it was cut off
-            { "CASTS", tostring(path.casts) },
-            { "YOUR TIME", string.format("%d min", math.ceil(path.minutes)) },
+            { path.cost >= 0 and "COST" or "MAKES", coins(math.abs(path.cost)), "cost" },
+            { "UP FRONT", coins(path.spend), "upfront" },
+            { "SKILL", string.format("%d to %d", path.from or 0, path.to or 0), "skill" }, -- a wide column: it was cut off
+            { "CASTS", tostring(path.casts), "casts" },
+            { "YOUR TIME", string.format("%d min", math.ceil(path.minutes)), "time" },
         }
     elseif plan.kind == "invest" then
         -- Recipes to buy: what they cost, what crafting with them nets a day, when that repays them.
         return {
-            { "COST", coins(plan.capital) },
-            { "PER DAY", coins(plan.perDay or 0) },
+            { "COST", coins(plan.capital), "cost" },
+            { "PER DAY", coins(plan.perDay or 0), "perDay" },
             { "RISK  |c" .. (RISK_COLORS[plan.riskLevel] or "ffffffff") .. string.upper(plan.riskLevel) .. "|r",
-                coins(plan.risk) },
-            { "PAYS BACK", plan.payback and plan.payback > 0 and hoursText(plan.payback) or "-" },
-            { "YOUR TIME", string.format("%d min", math.ceil(plan.minutes)) },
+                coins(plan.risk), "risk" },
+            { "PAYS BACK", plan.payback and plan.payback > 0 and hoursText(plan.payback) or "-", "payback" },
+            { "YOUR TIME", string.format("%d min", math.ceil(plan.minutes)), "time" },
         }
     end
     return {
-        { "PROFIT", coins(plan.profit) },
+        { "PROFIT", coins(plan.profit), "profit" },
         { "RISK  |c" .. (RISK_COLORS[plan.riskLevel] or "ffffffff") .. string.upper(plan.riskLevel) .. "|r",
-            coins(plan.risk) },
-        { "CAPITAL", coins(plan.capital) },
+            coins(plan.risk), "risk" },
+        { "CAPITAL", coins(plan.capital), "capital" },
         -- Today's: cooldown casts on later days are a minute or so each, when chat reminds you.
-        { "YOUR TIME", string.format("%d min", math.ceil(plan.todayMinutes or plan.minutes)) },
-        { "GOLD IN", hoursText(plan.goldDays or plan.days) }, -- sold, and AH gold through the mail
+        { "YOUR TIME", string.format("%d min", math.ceil(plan.todayMinutes or plan.minutes)), "time" },
+        { "GOLD IN", hoursText(plan.goldDays or plan.days), "goldIn" }, -- sold, and AH gold through the mail
     }
-end
-
---- Strengths on one line, the main risk on the next.
-local function bulletsText(plan)
-    local parts = {}
-    for _, s in ipairs(plan.strengths) do
-        parts[#parts + 1] = "|cff20ff20+|r " .. s
-    end
-    local lines = {}
-    if #parts > 0 then
-        lines[1] = table.concat(parts, "    ")
-    end
-    lines[#lines + 1] = "|cffff8020!|r " .. plan.mainRisk
-    return table.concat(lines, "\n")
 end
 
 --- A step's details for its tooltip: what the row leaves out.
@@ -809,8 +796,9 @@ local function drawPlan()
         for _, st in ipairs(frame.stats) do
             st.label:SetText("")
             st.value:SetText("")
+            st.note:SetText("")
         end
-        frame.bullets:SetText("")
+        frame.riskBanner:Hide()
         renderRows({}, nil)
         frame.footer:SetText("")
         return
@@ -820,8 +808,10 @@ local function drawPlan()
     for i, st in ipairs(frame.stats) do
         st.label:SetText(figures[i] and Style.Gray(figures[i][1]) or "")
         st.value:SetText(figures[i] and figures[i][2] or "")
+        st.note:SetText(figures[i] and (plan.notes or {})[figures[i][3]] or "")
     end
-    frame.bullets:SetText(bulletsText(plan))
+    frame.riskBanner.label:SetText("|cffff8020!|r  " .. plan.mainRisk)
+    frame.riskBanner:Show()
     -- The tab you follow lists the steps you're following (with anything a replan kept).
     renderRows(followingThis and following.steps or plan.steps, followingThis and following or nil, plan.professions)
     frame.footer:SetText(gray(result.footer))
@@ -897,7 +887,7 @@ render = function()
         -- input, Max risk button, figures panel and scroll bar looked broken (the user, 18 Dec 2026).
         markTabs()
         for _, part in ipairs({ frame.input, frame.inputLabel, frame.inputUnit, frame.risk, frame.statsPanel,
-            frame.bullets, frame.fixed, frame.columns, frame.scroll }) do
+            frame.riskBanner, frame.fixed, frame.columns, frame.scroll }) do
             part:Hide()
         end
         frame.header:SetWidth(WIDTH - 32)
@@ -1326,17 +1316,43 @@ local function create()
         value:SetWidth(STATS_COLUMN - 10)
         value:SetJustifyH("LEFT")
         value:SetWordWrap(false)
-        f.stats[i] = { label = label, value = value }
+        -- What the figure means for this plan, in gray (`plan.notes`; once a line of "+" strengths).
+        local note = statsPanel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        note:SetPoint("TOPLEFT", value, "BOTTOMLEFT", 0, -2)
+        note:SetWidth(STATS_COLUMN - 10)
+        note:SetJustifyH("LEFT")
+        note:SetWordWrap(false)
+        f.stats[i] = { label = label, value = value, note = note }
     end
     f.statsPanel = statsPanel
 
-    local bullets = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    bullets:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -(STATS_TOP + STATS_HEIGHT + 8))
-    bullets:SetWidth(WIDTH - 32)
-    bullets:SetJustifyH("LEFT")
-    bullets:SetJustifyV("TOP")
-    bullets:SetSpacing(3)
-    f.bullets = bullets
+    -- The plan's main risk on one line, an orange bar like the step panel's amber one (the user,
+    -- 19 Dec 2026); its tooltip has the whole of it and what it counted (`plan.riskDetail`).
+    local riskBanner = CreateFrame("Frame", nil, f)
+    riskBanner:SetPoint("TOPLEFT", statsPanel, "BOTTOMLEFT", 0, -BANNER_GAP)
+    riskBanner:SetPoint("TOPRIGHT", statsPanel, "BOTTOMRIGHT", 0, -BANNER_GAP)
+    riskBanner:SetHeight(BANNER_HEIGHT)
+    local bannerBg = riskBanner:CreateTexture(nil, "BACKGROUND")
+    bannerBg:SetAllPoints()
+    bannerBg:SetColorTexture(1, 0.5, 0.12, 0.14)
+    local bannerEdge = riskBanner:CreateTexture(nil, "BORDER")
+    bannerEdge:SetPoint("TOPLEFT", riskBanner, "TOPLEFT", 0, 0)
+    bannerEdge:SetPoint("BOTTOMLEFT", riskBanner, "BOTTOMLEFT", 0, 0)
+    bannerEdge:SetWidth(2)
+    bannerEdge:SetColorTexture(1, 0.5, 0.12, 0.9)
+    riskBanner.label = riskBanner:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    riskBanner.label:SetPoint("LEFT", riskBanner, "LEFT", 8, 0)
+    riskBanner.label:SetPoint("RIGHT", riskBanner, "RIGHT", -6, 0)
+    riskBanner.label:SetJustifyH("LEFT")
+    riskBanner.label:SetWordWrap(false)
+    riskBanner:EnableMouse(true)
+    Style.Tooltip(riskBanner, "Main risk", function()
+        local plan = shownPlan()
+        local text = plan and plan.mainRisk or ""
+        return plan and plan.riskDetail and (text .. ". " .. plan.riskDetail) or text
+    end)
+    riskBanner:Hide()
+    f.riskBanner = riskBanner
 
     -- Rows that stay put above the scrolling list (the Leveling tab's professions), then the list.
     local fixed = CreateFrame("Frame", nil, f)
@@ -1459,7 +1475,7 @@ local function create()
     end)
     reload:SetScript("OnLeave", Compat.HideTooltip)
 
-    f.planParts = { input, inputLabel, unit, risk, statsPanel, bullets, fixed, columns, scroll, refresh, follow }
+    f.planParts = { input, inputLabel, unit, risk, statsPanel, riskBanner, fixed, columns, scroll, refresh, follow }
     f.settings = PlanWindow.CreateSettings(f)
 
     local footer = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")

@@ -623,13 +623,13 @@ local function emptyReason(kind, env)
     return "Nothing in the current data fits this plan"
 end
 
---- Up to three strengths, best fit for the plan first, and the one main risk.
+--- The figures' captions (`notes`, by figure: profit, risk, capital, time, goldIn), the one main
+--- risk, and what the risk counted when the banner's line can't hold it (or nil).
 local function describe(kind, plan, env)
     local money = ns.DataFile.FormatMoneyShort
     if #plan.actions == 0 then
         return {}, emptyReason(kind, env)
     end
-    local facts = {}
     local vendorProfit, heldUnits, crafts = 0, 0, 0
     for _, c in ipairs(plan.actions) do
         if c.sink == "vendor" then
@@ -642,62 +642,40 @@ local function describe(kind, plan, env)
             crafts = crafts + c.crafts
         end
     end
-    if heldUnits > 0 then
-        facts[#facts + 1] = { "held", string.format("Uses %d item%s you already hold", heldUnits,
-            heldUnits == 1 and "" or "s") }
-    end
-    if crafts > 0 then
-        facts[#facts + 1] = { "craft", string.format("%d craft%s from your recipes", crafts, crafts == 1 and "" or "s") }
-    end
-    if plan.goldDays <= 1 then
-        facts[#facts + 1] = { "fast", "All gold in within about " .. hoursText(plan.goldDays) }
-    end
-    if plan.minutes <= 15 then
-        facts[#facts + 1] = { "quick", string.format("About %d min of play", math.ceil(plan.minutes)) }
-    end
-    if plan.minutes > 0 then
-        local perHour = (plan.profit - plan.risk) / (plan.minutes / 60)
-        -- After risk, like the goal: the plan window's PROFIT figure is before risk, so say so.
-        facts[#facts + 1] = { "rate", money(perHour) .. " per hour played, after risk" }
+    -- One short caption under each figure it explains (the user, 19 Dec 2026: as a line of
+    -- "+" strengths they were hard to read). Facts the figure itself already says (gold in
+    -- within a day, a few minutes of play) aren't repeated.
+    local notes = {}
+    if plan.capital > 0 and plan.profit / plan.capital >= 0.3 then
+        notes.profit = string.format("+%d%% on gold spent", math.floor(100 * plan.profit / plan.capital))
     end
     if plan.profit > 0 and vendorProfit / plan.profit >= 0.5 then
-        facts[#facts + 1] = { "safe", "Mostly vendor sales: no AH risk" }
+        notes.risk = "mostly vendor sales"
+    elseif #plan.actions >= 5 then
+        notes.risk = string.format("spread over %d items", #plan.actions)
     end
-    if env.gold > 0 and plan.capital <= 0.2 * env.gold then
-        facts[#facts + 1] = { "cheap", "Small buy-in: " .. money(plan.capital) }
+    if heldUnits > 0 then
+        notes.capital = string.format("uses %d held item%s", heldUnits, heldUnits == 1 and "" or "s")
+    elseif env.gold > 0 and plan.capital > 0 and plan.capital <= 0.2 * env.gold then
+        notes.capital = string.format("%d%% of your gold", math.max(1, math.floor(100 * plan.capital / env.gold)))
     end
-    if plan.capital > 0 and plan.profit / plan.capital >= 0.3 then
-        facts[#facts + 1] = { "margin", string.format("%d%% return on gold spent", math.floor(100 * plan.profit / plan.capital)) }
+    if crafts > 0 then
+        notes.time = string.format("%d craft%s", crafts, crafts == 1 and "" or "s")
+    elseif plan.minutes > 0 then
+        -- After risk, like the goal: the PROFIT figure is before risk, so say so.
+        notes.time = money((plan.profit - plan.risk) / (plan.minutes / 60)) .. "/h after risk"
     end
-    if #plan.actions >= 5 then
-        facts[#facts + 1] = { "spread", string.format("Spread over %d items", #plan.actions) }
-    end
-
-    local preference = {
-        quickest = { "fast", "quick", "held", "margin", "cheap", "craft", "safe", "spread", "rate" },
-        most = { "margin", "craft", "held", "spread", "safe", "fast", "rate", "cheap", "quick" },
-    }
-    local byId = {}
-    for _, f in ipairs(facts) do
-        byId[f[1]] = f[2]
-    end
-    local strengths = {}
-    for _, id in ipairs(preference[kind]) do
-        if byId[id] and #strengths < 3 then
-            strengths[#strengths + 1] = byId[id]
-        end
-    end
-
     local risk
     if kind == "quickest" and not plan.reached then
         -- The goal counts profit after risk; PROFIT in the window is before it, so give both.
         local net = plan.profit - plan.risk
         if net <= 0 then
-            return strengths, string.format("Can't make %s profit%s with %s and today's listings",
+            return notes, string.format("Can't make %s profit%s with %s and today's listings",
                 money(env.goldTarget), capText(kind, env), goldText(env))
         end
-        return strengths, string.format("%s after risk, short of your %s goal (%s and today's listings%s)",
-            money(net), money(env.goldTarget), goldText(env), capText(kind, env) ~= "" and ("," .. capText(kind, env)) or "")
+        -- The banner has one line: what it counted goes in its tooltip.
+        return notes, string.format("%s after risk, short of your %s goal", money(net), money(env.goldTarget)),
+            string.format("Counting %s and today's listings%s.", goldText(env), capText(kind, env))
     end
     local ahActions = 0
     for _, c in ipairs(plan.actions) do
@@ -720,7 +698,7 @@ local function describe(kind, plan, env)
     else
         risk = "Cheap listings may be bought before you get there"
     end
-    return strengths, risk
+    return notes, risk
 end
 
 -- Per-item risk reasons fire at these levels.
@@ -1143,7 +1121,7 @@ end
 --- what you hold and where, used first), then level.
 function Plans.LevelPlan(path, title, held)
     local plan = { kind = "level", title = title, actions = {}, profit = -math.max(0, path.cost), risk = 0,
-        capital = path.spend, minutes = path.minutes, days = 0, goldDays = 0, neutral = false, strengths = {},
+        capital = path.spend, minutes = path.minutes, days = 0, goldDays = 0, neutral = false, notes = {},
         riskLevel = "none" }
     plan.steps = investSteps({ actions = { { leveling = path } } }, nil, held)
     plan.mainRisk = "Skill-up chances are the community's formula, not Blizzard's"
@@ -1157,9 +1135,8 @@ function Plans.LevelPlan(path, title, held)
     return plan
 end
 
---- Strengths and main risk of the Investments plan.
+--- The Investments plan's figure captions and main risk.
 local function describeInvest(plan, env)
-    local money = ns.DataFile.FormatMoneyShort
     if #plan.actions == 0 then
         if not next(env.professions or {}) then
             return {}, "Open each profession window once, so the addon knows which recipes you have"
@@ -1167,17 +1144,15 @@ local function describeInvest(plan, env)
         return {}, string.format("No recipe for your professions is on your AH and pays back within %d days",
             env.paybackDays or 0)
     end
-    local strengths = {
-        string.format("Pays for itself in about %s", plan.payback < 1 and "a day"
-            or string.format("%d days", math.ceil(plan.payback))),
-        "Then about " .. money(plan.perDay) .. " a day after risk",
-        string.format("%d recipe%s for your professions", #plan.actions, #plan.actions == 1 and "" or "s"),
+    -- Captions by figure (cost, perDay, risk, payback, time); payback is the figure itself.
+    local notes = {
+        cost = string.format("%d recipe%s", #plan.actions, #plan.actions == 1 and "" or "s"),
+        perDay = "after risk",
     }
     for _, c in ipairs(plan.actions) do
         if c.leveling then
-            -- Leveling first is what a reader most needs to know.
-            strengths[3] = string.format("Levels a profession %d to %d first (about %d casts)", c.leveling.from,
-                c.leveling.to, c.leveling.casts)
+            -- Leveling first is what a reader most needs to know: it's where the time goes.
+            notes.time = string.format("levels %d to %d first", c.leveling.from, c.leveling.to)
             break
         end
     end
@@ -1186,7 +1161,7 @@ local function describeInvest(plan, env)
         risk = string.format("Sale rates still learning (%d of %d days of data): profit per day is a rough guess",
             env.historyDays, env.learningDays)
     end
-    return strengths, risk
+    return notes, risk
 end
 
 local function finish(kind, plan, env, extra)
@@ -1198,7 +1173,7 @@ local function finish(kind, plan, env, extra)
     if kind == "invest" then
         plan.steps = investSteps(plan, env, env.held)
         plan.riskLevel = riskLevel(plan)
-        plan.strengths, plan.mainRisk = describeInvest(plan, env)
+        plan.notes, plan.mainRisk = describeInvest(plan, env)
         return plan
     end
     plan.riskCap = Plans.RISK_CAPPED[kind] and (env.riskCap and env.riskCap[kind] or "high") or nil
@@ -1210,7 +1185,7 @@ local function finish(kind, plan, env, extra)
     end
     plan.steps = layoutSteps(plan, env.held, env.now, env.sessionMinutes)
     plan.riskLevel = riskLevel(plan)
-    plan.strengths, plan.mainRisk = describe(kind, plan, env)
+    plan.notes, plan.mainRisk, plan.riskDetail = describe(kind, plan, env)
     for k, v in pairs(extra or {}) do
         plan[k] = v
     end
@@ -1430,19 +1405,17 @@ function Plans.Leveling(env)
         plan = Plans.LevelPlan(chosen.path, "Leveling", env.held)
         plan.skillLine, plan.target = chosen.skillLine, chosen.to
         local learned = #chosen.path.learn
-        plan.strengths = {
-            string.format("%s %d to %d in about %d casts", chosen.name, chosen.rank, chosen.to, chosen.path.casts),
-            chosen.path.cost >= 0 and ("Costs about " .. money(chosen.path.cost) .. " net of what you craft")
-                or ("Comes out about " .. money(-chosen.path.cost) .. " ahead"),
-            learned > 0 and string.format("Learns %d recipe%s on the way", learned, learned == 1 and "" or "s") or nil,
+        -- Captions by figure (cost, upfront, skill, casts, time).
+        local rank = (chosen.path.ranks or {})[1]
+        plan.notes = {
+            cost = "net of what you craft",
+            upfront = learned > 0 and string.format("learns %d recipe%s", learned, learned == 1 and "" or "s") or nil,
+            skill = rank and string.format("%s at %d", rank.name, rank.at) or nil,
         }
-        for _, r in ipairs(chosen.path.ranks or {}) do
-            table.insert(plan.strengths, #plan.strengths + 1, string.format("Gains %s at %d", r.name, r.at))
-        end
         plan.path = chosen.path
     else
         plan = { actions = {}, steps = {}, profit = 0, risk = 0, capital = 0, minutes = 0, days = 0, goldDays = 0,
-            strengths = {}, riskLevel = "none", skillLine = chosen and chosen.skillLine,
+            notes = {}, riskLevel = "none", skillLine = chosen and chosen.skillLine,
             mainRisk = chosen and (chosen.name .. ": " .. chosen.text)
                 or (#lines == 0 and "Open your profession windows once so plans know your professions"
                 or "Nothing to level: see each profession above") }

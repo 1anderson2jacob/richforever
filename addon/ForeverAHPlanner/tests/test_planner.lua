@@ -187,14 +187,14 @@ return function(t)
         t.eq(c.cost, 6875)
     end)
 
-    t.it("builds all four plans with steps, strengths and a main risk", function()
+    t.it("builds all four plans with steps, figure captions and a main risk", function()
         local ns, data = t.fresh()
         local plans = ns.Plans.BuildAll(env(ns, data))
         for _, kind in ipairs(ns.Plans.ORDER) do
             local p = plans[kind]
             t.truthy(p and p.title, kind)
             if kind ~= "invest" and kind ~= "level" then
-                t.truthy(#p.strengths >= 1 and #p.strengths <= 3, kind .. " strengths")
+                t.truthy(next(p.notes) ~= nil, kind .. " captions")
             end
             t.truthy(type(p.mainRisk) == "string", kind .. " risk")
         end
@@ -240,7 +240,8 @@ return function(t)
         local far = ns.Plans.BuildAll(env(ns, data, { goldTarget = 1000 * GOLD })).quickest
         t.eq(far.reached, nil)
         local net = ns.DataFile.FormatMoneyShort(far.profit - far.risk)
-        t.eq(far.mainRisk, net .. " after risk, short of your 1000g goal (your gold and today's listings)")
+        t.eq(far.mainRisk, net .. " after risk, short of your 1000g goal")
+        t.eq(far.riskDetail, "Counting your gold and today's listings.")
     end)
 
     t.it("keeps every plan within the gold on hand", function()
@@ -257,7 +258,7 @@ return function(t)
         local none = ns.Plans.BuildAll(env(ns, data, { gold = 0 }))
         t.eq(#none.most.actions, 0)
         t.eq(none.most.riskLevel, "none")
-        t.eq(none.most.strengths, {})
+        t.eq(none.most.notes, {})
         t.eq(none.most.mainRisk, "No gold on this character to invest")
     end)
 
@@ -269,8 +270,9 @@ return function(t)
             t.truthy(capped[kind].capital <= 10000, kind)
             t.eq(capped[kind].profit, poor[kind].profit, kind .. " plans as if it had only the cap")
         end
-        t.truthy(capped.quickest.mainRisk:find("you'll tie up (settings)", 1, true), capped.quickest.mainRisk)
-        t.truthy(poor.quickest.mainRisk:find("your gold", 1, true))
+        local cappedSays = capped.quickest.mainRisk .. " " .. (capped.quickest.riskDetail or "")
+        t.truthy(cappedSays:find("you'll tie up (settings)", 1, true), cappedSays)
+        t.truthy((poor.quickest.mainRisk .. " " .. (poor.quickest.riskDetail or "")):find("your gold", 1, true))
         -- 0 (the default) and a cap above your gold change nothing.
         local free = ns.Plans.BuildAll(env(ns, data))
         for _, cap in ipairs({ 0, 1000 * GOLD }) do
@@ -414,7 +416,7 @@ return function(t)
         local low = ns.Plans.BuildAll(env(ns, data, { gold = 1000000, goldTarget = 10000,
             riskCap = { quickest = "low", most = "low" } }))
         t.eq(picked(low.most), { "15226>vendor" })
-        t.truthy(low.quickest.mainRisk:find("at low risk or lower%)$"), low.quickest.mainRisk)
+        t.truthy(low.quickest.riskDetail:find("at low risk or lower%.$"), low.quickest.riskDetail)
         -- The cap is the risk column's level and nothing else: a low-risk sale passes Low however
         -- its price swings (a steady-seller filter on Low dropped rows marked low; the user, 6 Dec 2026).
         local swings = { sink = "own", profit = 1000, risk = 50, sellThru = 0.2, vol = 0.4, conf = 0.1 }
