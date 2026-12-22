@@ -856,11 +856,13 @@ function ns.SetToggle(name, on)
     return true, string.format("%s %s.", name, on and "on" or "off")
 end
 
--- Display settings (the Settings tab's Display rows; /fahp set quiet|planopacity|stepopacity).
+-- Display settings (the Settings tab's Display rows; /fahp set quiet|planopacity|stepopacity|nextsteps).
 -- Kept with the other UI state in ForeverAHPlannerDB.ui, account-wide; they aren't plan inputs,
--- so changing one doesn't rebuild the plans. Opacity is the windows' background, in percent.
-local OPACITY = { planopacity = { key = "planOpacity", window = "plan window" },
-    stepopacity = { key = "stepOpacity", window = "step panel" } }
+-- so changing one doesn't rebuild the plans. Opacity is the windows' background, in percent. The
+-- step panel's starts at 0, like the quest tracker's, under a key of its own: until 22 Dec 2026 it
+-- was a window, and an opacity saved for that (stepOpacity) would put a box behind the text.
+local OPACITY = { planopacity = { key = "planOpacity", window = "plan window", default = 100 },
+    stepopacity = { key = "stepBackdrop", window = "step panel", default = 0 } }
 local OPACITY_ORDER = { "planopacity", "stepopacity" }
 ns.OPACITY_MIN = 0
 
@@ -901,7 +903,7 @@ function ns.GetOpacity(name)
     local def = OPACITY[name]
     local saved = type(ForeverAHPlannerDB) == "table" and type(ForeverAHPlannerDB.ui) == "table"
         and ForeverAHPlannerDB.ui[def.key]
-    return type(saved) == "number" and saved or 100
+    return type(saved) == "number" and saved or def.default
 end
 
 --- Set `name`'s background opacity (0 to 100 percent) and apply it. Returns ok and a message.
@@ -913,10 +915,58 @@ function ns.SetOpacity(name, percent)
         return false, string.format("%s must be between %d and 100 percent.", name, ns.OPACITY_MIN)
     end
     percent = math.floor(percent + 0.5)
-    uiState()[def.key] = percent < 100 and percent or nil
+    uiState()[def.key] = percent ~= def.default and percent or nil
     ns.PlanWindow.ApplyOpacity()
     ns.StepPanel.ApplyOpacity()
     return true, string.format("The %s's background is now %d%% opaque.", def.window, percent)
+end
+
+-- What the step panel does on its own (22 Dec 2026, the user), each on unless turned off; /fahp set
+-- <name> on|off.
+local STEP_OPTIONS = {
+    snapah = { key = "stepSnapAH", on = "snaps to the auction house window", off = "stays put at the auction house" },
+    snapbank = { key = "stepSnapBank", on = "snaps to the bank window", off = "stays put at the bank" },
+    hidecombat = { key = "stepHideCombat", on = "hides while you're in combat", off = "stays in combat" },
+    hideinstance = { key = "stepHideInstance", on = "hides in dungeons, raids and battlegrounds",
+        off = "stays in dungeons, raids and battlegrounds" },
+}
+local STEP_OPTION_ORDER = { "snapah", "snapbank", "hidecombat", "hideinstance" }
+
+function ns.GetStepOption(name)
+    return uiState()[STEP_OPTIONS[name].key] ~= false
+end
+
+--- Turn a step panel option on or off. Returns ok and a message.
+function ns.SetStepOption(name, on)
+    local def = STEP_OPTIONS[name]
+    if on then
+        uiState()[def.key] = nil -- the default
+    else
+        uiState()[def.key] = false
+    end
+    ns.StepPanel.ApplyOptions()
+    return true, "The step panel " .. (on and def.on or def.off) .. "."
+end
+
+ns.NEXT_STEPS_MAX = 10
+local NEXT_STEPS_DEFAULT = 5
+
+--- How many steps the step panel lists under the current one.
+function ns.GetNextSteps()
+    local saved = type(ForeverAHPlannerDB) == "table" and type(ForeverAHPlannerDB.ui) == "table"
+        and ForeverAHPlannerDB.ui.nextSteps
+    return type(saved) == "number" and saved or NEXT_STEPS_DEFAULT
+end
+
+--- Set how many next steps the step panel lists (0 to NEXT_STEPS_MAX). Returns ok and a message.
+function ns.SetNextSteps(n)
+    if type(n) ~= "number" or n < 0 or n > ns.NEXT_STEPS_MAX then
+        return false, string.format("nextsteps must be between 0 and %d.", ns.NEXT_STEPS_MAX)
+    end
+    n = math.floor(n + 0.5)
+    uiState().nextSteps = n ~= NEXT_STEPS_DEFAULT and n or nil
+    ns.StepPanel.Render()
+    return true, string.format("The step panel lists %d step%s after the current one.", n, n == 1 and "" or "s")
 end
 
 -- True while a /fahp command runs: its replies show even with chat messages hidden.
@@ -985,6 +1035,10 @@ local function setOption(arg)
         local _, message = ns.SetToggle(name, ON_WORDS[value] == true)
         Compat.Print(message)
         return
+    elseif STEP_OPTIONS[name] and (ON_WORDS[value] or OFF_WORDS[value]) then
+        local _, message = ns.SetStepOption(name, ON_WORDS[value] == true)
+        Compat.Print(message)
+        return
     elseif (name == "quiet" or name == "silent") and (ON_WORDS[value] or OFF_WORDS[value]) then
         local set = name == "quiet" and ns.SetQuietChat or ns.SetSilentChat
         local _, message = set(ON_WORDS[value] == true)
@@ -995,6 +1049,10 @@ local function setOption(arg)
     local n = tonumber(value)
     if OPACITY[name] and n then
         local _, message = ns.SetOpacity(name, n)
+        Compat.Print(message)
+        return
+    elseif name == "nextsteps" and n then
+        local _, message = ns.SetNextSteps(n)
         Compat.Print(message)
         return
     end
@@ -1017,6 +1075,12 @@ local function setOption(arg)
             Compat.Print(string.format("/fahp set %s <%d-100>: the %s's background opacity in percent (now %d)", k,
                 ns.OPACITY_MIN, OPACITY[k].window, ns.GetOpacity(k)))
         end
+        for _, k in ipairs(STEP_OPTION_ORDER) do
+            Compat.Print(string.format("/fahp set %s <on|off>: the step panel %s (now %s)", k, STEP_OPTIONS[k].on,
+                ns.GetStepOption(k) and "on" or "off"))
+        end
+        Compat.Print(string.format("/fahp set nextsteps <0-%d>: steps the step panel lists after the current one"
+            .. " (now %d)", ns.NEXT_STEPS_MAX, ns.GetNextSteps()))
         return
     end
     local _, message = ns.SetSetting(name, n)

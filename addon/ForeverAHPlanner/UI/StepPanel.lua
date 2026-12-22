@@ -4,7 +4,10 @@
 -- item; the panel reads the listings the window loaded, checks the step's stored assumption,
 -- and tracks your buys (purchase signals) and posts (bag count).
 -- The panel is a standing window: open from login until you close it, docked to the auction
--- window while that is open, elsewhere where you dragged it. ‹ › browse the plan's steps.
+-- window while that is open, elsewhere where you dragged it. It is an accordion (21 Dec 2026):
+-- the current step open at the top, the next ones as rows under it; a click opens one in place.
+-- It is meant to stay on screen, so it looks like the game's quest tracker (22 Dec 2026): no
+-- window, text straight over the game, clicks between the lines going through to the world.
 
 local _, ns = ...
 local Compat = ns.Compat
@@ -12,33 +15,47 @@ local Compat = ns.Compat
 local StepPanel = {}
 ns.StepPanel = StepPanel
 
-local WIDTH, HEIGHT = 350, 320
-local BODY_WIDTH = WIDTH - 44 -- the message lines, left of the scroll bar
-local LIST_TITLE_HEIGHT, LIST_ROW_HEIGHT = 16, 16
--- Under the headline (15 Dec 2026, as the plan window's figures): a darker card holding the
--- figures in columns split by thin rules, with the step's progress bar along its bottom; then
--- the amber bar shown while you browse another step; then the message area on its own darker
--- box, down to a rule over the buttons. render places them, as the card's height varies.
-local CARD_TOP, CARD_FIGURES_HEIGHT, BAR_HEIGHT, CARD_PAD = 80, 36, 16, 6
-local BROWSE_HEIGHT, GAP = 18, 6
-local CARD_COLUMN = math.floor((WIDTH - 24) / 3)
-local BODY_BOTTOM = 42 -- the message box ends this far above the panel's bottom, over the buttons' rule
+-- Measures are the quest tracker's where it has them (Blizzard_ObjectiveTracker in Forever's UI
+-- source: 260 wide plus the column its icons hang in, 32 px header, 4 px between lines).
+local WIDTH = 280
+local HEADER_HEIGHT = 32
+local TEXT_LEFT = 26 -- the text's left edge; icons and step numbers sit in the column before it
+local TEXT_WIDTH = WIDTH - TEXT_LEFT
+local ICON_SIZE = 20
+local LINE_GAP = 4
+-- Every step has a thin border (the user, 22 Dec 2026), reaching a little past the text and staying
+-- inside the header's lines: BOX_SIDE px beside it, CARD_PAD over and under an open step's text,
+-- ROW_PAD a row's, BOX_GAP between two borders.
+local BOX_SIDE, CARD_PAD, ROW_PAD, BOX_GAP = 6, 5, 4, 3
+local BUTTON_HEIGHT, BUTTON_GAP = 16, 5
+local BUTTONS_WIDTH = 86 -- "Do now | Skip"
+local SUB_CHARS = 19 -- a longer place doesn't fit beside the buttons: the message lines say it
+local LIST_MAX = 8 -- rows of an item list shown at once; the mouse wheel moves through the rest
+local BANK_TABS = 56 -- room for the bank window's page tabs
+local PLACE_HEIGHT = 320 -- the height a position not saved by its top is read with (place)
 local ICON_TRAVEL = "Interface\\Icons\\INV_Misc_Map_01"
 local ICON_ADDON = "Interface\\Icons\\INV_Misc_Coin_02"
 local ICON_COLLECT = "Interface\\Icons\\INV_Misc_Bag_08"
 -- Where a step happens, under its headline, when it isn't an auction house.
-local SUBS = { vendor = "Any vendor", vendorbuy = "A vendor that sells it", craft = "Your profession window",
+local SUBS = { vendor = "Any vendor", vendorbuy = "A vendor", craft = "Profession window",
     learn = "Your bags" }
 StepPanel.WATCHDOG_SECONDS = 20
 
 local Style = ns.Style
-local money = Style.Money -- coin letters colored
+-- Coins level with the digits in the tracker's line font, as in the plan window's rows (measured on
+-- the user's screenshot, 22 Dec 2026: the default sat 2 px low). In text with line spacing the game
+-- draws them higher, so lines with coins get none (setText).
+local COIN_Y = 0
+local function money(copper)
+    return Style.Money(copper, COIN_Y)
+end
 local frame -- the panel, built on first use
 local docked = false -- anchored to the auction window
-local iconItemId -- the item whose icon the panel shows (its tooltip on hover), or nil
-local viewing -- index of the step browsed with ‹ ›, or nil for the current step
-local ahOpen, merchantOpen, side = false, false, nil
-local live -- { index, check, deposit, mixed, full } from the last results for the current step
+local viewing -- index of the step open besides the current one, or nil
+local ahOpen, bankOpen, merchantOpen, side = false, false, false, nil
+-- [step index] = { check, deposit, mixed, full }, from the last listings seen for each step since
+-- the current step changed: opening another step's item leaves the current one's prices alone.
+local live = {}
 local note -- where an item you opened belongs, when its step can't be done here and now
 -- Tracking of the current step: { index, base, doneBase, sources }. base is the bag count when
 -- tracking began; sources counts units bought since then, per purchase signal. The signals are
@@ -46,7 +63,7 @@ local note -- where an item you opened belongs, when its step can't be done here
 local track
 local auctions = {} -- auctionID -> { itemId, qty } from the last item results read
 local announced, pendingLink = {}, nil
-local pendingShow -- item id to show in the AH once the client has its key info
+local pendingShow -- step whose item to show in the AH once the client has its key info
 local sent, answered, warned = 0, 0, false -- watchdog: searches sent / answered
 
 local function debug(msg)
@@ -228,7 +245,7 @@ local function showInAH(step)
     local exact = step.key == tostring(step.itemId) -- variants (random suffixes) need a name search
     local result = Compat.ShowInAuctionHouse(step.itemId, exact, step.type == "buy" and (step.avgBuy or step.price) or nil)
     debug("show item " .. step.itemId .. ": " .. tostring(result))
-    pendingShow = result == "pending" and step.itemId or nil
+    pendingShow = result == "pending" and step or nil
     if result == nil then
         Compat.Print("The auction window didn't take it. Shift-click the link and press Search instead.")
         announce(step, true, true)
@@ -351,10 +368,34 @@ scheduleReminder = function()
     end)
 end
 
---- The current step changed: new baseline, announce it, forget old live results.
+-- Done and Skip on the current step do nothing for a moment after another step takes its place:
+-- a double-click, or a purchase counted just as you press Done, would finish that one too.
+local SETTLE_SECONDS = 0.5
+local settling, settleToken = false, 0
+local lastCurrent -- index of the current step when `advanced` last ran
+local flashDue = false -- another step became current: its card flashes when next drawn
+
+local function settle()
+    settling, settleToken = true, settleToken + 1
+    local mine = settleToken
+    Compat.After(SETTLE_SECONDS, function()
+        if mine == settleToken then
+            settling = false
+        end
+    end)
+end
+
+--- The current step may have changed: new baseline, announce it; if it did, forget old live
+--- results.
 advanced = function()
     local step, run = currentStep()
-    live, note = nil, nil
+    local index = step and step.index
+    if index ~= lastCurrent then
+        flashDue = lastCurrent ~= nil and index ~= nil -- not when a plan is just followed
+        lastCurrent, live = index, {}
+        settle()
+    end
+    note = nil
     rebase(step)
     if step then
         announce(step)
@@ -401,7 +442,7 @@ local function checkListings(run, step, itemId, rows, full, current)
     if step.type == "buy" then
         local remaining = math.max(0, step.plannedQty - step.done)
         local check = ns.Live.CheckBuy({ price = step.price, qty = remaining }, rows)
-        live = { index = step.index, check = check, mixed = mixed, full = full }
+        live[step.index] = { check = check, mixed = mixed, full = full }
         -- Set the target from the first look only, before buying. After a purchase the window
         -- reloads the listings, sometimes before the purchase is counted and sometimes part-way,
         -- so later looks only report; the step ends at its target or when you press Done.
@@ -410,7 +451,7 @@ local function checkListings(run, step, itemId, rows, full, current)
         end
     elseif step.type == "post" then
         local check = ns.Live.CheckPost(step, rows)
-        live = { index = step.index, check = check, mixed = mixed, full = full,
+        live[step.index] = { check = check, mixed = mixed, full = full,
             deposit = Compat.CommodityDeposit(itemId, math.max(1, ns.Run.Sellable(run, step) - step.done), step.hours or 24) }
     end
 end
@@ -432,7 +473,7 @@ local function onResults(itemId, rows, full)
         end
         if not Compat.AuctionHouseSelling() then
             -- Looking doesn't move you (3 Dec 2026, the user: opening a later step's item from
-            -- the panel switched steps). Its live check shows when you browse to it, and buying
+            -- the panel switched steps). Its live check shows when you open its row, and buying
             -- it makes it current (purchased).
             checkListings(run, other, itemId, rows, full, false)
             note = viewing ~= other.index and string.format("%s is for step %d: %s it and the panel moves there.",
@@ -455,10 +496,11 @@ local function onResults(itemId, rows, full)
 end
 
 local function liveLines(step)
-    if not live or live.index ~= step.index then
+    local seen = live[step.index]
+    if not seen then
         return { "|cff9d9d9dClick the item's icon to see its listings.|r" }
     end
-    local c, lines = live.check, {}
+    local c, lines = seen.check, {}
     if step.type == "buy" then
         if c.ok and not c.short then
             lines[1] = string.format("|cff20ff20Live:|r %d listed at or below %s.", c.available, money(step.price))
@@ -493,14 +535,14 @@ local function liveLines(step)
             lines[#lines + 1] = "|cff20ff20Live:|r none listed."
             lines[#lines + 1] = string.format("Post %d at %s each for %d h.", left, money(c.price), step.hours or 24)
         end
-        if live.deposit then
-            lines[#lines + 1] = string.format("Deposit %s for %d h.", money(live.deposit), step.hours or 24)
+        if seen.deposit then
+            lines[#lines + 1] = string.format("Deposit %s for %d h.", money(seen.deposit), step.hours or 24)
         end
     end
-    if live.mixed then
+    if seen.mixed then
         lines[#lines + 1] = "|cff9d9d9d(Couldn't tell this item's variants apart; prices cover all of them.)|r"
     end
-    if live.full == false then
+    if seen.full == false then
         lines[#lines + 1] = "|cff9d9d9d(Only the cheapest listings are loaded.)|r"
     end
     return lines
@@ -526,48 +568,50 @@ function StepPanel.Elsewhere(run, step)
     return string.format("%s is for step %d.", name, step.index)
 end
 
---- The step the panel shows: the one browsed to with ‹ ›, else the current one. When nothing
---- is to be done now but a cooldown craft waits, that craft stands in for the current step
---- (Done and Skip act on it; its lines say when it's ready).
-local function shownStep()
-    local current, run = currentStep()
-    if run and viewing and run.steps[viewing] then
-        return run.steps[viewing], run, current
+--- The step at the top of the panel, and the run: the current one, or, when nothing is to be
+--- done now but a cooldown craft waits, that craft (its lines say when it's ready). Forgets the
+--- other open step when it became this one or is gone.
+local function topStep()
+    local step, run = currentStep()
+    if run and not step then
+        step = ns.Run.NextWait(run, Compat.Now())
     end
-    viewing = nil
-    if run and not current then
-        current = ns.Run.NextWait(run, Compat.Now())
+    if viewing and (not (run and run.steps[viewing]) or (step and step.index == viewing)) then
+        viewing = nil
     end
-    return current, run, current
+    return step, run
 end
 
---- A step's state, for browsing: done, skipped, ready, waiting for an earlier step or for its
---- cooldown.
+--- The state of a step other than the current one: done, skipped, ready, waiting for an earlier
+--- step or for its cooldown; nil when nothing holds it back.
 local function statusText(run, step)
     if step.status == "done" then
-        return "|cff20ff20done|r"
+        return "|cff20ff20Done.|r"
     elseif step.status == "skipped" then
-        return Style.Gray("skipped")
+        return Style.Gray("Skipped.")
     end
     local blocker = ns.Run.Blocker(run, step)
     if blocker then
-        return Style.Yellow("waiting for step " .. blocker.index)
+        return Style.Yellow("Waiting for step " .. blocker.index .. ".")
     end
     local left = ns.Run.WaitLeft(step, Compat.Now())
     if left then
-        return Style.Yellow("cooldown ready " .. inTime(left))
+        return Style.Yellow("Cooldown ready " .. inTime(left) .. ".")
     end
-    return "ready"
+    return nil
 end
 
---- The message lines under the figures (where to go, the live check, notes, the replan
---- suggestion), and the step's item list, if it has one: { title, rows = { { itemId, text,
+--- The message lines under the figures (where to go, the live check, notes; for a step other
+--- than the current one, its state and live check), and the step's item list, if it has one: { title, rows = { { itemId, text,
 --- right } } }, drawn as rows like the plan window's (stripes, the item's tooltip on hover).
-local function messageLines(run, step, current)
+local function messageLines(run, step, isCurrent)
     local lines, list = {}, nil
-    if step ~= current then
-        if live and live.index == step.index then
-            lines = liveLines(step) -- you opened this step's item while browsing it
+    if not isCurrent then
+        lines[1] = statusText(run, step) -- nil when it's ready: Do now says so
+        if live[step.index] then -- you opened this step's item
+            for _, l in ipairs(liveLines(step)) do
+                lines[#lines + 1] = l
+            end
         end
         return lines, nil
     end
@@ -585,9 +629,6 @@ local function messageLines(run, step, current)
             end
             for _, l in ipairs(liveLines(step)) do
                 lines[#lines + 1] = l
-            end
-            if step.teaches then
-                lines[#lines + 1] = Style.Gray(Style.PaybackText(step))
             end
         end
     elseif step.type == "vendor" and not merchantOpen then
@@ -644,8 +685,10 @@ local function messageLines(run, step, current)
         end
         list = { title = "The way there (casts are expected counts):", rows = {} }
         for _, sg in ipairs(step.segments or {}) do
-            list.rows[#list.rows + 1] = { itemId = sg.itemId, text = string.format("%d-%d  %s", sg.from, sg.to,
-                Style.RecipeName(sg.spellId, sg.itemId)), right = Style.Gray(sg.casts .. " casts") }
+            if sg.to > rank then -- the ones behind you only take room
+                list.rows[#list.rows + 1] = { itemId = sg.itemId, text = string.format("%d-%d  %s", sg.from, sg.to,
+                    Style.RecipeName(sg.spellId, sg.itemId)), right = Style.Gray(sg.casts .. " casts") }
+            end
         end
         lines[#lines + 1] = Style.Gray("The step follows your real skill; luck changes how many casts it takes.")
     elseif step.type == "rank" then
@@ -680,14 +723,8 @@ local function messageLines(run, step, current)
     elseif step.type == "train" then
         lines[#lines + 1] = step.named and string.format("Talk to %s and train it.", Style.NpcPlace(step))
             or string.format("Talk to your %s trainer and train it.", Style.ProfessionName(step.skillLine))
-        if step.perDay then
-            lines[#lines + 1] = Style.Gray(Style.PaybackText(step))
-        end
     elseif step.type == "learn" then
         lines[#lines + 1] = Style.LearnHow(step)
-        if step.perDay then
-            lines[#lines + 1] = Style.Gray(Style.PaybackText(step))
-        end
     elseif step.type == "collect" then
         -- What's still to take (units gained in bags since the step began count as taken); the
         -- lines scroll when the list is long.
@@ -715,18 +752,14 @@ local function messageLines(run, step, current)
         end
         -- What finishes the trip, by where it goes (location-aware planning, Part B; the user,
         -- 7 Dec 2026: a bank trip said "open an auctioneer").
-        local done = step.where == "bank" and "Done when you open the bank there (or press Done)."
-            or step.where == "vendor" and "Done when you open a vendor's goods there (or press Done)."
-            or step.where == "trainer" and "Done when you talk to the trainer there (or press Done)."
-            or "Done when you open an auctioneer there (or press Done)."
+        local done = step.where == "bank" and "Done when you open the bank."
+            or step.where == "vendor" and "Done when you open the vendor's goods."
+            or step.where == "trainer" and "Done when you talk to the trainer."
+            or "Done when you open an auctioneer."
         lines[#lines + 1] = Style.Gray(done)
     end
     if note then
         lines[#lines + 1] = Style.Yellow(note)
-    end
-    local reason = ns.Run.ReplanReason(run, ns.MarketDataAt(), Compat.PlayerMoney())
-    if reason then
-        lines[#lines + 1] = Style.Yellow("Replan suggested: " .. reason .. ". Menu > Replan.")
     end
     if list and #list.rows == 0 then
         list = nil
@@ -734,17 +767,19 @@ local function messageLines(run, step, current)
     return lines, list
 end
 
+local function daysText(days)
+    days = math.ceil(days)
+    return days .. (days == 1 and " day" or " days")
+end
+
 --- The step's key figures, as { label, value } (three at most).
 local function figuresFor(step)
-    local check = live and live.index == step.index and live.check
+    local check = live[step.index] and live[step.index].check
     if step.type == "buy" then
         return {
             { "MAX PRICE", money(step.price) },
-            -- The plan's total (the headline says each); what the listings ask once you open them.
-            check and check.ok and { "TOTAL (LIVE)", money(check.cost) }
-                or { "TOTAL", step.avgBuy and money(step.avgBuy * step.qty) or "-" },
-            -- Until you open its listings (the message lines say how).
-            { "UNDER MAX", check and (check.available .. " listed") or "-" },
+            -- As planned; the live check's lines say how many are listed and what they come to.
+            { "TOTAL", step.avgBuy and money(step.avgBuy * step.qty) or "-" },
         }
     elseif step.type == "post" then
         return {
@@ -763,13 +798,14 @@ local function figuresFor(step)
             { "TOTAL", money(step.price * step.qty) },
         }
     elseif step.type == "craft" then
+        -- The casts are in the headline and the count.
+        local makes = math.floor(step.qty * (step.perCraft or 1))
         return {
-            { "CASTS", tostring(step.qty) },
-            { "MAKES", tostring(math.floor(step.qty * (step.perCraft or 1))) },
-            { "COOLDOWN", step.cooldown and Style.Hours(step.cooldown) or "none" },
+            { "MAKES", makes ~= step.qty and tostring(makes) or "-" },
+            { "COOLDOWN", step.cooldown and Style.Hours(step.cooldown) or "-" },
         }
     elseif step.type == "collect" then
-        return { { "ITEMS", tostring(step.qty) } }
+        return {} -- its items are a fact with a tooltip (stepView)
     elseif step.type == "level" then
         local seg, chance, rank = levelNow(step)
         return {
@@ -786,58 +822,48 @@ local function figuresFor(step)
     elseif step.type == "train" then
         return {
             { "COST", money(step.price or 0) },
-            { "PER DAY", step.perDay and money(step.perDay) or "-" },
-            { "PAYS BACK", step.payback and string.format("%d days", math.ceil(step.payback)) or "-" },
+            { "PER DAY", (step.perDay or 0) > 0 and money(step.perDay) or "-" },
+            { "PAYS BACK", step.payback and daysText(step.payback) or "-" },
         }
     elseif step.type == "learn" then
         return {
             { "SKILL", tostring(step.level or "-") },
-            { "PER DAY", step.perDay and money(step.perDay) or "-" },
-            { "PAYS BACK", step.payback and string.format("%d days", math.ceil(step.payback)) or "-" },
+            { "PER DAY", (step.perDay or 0) > 0 and money(step.perDay) or "-" },
+            { "PAYS BACK", step.payback and daysText(step.payback) or "-" },
         }
-    elseif step.type == "travel" and step.estimated and step.minutes then
-        return { { "TRAVEL", step.minutes < 1 and "< 1 min" or string.format("%d min", math.floor(step.minutes + 0.5)) } }
-    elseif step.type == "travel" and step.where == "neutral" then
-        local minutes = ForeverAHPlannerDB.settings and ForeverAHPlannerDB.settings.travelMinutes
-        return { { "ROUND TRIP", minutes and (minutes .. " min") or "-" } }
     end
     return {}
 end
 
---- The plan's part of the view (StepPanel.View).
-local function planView()
-    local step, run, current = shownStep()
-    if not run then
-        return { icon = ICON_ADDON, head = "No plan being followed", sub = "", figures = {},
-            body = { "Open /fahp plans, pick a plan and press Follow." } }
+local LINK_COLOR = "|cff71d5ff" -- the game's spell link blue: something to point at
+
+--- An open step's card, as data (StepPanel.View).
+local function stepView(run, step, isCurrent)
+    local body, list = messageLines(run, step, isCurrent)
+    local view = { step = step, isCurrent = isCurrent, figures = figuresFor(step), body = body, list = list, sub = "" }
+    -- Shown as rows under the figures: what a recipe earns, and the risk.
+    view.facts = (step.type == "buy" or step.type == "vendorbuy") and step.teaches and Style.PaybackRows(step, COIN_Y)
+        or {}
+    if step.type == "collect" then
+        local kinds = #(step.items or {})
+        view.facts[1] = { "Items", LINK_COLOR .. step.qty .. (kinds > 1 and (" (" .. kinds .. " kinds)") or "") .. "|r",
+            tip = ns.PlanWindow.DetailLines(step) }
     end
-    local finished, total = ns.Run.Counts(run)
-    local plan = { finished = finished, total = total }
-    local done = string.format("%d of %d steps done", finished, total)
-    if not step then
-        return { icon = ICON_ADDON, head = "Plan finished", sub = done, figures = {}, plan = plan,
-            body = { Style.Yellow("Menu > Replan") .. " for a new one." } }
-    end
-    local body, list = messageLines(run, step, current)
-    local view = { plan = plan, figures = figuresFor(step), body = body, list = list }
     if step.risk then
-        -- Marked as the plan window marks a plan's main risk.
-        view.body[#view.body + 1] = "|cffff8020!|r " .. Style.RiskLine(step.risk, step)
-    end
-    -- Browsing another step with < >: the bar under the figures says so (it used to be a gray line
-    -- at the end of the messages, easy to miss) and takes you back on a click.
-    if step ~= current then
-        view.browsing = { back = current ~= nil, text = current
-            and string.format("Viewing step %d. You're on step %d: click to go back.", step.index, current.index)
-            or string.format("Viewing step %d. The plan is finished.", step.index) }
+        local label, value, why = Style.RiskRow(step.risk, step)
+        view.facts[#view.facts + 1] = { label, value, tip = why }
     end
     if step.type == "travel" then
         view.icon = ICON_TRAVEL
         view.head = Style.TravelText(step)
-        view.sub = (step.where == "neutral" and not step.place) and "Booty Bay, Gadgetzan or Everlook" or ""
-        if step.detour then
-            view.sub = step.where == "trainer" and "Talk to the trainer when you're there"
-                or step.where == "bank" and "Open the bank when you're there" or "Open the vendor when you're there"
+        local roundTrip = ForeverAHPlannerDB.settings and ForeverAHPlannerDB.settings.travelMinutes
+        if step.estimated and step.minutes then
+            view.sub = step.minutes < 1 and "< 1 min" or string.format("%d min", math.floor(step.minutes + 0.5))
+        elseif step.where == "neutral" and roundTrip then
+            view.sub = roundTrip .. " min round trip"
+        end
+        if step.where == "neutral" and not step.place then
+            table.insert(body, 1, "Booty Bay, Gadgetzan or Everlook.")
         end
     elseif step.type == "collect" then
         view.icon = ICON_COLLECT
@@ -853,7 +879,7 @@ local function planView()
         view.icon = step.itemId or (step.items and step.items[1] and step.items[1].itemId) or ICON_ADDON
         view.head = Style.RankAction(step) .. " " .. Style.RankName(step)
         view.sub = step.where == "bags" and "Your bags" or where
-            or ("Your " .. Style.ProfessionName(step.skillLine) .. " trainer")
+            or "Your trainer"
     elseif step.type == "learn" or step.type == "train" then
         view.icon = step.itemId
         -- A link, like other steps' items, so a click puts it in chat or the box you're typing in
@@ -863,39 +889,90 @@ local function planView()
         view.head = Style.Action(step.type) .. " "
             .. (link or Style.RecipeName(step.spellId, step.type == "learn" and step.itemId or nil))
         view.sub = step.type == "learn" and SUBS.learn or Style.NpcPlace(step)
-            or ("Your " .. Style.ProfessionName(step.skillLine) .. " trainer")
+            or "Your trainer"
     else
         view.icon = step.itemId
         view.head = string.format("%s %d x %s", Style.Action(step.type), step.qty, Style.ItemText(step.itemId, true))
         view.sub = (step.type == "vendorbuy" and Style.NpcPlace(step)) or SUBS[step.type] or placeName(step.where)
     end
-    view.sub = view.sub .. (view.sub ~= "" and "  |  " or "") .. (step ~= current and statusText(run, step) or done)
+    if #view.sub > SUB_CHARS then
+        if not (isCurrent and (step.type == "rank" or step.type == "train")) then -- their lines name the trainer
+            table.insert(body, 1, view.sub .. ".")
+        end
+        view.sub = ""
+    end
+    view.sub = "Step " .. step.index .. (view.sub ~= "" and ("  |  " .. view.sub) or "")
     if step.type == "level" then
         view.progress = { text = string.format("Skill %d of %d", step.from + step.done, step.to), done = step.done,
-            total = step.qty, color = Style.ACTION_COLORS.level }
+            total = step.qty }
     elseif VERB[step.type] then
         view.progress = { text = string.format("%s %d of %d", VERB[step.type], step.done, step.qty),
-            done = step.done, total = step.qty, color = Style.ACTION_COLORS[step.type] }
+            done = step.done, total = step.qty }
     end
     return view
 end
 
 -- A Replan from the panel is building plans (StepPanel.ReplanNow): the spinner shows over the
--- dimmed step and its buttons wait.
+-- dimmed steps and their buttons wait.
 local replanning = false
 
+--- The rows under the current step (`top`): the next ones in the order you'll reach them, the
+--- open one with its card. A step opened from the plan window that isn't among them (further on,
+--- or finished) goes last. Returns them and how many unfinished steps aren't listed.
+local function nextRows(run, top)
+    local rows, listed = {}, false
+    for _, step in ipairs(ns.Run.Upcoming(run, Compat.Now(), top, ns.GetNextSteps())) do
+        rows[#rows + 1] = { step = step }
+        if step.index == viewing then
+            rows[#rows].card = stepView(run, step, false)
+            listed = true
+        end
+    end
+    local finished, total = ns.Run.Counts(run)
+    local more = total - finished - #rows - (top and 1 or 0)
+    if viewing and not listed then
+        local step = run.steps[viewing]
+        rows[#rows + 1] = { step = step, card = stepView(run, step, false) }
+        more = more - (step.status == "todo" and 1 or 0)
+    end
+    return rows, more
+end
+
+--- The plan's part of the view (StepPanel.View).
+local function planView()
+    local step, run = topStep()
+    if not run then
+        return { icon = ICON_ADDON, head = "No plan being followed", sub = "", figures = {},
+            body = { "Open /fahp plans, pick a plan and press Follow." }, next = {}, more = 0 }
+    end
+    local finished, total = ns.Run.Counts(run)
+    local view
+    if step then
+        view = stepView(run, step, true)
+        if not replanning then
+            view.replan = ns.Run.ReplanReason(run, ns.MarketDataAt(), Compat.PlayerMoney())
+        end
+    else
+        view = { icon = ICON_ADDON, head = "Plan finished", sub = string.format("%d of %d steps done", finished, total),
+            figures = {}, body = { Style.Yellow("Menu > Replan") .. " for a new one." } }
+    end
+    view.plan = { finished = finished, total = total }
+    view.next, view.more = nextRows(run, step)
+    return view
+end
+
 local ICON_SCAN = "Interface\\Icons\\INV_Misc_Spyglass_03"
-local SCAN_COLOR = "ff5bc0ff" -- the Buy blue
 
 --- The scan in progress, which takes the panel over (the user, 6 Dec 2026): what it's doing, a
 --- bar, and which step comes back when it ends. `p` is Scanner.Progress().
 local function scanView(p)
-    local step, run = shownStep()
+    local step, run = topStep()
     local v = { icon = ICON_SCAN, head = "Scanning the " .. p.label, sub = "Keep the auction window open",
-        body = {} }
+        body = {}, next = {}, more = 0 }
     if run then
         local finished, total = ns.Run.Counts(run)
         v.plan = { finished = finished, total = total }
+        v.next, v.more = nextRows(run, step) -- they stay, dimmed
     end
     v.figures = {
         { "AUCTIONS", p.n > 0 and tostring(p.n) or "-" },
@@ -903,18 +980,17 @@ local function scanView(p)
         { "LOADING", p.state == "loading" and tostring(p.pending) or "-" },
     }
     if p.state == "throttle" then
-        v.progress = { text = "Waiting for the auction house", done = 0, total = 1, color = SCAN_COLOR }
+        v.progress = { text = "Waiting for the auction house", done = 0, total = 1 }
         v.body[1] = "The auction house is busy with other requests; the scan starts when it's free."
     elseif p.state == "requested" then
-        v.progress = { text = "Waiting for the auction list", done = 0, total = 1, color = SCAN_COLOR }
+        v.progress = { text = "Waiting for the auction list", done = 0, total = 1 }
         v.body[1] = "Asked for every auction here. The answer takes a few seconds (up to 90)."
     elseif p.state == "reading" then
-        v.progress = { text = string.format("Read %d of %d", p.read, p.n), done = p.read, total = p.n,
-            color = SCAN_COLOR }
+        v.progress = { text = string.format("Read %d of %d", p.read, p.n), done = p.read, total = p.n }
         v.body[1] = "Reading the auctions."
     else
         v.progress = { text = string.format("Loading %d item%s", p.pending, p.pending == 1 and "" or "s"),
-            done = math.max(0, p.n - p.pending), total = math.max(1, p.n), color = SCAN_COLOR }
+            done = math.max(0, p.n - p.pending), total = math.max(1, p.n) }
         v.body[1] = "Loading item data the game hasn't seen yet for the last few auctions."
     end
     v.body[#v.body + 1] = Style.Gray(step and string.format("Step %d comes back when the scan is done.", step.index)
@@ -922,12 +998,13 @@ local function scanView(p)
     return v
 end
 
---- Everything the panel shows, as data (the frame only draws it; the tests read it too):
---- { icon (item id or texture path), head, sub, figures = { { label, value } },
----   progress = { text, done, total, color } or nil, plan = { finished, total } or nil, body = { lines },
----   browsing = { text, back } or nil (another step than the current one is shown),
----   list = { title, rows = { { itemId, text, right } } } or nil (an item list, drawn as rows) }.
---- A scan in progress shows instead of the step until it ends (scanView).
+--- Everything the panel shows, as data (the frame only draws it; the tests read it too). The
+--- top card, the current step: { step (nil: none), isCurrent, icon (item id or texture path), head,
+---   sub, figures = { { label, value } }, facts = more of them, `tip` = tooltip lines, or nil, progress = { text, done, total } or nil,
+---   body = { lines }, list = { title, rows = { { itemId, text, right } } } or nil (an item list,
+---   drawn as rows) }, and with it plan = { finished, total } or nil, replan = why a replan would
+--- help or nil, next = { { step, card = the open one's card or nil } }, more = steps not listed.
+--- A scan in progress shows instead of the current step until it ends (scanView).
 function StepPanel.View()
     local p = ns.Scanner and ns.Scanner.Progress()
     if p then
@@ -940,9 +1017,6 @@ end
 function StepPanel.Lines()
     local v = StepPanel.View()
     local lines = { v.head }
-    if v.browsing then
-        lines[#lines + 1] = v.browsing.text
-    end
     if v.list then
         lines[#lines + 1] = v.list.title
         for _, r in ipairs(v.list.rows) do
@@ -952,50 +1026,412 @@ function StepPanel.Lines()
     for _, l in ipairs(v.body) do
         lines[#lines + 1] = l
     end
+    for _, f in ipairs(v.facts or {}) do
+        lines[#lines + 1] = f[1] .. ": " .. f[2]
+    end
+    if v.replan then
+        lines[#lines + 1] = "Replan suggested: " .. v.replan .. "."
+    end
     return lines
 end
 
---- "ffrrggbb" -> r, g, b in 0..1.
-local function rgb(hex)
-    return tonumber(hex:sub(3, 4), 16) / 255, tonumber(hex:sub(5, 6), 16) / 255, tonumber(hex:sub(7, 8), 16) / 255
+local function setShown(widget, shown)
+    if shown then
+        widget:Show()
+    else
+        widget:Hide()
+    end
 end
 
---- Row `i` of the panel's item list, made on first use: the plan window's look (a faint stripe
---- on every other row, a highlight on hover), the item's tooltip on hover, Shift-click links it.
-local function listRow(i)
-    local row = frame.listRows[i]
+local LINE_COLOR, BRIGHT_COLOR = { 0.8, 0.8, 0.8 }, { 1, 1, 1 } -- the tracker's lines, and hovered
+local HEAD_COLOR = { 1, 0.82, 0 }
+local function paint(fontString, color)
+    fontString:SetTextColor(color[1], color[2], color[3])
+end
+
+-- Border colors: the step you're on, another open one, a row, a row under the mouse.
+local CURRENT_EDGE, OPEN_EDGE = { 1, 0.82, 0, 0.6 }, { 0.8, 0.8, 0.8, 0.45 }
+local ROW_EDGE, HOVER_EDGE = { 0.8, 0.8, 0.8, 0.2 }, { 0.8, 0.8, 0.8, 0.6 }
+
+--- A thin border on `f`, `beside` px past its sides and `over` px past its top and bottom. Returns
+--- its four lines, for paintEdges.
+local function addEdges(f, beside, over)
+    local edges = {}
+    for _, e in ipairs({ { "TOPLEFT", "TOPRIGHT" }, { "BOTTOMLEFT", "BOTTOMRIGHT" }, { "TOPLEFT", "BOTTOMLEFT" },
+        { "TOPRIGHT", "BOTTOMRIGHT" } }) do
+        local line = f:CreateTexture(nil, "BORDER")
+        for _, corner in ipairs(e) do
+            line:SetPoint(corner, f, corner, corner:find("LEFT") and -beside or beside, corner:find("TOP") and over or -over)
+        end
+        line:SetSize(1, 1) -- its length comes from the two corners
+        edges[#edges + 1] = line
+    end
+    return edges
+end
+
+local function paintEdges(edges, color)
+    for _, line in ipairs(edges) do
+        line:SetColorTexture(color[1], color[2], color[3], color[4])
+    end
+end
+
+--- A text button without a box, as the quest tracker's lines are: `font` (default the gold
+--- buttons'), white on hover.
+local function textButton(parent, label, onClick, font)
+    local b = CreateFrame("Button", nil, parent)
+    b:SetHeight(BUTTON_HEIGHT)
+    b:SetNormalFontObject(font or "GameFontNormal")
+    b:SetHighlightFontObject("GameFontHighlight")
+    b:SetDisabledFontObject("GameFontDisable")
+    b:SetText(label)
+    b:SetScript("OnClick", onClick)
+    return b
+end
+
+--- Row `i` of a card's item list, made on first use: name, and a count on the right; the item's
+--- tooltip on hover, Shift-click links it, the wheel moves through a long list.
+local function listRow(card, i)
+    local row = card.listRows[i]
     if row then
         return row
     end
-    row = CreateFrame("Button", nil, frame.content)
-    row:SetSize(BODY_WIDTH, LIST_ROW_HEIGHT)
-    row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
-    local stripe = row:CreateTexture(nil, "BACKGROUND")
-    stripe:SetAllPoints()
-    stripe:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.04 or 0)
-    row.left = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    row.left:SetPoint("LEFT", row, "LEFT", 4, 0)
-    row.left:SetWidth(BODY_WIDTH - 90)
+    row = CreateFrame("Button", nil, card)
+    row:SetWidth(TEXT_WIDTH)
+    row.right = row:CreateFontString(nil, "OVERLAY", Compat.TrackerFonts())
+    row.right:SetPoint("TOPRIGHT", row, "TOPRIGHT", 0, 0)
+    row.left = row:CreateFontString(nil, "OVERLAY", Compat.TrackerFonts())
+    row.left:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
     row.left:SetJustifyH("LEFT")
     row.left:SetWordWrap(false)
-    row.right = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    row.right:SetPoint("RIGHT", row, "RIGHT", -4, 0)
-    row.right:SetWidth(84)
-    row.right:SetJustifyH("RIGHT")
-    row.right:SetWordWrap(false)
+    paint(row.left, LINE_COLOR)
     row:SetScript("OnEnter", function(self)
+        paint(self.left, BRIGHT_COLOR)
         if self.itemId then
             Compat.ShowTooltip(self, self.itemId, {})
         end
     end)
-    row:SetScript("OnLeave", Compat.HideTooltip)
+    row:SetScript("OnLeave", function(self)
+        paint(self.left, LINE_COLOR)
+        Compat.HideTooltip()
+    end)
     row:SetScript("OnClick", function(self)
         if self.itemId and Compat.ShiftDown() then
             Compat.InsertItemLink(self.itemId)
         end
     end)
-    frame.listRows[i] = row
+    row:SetScript("OnMouseWheel", function(_, delta)
+        card.listOffset = card.listOffset - delta -- render keeps it within the list
+        Compat.HideTooltip()
+        render()
+    end)
+    card.listRows[i] = row
     return row
+end
+
+--- A text block on `card` in the tracker's line look.
+local function textBlock(card, font)
+    local fs = card:CreateFontString(nil, "OVERLAY", font)
+    fs:SetJustifyH("LEFT")
+    fs:SetJustifyV("TOP")
+    fs:SetSpacing(3)
+    paint(fs, LINE_COLOR)
+    return fs
+end
+
+--- Set a text block's text: spaced lines, but none with coins in it (COIN_Y).
+local function setText(fs, text)
+    fs:SetSpacing(text:find("|T", 1, true) and 0 or 3)
+    fs:SetText(text)
+end
+
+--- Over a fact that has more to say: a line under it shows it can be pointed at (brighter when it
+--- is), and its tooltip is the rest.
+local function factHover(card)
+    local b = CreateFrame("Button", nil, card)
+    b.lines = {}
+    b:SetFrameLevel((card:GetFrameLevel() or 0) + 3)
+    local line = b:CreateTexture(nil, "ARTWORK")
+    line:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT", 0, 0)
+    line:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", 0, 0)
+    line:SetHeight(1)
+    line:SetColorTexture(0.44, 0.84, 1, 0.5)
+    b:SetScript("OnEnter", function(self)
+        line:SetColorTexture(0.44, 0.84, 1, 1)
+        Compat.ShowTooltip(self, nil, self.lines)
+    end)
+    b:SetScript("OnLeave", function()
+        line:SetColorTexture(0.44, 0.84, 1, 0.5)
+        Compat.HideTooltip()
+    end)
+    return b
+end
+
+--- The card's facts as two columns, labels in gray (the user, 22 Dec 2026: as sentences they were
+--- hard to scan): the figures that have a value, then `v.facts`. From `y` down; returns the
+--- bottom.
+local function drawFacts(card, v, y)
+    local rows, column = {}, 0
+    for _, f in ipairs(v.figures) do
+        if f[2] ~= "-" then
+            rows[#rows + 1] = { f[1]:sub(1, 1) .. f[1]:sub(2):lower(), f[2] }
+        end
+    end
+    for _, f in ipairs(v.facts or {}) do
+        rows[#rows + 1] = f
+    end
+    for i, f in ipairs(rows) do
+        if not card.facts[i] then
+            local font = Compat.TrackerFonts()
+            card.facts[i] = { label = textBlock(card, font), value = textBlock(card, font), hover = factHover(card) }
+        end
+        card.facts[i].label:SetText(Style.Gray(f[1]))
+        column = math.max(column, card.facts[i].label:GetStringWidth() or 0)
+    end
+    column = column + 10
+    for i, f in ipairs(rows) do
+        local fact = card.facts[i]
+        fact.label:SetPoint("TOPLEFT", card, "TOPLEFT", TEXT_LEFT, -y)
+        fact.value:SetPoint("TOPLEFT", card, "TOPLEFT", TEXT_LEFT + column, -y)
+        fact.value:SetWidth(TEXT_WIDTH - column)
+        setText(fact.value, f[2])
+        fact.hover.lines = f.tip or {}
+        fact.hover:SetPoint("TOPLEFT", card, "TOPLEFT", TEXT_LEFT + column, -y + 1)
+        fact.hover:SetSize(math.max(1, math.min(fact.value:GetStringWidth() or 0, TEXT_WIDTH - column)),
+            fact.value:GetStringHeight() + 3)
+        setShown(fact.hover, f.tip ~= nil)
+        y = y + fact.value:GetStringHeight() + LINE_GAP
+    end
+    for i = #rows + 1, #card.facts do
+        card.facts[i].label:SetText("")
+        card.facts[i].value:SetText("")
+        card.facts[i].hover:Hide()
+    end
+    return y
+end
+
+--- The card's message lines from `y` down; returns the bottom.
+local function drawLines(card, lines, y)
+    for i, line in ipairs(lines) do
+        local fs = card.lines[i]
+        if not fs then
+            fs = textBlock(card, (Compat.TrackerFonts()))
+            fs:SetWidth(TEXT_WIDTH)
+            card.lines[i] = fs
+        end
+        setText(fs, line)
+        fs:SetPoint("TOPLEFT", card, "TOPLEFT", TEXT_LEFT, -y)
+        y = y + fs:GetStringHeight() + LINE_GAP
+    end
+    for i = #lines + 1, #card.lines do
+        card.lines[i]:SetText("")
+    end
+    return y
+end
+
+--- Draw `v` (a card of StepPanel.View) on `card`, `top` px down the panel, its buttons off while
+--- `busy`. Returns the height of its border, whose top is at `top`.
+local function drawCard(card, v, top, busy)
+    local step = v.step
+    local index = step and step.index or 0
+    if card.drawnFor ~= index then
+        card.drawnFor, card.listOffset = index, 0 -- another step: its list from the start
+    end
+    card.step, card.view = step, v
+    card:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, -(top + CARD_PAD))
+    card.itemId = type(v.icon) == "number" and v.icon or nil
+    card.icon.tex:SetTexture(card.itemId and Compat.ItemIcon(v.icon) or v.icon)
+    -- The step in the header font, or the lines' when that's too long for one line; it wraps
+    -- rather than lose the item's name.
+    local lineFont, headFont = Compat.TrackerFonts()
+    local headWidth = TEXT_WIDTH - (card.close and 20 or 0)
+    -- Only the current step's is large and gold: another open one keeps the rows' size.
+    card.head:SetFontObject(card.close and lineFont or headFont)
+    card.head:SetWidth(headWidth)
+    card.head:SetText(v.head)
+    if (card.head:GetUnboundedStringWidth() or 0) > headWidth then
+        card.head:SetFontObject(lineFont)
+    end
+    paint(card.head, card.close and BRIGHT_COLOR or HEAD_COLOR) -- the fonts bring their own colors
+    -- The headline's button covers its text, only when the step has something to link.
+    card.headButton:SetWidth(math.max(1, math.min(card.head:GetUnboundedStringWidth() or 0, headWidth)))
+    setShown(card.headButton, card.itemId ~= nil or (step ~= nil and step.type == "train"))
+    -- Under it, where the step happens, and its buttons: Done and Skip on the current step; Do now
+    -- and Skip on another; Undo on a finished one.
+    local open = step ~= nil and step.status == "todo"
+    card.sub:SetText(v.sub ~= "" and Style.Gray(v.sub) or "")
+    card.act:SetText(step and not open and "Undo" or (v.isCurrent or not step) and "Done" or "Do now")
+    card.act:SetEnabled(step ~= nil and not busy)
+    card.skip:SetEnabled(open and not busy)
+    setShown(card.act, step ~= nil)
+    setShown(card.skip, open)
+    setShown(card.split, open)
+    card.act:SetWidth(math.max(1, card.act:GetTextWidth() or 0))
+    card.act:ClearAllPoints()
+    if open then
+        card.act:SetPoint("RIGHT", card.split, "LEFT", -BUTTON_GAP, 0)
+    else
+        card.act:SetPoint("TOPRIGHT", card.skip, "TOPRIGHT", 0, 0) -- Undo alone
+    end
+    local subTop = card.head:GetStringHeight() + 3
+    card.sub:SetPoint("TOPLEFT", card, "TOPLEFT", TEXT_LEFT, -subTop - 1)
+    card.skip:SetPoint("TOPRIGHT", card, "TOPRIGHT", 0, -subTop + 1)
+    if card.close then
+        card.close:SetHeight(CARD_PAD + subTop + BUTTON_HEIGHT)
+    end
+    local y = subTop + ((step or v.sub ~= "") and BUTTON_HEIGHT or LINE_GAP)
+
+    -- What to know first: how far along, then the figures and what else is known.
+    local count = v.progress and (not step or v.progress.total > 1) -- "Learned 0 of 1" says nothing
+    card.progress:SetText(count and ("- " .. v.progress.text) or "")
+    if count then
+        card.progress:SetPoint("TOPLEFT", card, "TOPLEFT", TEXT_LEFT, -y)
+        y = y + card.progress:GetStringHeight() + LINE_GAP
+    end
+    y = drawFacts(card, v, y)
+
+    -- The item list under its title, LIST_MAX rows of it.
+    local rows = v.list and v.list.rows or {}
+    card.listTitle:SetText(v.list and v.list.title or "")
+    if v.list then
+        card.listTitle:SetPoint("TOPLEFT", card, "TOPLEFT", TEXT_LEFT, -y)
+        y = y + card.listTitle:GetStringHeight() + LINE_GAP
+    end
+    card.listOffset = math.max(0, math.min(card.listOffset, #rows - LIST_MAX))
+    local shown = math.min(#rows, LIST_MAX)
+    for i = 1, shown do
+        local row, entry = listRow(card, i), rows[i + card.listOffset]
+        row.itemId = entry.itemId
+        row.left:SetText(entry.text)
+        row.right:SetText(entry.right or "")
+        row.left:SetWidth(TEXT_WIDTH - (row.right:GetStringWidth() or 0) - 8)
+        row:EnableMouseWheel(#rows > LIST_MAX) -- else the wheel stays the camera's
+        local height = row.left:GetStringHeight()
+        row:SetHeight(height)
+        row:SetPoint("TOPLEFT", card, "TOPLEFT", TEXT_LEFT, -y)
+        row:Show()
+        y = y + height + LINE_GAP
+    end
+    for i = shown + 1, #card.listRows do
+        card.listRows[i]:Hide()
+    end
+    card.listMore:SetText(#rows > LIST_MAX and Style.Gray(string.format("%d-%d of %d (mouse wheel over the list)",
+        card.listOffset + 1, card.listOffset + shown, #rows)) or "")
+    if #rows > LIST_MAX then
+        card.listMore:SetPoint("TOPLEFT", card, "TOPLEFT", TEXT_LEFT, -y)
+        y = y + card.listMore:GetStringHeight() + LINE_GAP
+    end
+
+    y = drawLines(card, v.body, y)
+    y = y - LINE_GAP -- none after the last block
+    card:SetHeight(y)
+    card:Show()
+    return y + 2 * CARD_PAD
+end
+
+--- Open step `index` under the current one, or close it when it's the one open.
+local function toggleOpen(index)
+    viewing = viewing ~= index and index or nil
+    render()
+end
+
+--- Row `i` under the current step, made on first use: number, title and its one value.
+local function nextRow(i)
+    local row = frame.rows[i]
+    if row then
+        return row
+    end
+    row = CreateFrame("Button", nil, frame)
+    row.isNextRow = true
+    row:SetWidth(WIDTH + 2 * BOX_SIDE)
+    row.edges = addEdges(row, 0, 0)
+    paintEdges(row.edges, ROW_EDGE)
+    row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    row.number = row:CreateFontString(nil, "OVERLAY", Compat.TrackerFonts())
+    row.number:SetPoint("TOPRIGHT", row, "TOPLEFT", BOX_SIDE + TEXT_LEFT - 6, -ROW_PAD)
+    row.value = row:CreateFontString(nil, "OVERLAY", Compat.TrackerFonts())
+    row.value:SetPoint("TOPRIGHT", row, "TOPRIGHT", -BOX_SIDE, -ROW_PAD)
+    row.title = row:CreateFontString(nil, "OVERLAY", Compat.TrackerFonts())
+    row.title:SetPoint("TOPLEFT", row, "TOPLEFT", BOX_SIDE + TEXT_LEFT, -ROW_PAD)
+    row.title:SetJustifyH("LEFT")
+    row.title:SetWordWrap(false)
+    paint(row.title, LINE_COLOR)
+    row:SetScript("OnEnter", function(self)
+        paint(self.title, BRIGHT_COLOR)
+        paintEdges(self.edges, HOVER_EDGE)
+        Compat.ShowTooltip(self, self.step.itemId, ns.PlanWindow.DetailLines(self.step))
+    end)
+    row:SetScript("OnLeave", function(self)
+        paint(self.title, LINE_COLOR)
+        paintEdges(self.edges, ROW_EDGE)
+        Compat.HideTooltip()
+    end)
+    row:SetScript("OnClick", function(self, mouse)
+        if mouse == "RightButton" then
+            Compat.ContextMenu(self, StepPanel.RowMenuItems(self.step))
+        elseif Compat.ShiftDown() then
+            linkStep(self.step)
+        else
+            Compat.HideTooltip()
+            toggleOpen(self.step.index)
+        end
+    end)
+    frame.rows[i] = row
+    return row
+end
+
+--- Draw `step` on collapsed row `row`, `top` px down the panel. Returns the row's height.
+local function drawRow(row, step, top, busy)
+    row.step = step
+    row:SetPoint("TOPLEFT", frame, "TOPLEFT", -BOX_SIDE, -top)
+    row.number:SetText(Style.Gray(tostring(step.index)))
+    local partly = (step.done or 0) > 0 and (step.qty or 0) > 0
+    row.title:SetText(Style.StepTitle(step) .. (partly and Style.Gray(string.format("  %d/%d", step.done, step.qty)) or ""))
+    row.value:SetText(Style.StepValue(step, COIN_Y))
+    row.title:SetWidth(TEXT_WIDTH - (row.value:GetStringWidth() or 0) - 8)
+    local height = row.title:GetStringHeight() + 2 * ROW_PAD
+    row:SetHeight(height)
+    row:SetAlpha(busy and 0.35 or 1)
+    row:SetEnabled(not busy)
+    row:Show()
+    return height
+end
+
+--- Under the header: the current step, the replan line, the next steps. Returns the bottom.
+local function drawSteps(v, busy)
+    local top = HEADER_HEIGHT + LINE_GAP
+    top = top + drawCard(frame.current, v, top, busy) + BOX_GAP
+    if v.replan then
+        top = top + LINE_GAP
+        frame.notice.label:SetText(Style.Yellow("Replan suggested: " .. v.replan))
+        frame.notice.reason = v.replan
+        local height = frame.notice.label:GetStringHeight()
+        frame.notice:SetPoint("TOPLEFT", frame, "TOPLEFT", TEXT_LEFT, -top)
+        frame.notice:SetHeight(height)
+        top = top + height + LINE_GAP + BOX_GAP
+    end
+    local used, opened = 0, false
+    for _, entry in ipairs(v.next) do
+        if entry.card then
+            opened = true
+            top = top + drawCard(frame.other, entry.card, top, busy) + BOX_GAP
+        else
+            used = used + 1
+            top = top + drawRow(nextRow(used), entry.step, top, busy) + BOX_GAP
+        end
+    end
+    for i = used + 1, #frame.rows do
+        frame.rows[i]:Hide()
+    end
+    if not opened then
+        frame.other:Hide()
+    end
+    if v.more > 0 then
+        frame.more:SetText(string.format("+ %d more step%s", v.more, v.more == 1 and "" or "s"))
+        frame.more:SetWidth(math.max(1, frame.more:GetTextWidth() or 0))
+        frame.more:SetPoint("TOPLEFT", frame, "TOPLEFT", TEXT_LEFT, -top)
+        top = top + BUTTON_HEIGHT
+    end
+    return top
 end
 
 render = function()
@@ -1003,130 +1439,45 @@ render = function()
         return
     end
     local v = StepPanel.View()
-    local title = StepPanel.Title()
-    if v.browsing then
-        title = title:gsub("(Step %d+)", Style.Yellow("%1")) -- not the step you're on
-    end
-    frame.title:SetText(title)
-    frame.planBar:SetMinMaxValues(0, math.max(1, v.plan and v.plan.total or 1))
-    frame.planBar:SetValue(v.plan and v.plan.finished or 0)
-    iconItemId = type(v.icon) == "number" and v.icon or nil
-    frame.icon.tex:SetTexture(iconItemId and Compat.ItemIcon(v.icon) or v.icon)
-    -- A headline too long for the large font takes the normal one before it's cut short (15 Dec
-    -- 2026: "Buy 35 x [Wastewander Water Po..." lost the item's name).
-    frame.head:SetFontObject("GameFontNormalLarge")
-    frame.head:SetPoint("TOPLEFT", frame, "TOPLEFT", 58, -40)
-    frame.head:SetText(v.head)
-    if frame.head.GetStringWidth and (frame.head:GetStringWidth() or 0) > WIDTH - 72 then
-        frame.head:SetFontObject("GameFontNormal")
-        frame.head:SetPoint("TOPLEFT", frame, "TOPLEFT", 58, -43)
-    end
-    -- The headline's button covers its text, only when the step has something to link.
-    local linkable = iconItemId or (shownStep() and shownStep().type == "train")
-    frame.headButton:SetWidth(math.max(1, math.min(frame.head.GetStringWidth and frame.head:GetStringWidth() or 0,
-        WIDTH - 72)))
-    if linkable then
-        frame.headButton:Show()
-    else
-        frame.headButton:Hide()
-    end
-    frame.sub:SetText(v.sub ~= "" and Style.Gray(v.sub) or "")
-    for i, fig in ipairs(frame.figures) do
-        fig.label:SetText(v.figures[i] and Style.Gray(v.figures[i][1]) or "")
-        fig.value:SetText(v.figures[i] and v.figures[i][2] or "")
-        if fig.rule then
-            if v.figures[i] then
-                fig.rule:Show()
-            else
-                fig.rule:Hide()
-            end
+    -- While a scan shows or a Replan builds, the steps' buttons are off: they'd act on a step you
+    -- can't see, or one about to be replaced.
+    local busy = (ns.Scanner and ns.Scanner.Busy()) or replanning
+    local folded = ui().stepFolded == true -- only the header, as the quest tracker folds
+    frame.title:SetText(StepPanel.Title())
+    local art = folded and "ui-questtrackerbutton-expand-all" or "ui-questtrackerbutton-collapse-all"
+    frame.fold:SetNormalAtlas(art)
+    frame.fold:SetPushedAtlas(art .. "-pressed")
+    setShown(frame.notice, v.replan ~= nil and not folded)
+    setShown(frame.more, v.more > 0 and not folded)
+    setShown(frame.spinner, replanning and not folded)
+    if folded then
+        frame.current:Hide()
+        frame.other:Hide()
+        for _, row in ipairs(frame.rows) do
+            row:Hide()
         end
+        frame:SetHeight(HEADER_HEIGHT)
+        return
     end
-    -- The card: the figures, the progress bar under them; hidden when it has neither.
-    local hasFigures = #v.figures > 0
-    local top = CARD_TOP
-    if hasFigures or v.progress then
-        local barTop = hasFigures and CARD_FIGURES_HEIGHT or CARD_PAD
-        local height = v.progress and (barTop + BAR_HEIGHT + CARD_PAD) or CARD_FIGURES_HEIGHT
-        frame.card:SetHeight(height)
-        frame.card:Show()
-        frame.bar:SetPoint("TOPLEFT", frame.card, "TOPLEFT", CARD_PAD, -barTop)
-        frame.bar:SetPoint("TOPRIGHT", frame.card, "TOPRIGHT", -CARD_PAD, -barTop)
-        top = top + height + GAP
-    else
-        frame.card:Hide()
+    frame:SetHeight(drawSteps(v, busy))
+    frame.current:SetAlpha(replanning and 0.35 or 1)
+    if flashDue then
+        flashDue = false
+        frame.current.flash:Stop()
+        frame.current.flash:Play()
     end
-    if v.browsing then
-        frame.browse:SetPoint("TOPLEFT", frame, "TOPLEFT", 12, -top)
-        frame.browse:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -12, -top)
-        frame.browse.label:SetText(v.browsing.text)
-        frame.browse:SetEnabled(v.browsing.back and not replanning)
-        frame.browse:Show()
-        top = top + BROWSE_HEIGHT + GAP
-    else
-        frame.browse.label:SetText("")
-        frame.browse:Hide()
-    end
-    frame.bodyBg:SetPoint("TOPLEFT", frame, "TOPLEFT", 10, -top)
-    top = top + 4 -- the message lines' margin inside their box
-    if v.progress then
-        frame.bar:Show()
-        frame.bar:SetMinMaxValues(0, math.max(1, v.progress.total))
-        frame.bar:SetValue(math.min(v.progress.done, v.progress.total))
-        frame.bar:SetStatusBarColor(rgb(v.progress.color))
-        frame.bar.text:SetText(v.progress.text)
-    else
-        frame.bar:Hide()
-        frame.bar.text:SetText("")
-    end
-    -- The item list first (title, then striped rows), then the message lines under it.
-    local list, y = v.list, 0
-    frame.listTitle:SetText(list and list.title or "")
-    frame.listTitle:SetPoint("TOPLEFT", frame, "TOPLEFT", 14, -top)
-    frame.scroll:ClearAllPoints()
-    frame.scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 14, -(top + (list and LIST_TITLE_HEIGHT or 0)))
-    frame.scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -30, BODY_BOTTOM + 4)
-    local rows = list and list.rows or {}
-    for i, entry in ipairs(rows) do
-        local row = listRow(i)
-        row.itemId = entry.itemId
-        row.left:SetText(entry.text)
-        row.right:SetText(entry.right or "")
-        row:SetPoint("TOPLEFT", frame.content, "TOPLEFT", 0, -(y + (i - 1) * LIST_ROW_HEIGHT))
-        row:Show()
-    end
-    for i = #rows + 1, #frame.listRows do
-        frame.listRows[i]:Hide()
-    end
-    y = y + #rows * LIST_ROW_HEIGHT + (list and 6 or 0)
-    frame.body:SetPoint("TOPLEFT", frame.content, "TOPLEFT", 0, -y)
-    frame.body:SetText(table.concat(v.body, "\n"))
-    frame.content:SetHeight(math.max(1, y + frame.body:GetStringHeight() + 4))
-    local step, run = shownStep()
-    -- While a scan shows, the step's buttons are off: Done or Skip would act on a step you can't see.
-    local scanning = ns.Scanner and ns.Scanner.Busy()
-    local shownIndex = scanning and -1 or (step and step.index or 0)
-    if frame.scrolledFor ~= shownIndex then
-        frame.scrolledFor = shownIndex
-        frame.scroll:SetVerticalScroll(0) -- a new step starts at the top
-    end
-    -- While a Replan builds, the step on show is about to be replaced: its buttons wait too.
-    local busy = scanning or replanning
-    local open = not busy and step ~= nil and step.status == "todo"
-    -- A finished step shown (browsed back to): Done reads Undo and reopens it.
-    local finished = not busy and step ~= nil and step.status ~= "todo"
-    frame.done:SetText(finished and "Undo" or "Done")
-    frame.done:SetEnabled(open or finished)
-    frame.skip:SetEnabled(open)
-    -- With the plan finished nothing is shown: < goes to its last step.
-    frame.prev:SetEnabled(not busy and run ~= nil and (step == nil and #run.steps > 0 or step ~= nil and step.index > 1))
-    frame.next:SetEnabled(not busy and run ~= nil and step ~= nil and step.index < #run.steps)
-    if replanning then
-        frame.spinner:Show()
-        frame.content:SetAlpha(0.35)
-    else
-        frame.spinner:Hide()
-        frame.content:SetAlpha(1)
+    frame.other:SetAlpha(busy and 0.35 or 1)
+end
+
+--- Redraw soon: item names arrive from the server several at once.
+local renderPending = false
+local function renderSoon()
+    if not renderPending then
+        renderPending = true
+        Compat.After(0.1, function()
+            renderPending = false
+            render()
+        end)
     end
 end
 
@@ -1135,10 +1486,10 @@ function StepPanel.Render()
     render()
 end
 
---- The panel's title: the plan and the step shown, e.g. "Quickest gold - Step 4 of 36" ("...
---- - scanning" while a scan has the panel).
+--- The panel's title: the plan and how far along it is, e.g. "Quickest gold - 6 of 36" ("... -
+--- scanning" while a scan has the panel).
 function StepPanel.Title()
-    local step, run = shownStep()
+    local step, run = topStep()
     if ns.Scanner and ns.Scanner.Busy() then
         return (run and run.title or "Forever AH Planner") .. " - scanning"
     elseif not run then
@@ -1146,33 +1497,58 @@ function StepPanel.Title()
     elseif not step then
         return run.title .. " - finished"
     end
-    return string.format("%s - Step %d of %d", run.title, step.index, #run.steps)
+    return string.format("%s - %d of %d", run.title, ns.Run.Counts(run))
 end
 
---- Browse to step `index` (nil: back to the current step).
-local function view(index)
-    local current = currentStep()
-    viewing = index
-    if current and index == current.index then
-        viewing = nil
-    end
-    render()
-end
-
---- Done / Skip on the step shown (browsed or current), then back to the current step.
-local function act(fn)
-    local step, run = shownStep()
-    if step and step.status == "todo" then
+--- Finish `step` of the followed plan with `fn(run, step)` (done or skipped), and close it if it
+--- was open under the current one.
+local function act(step, fn)
+    local run = currentRun()
+    if run and step and run.steps[step.index] == step and step.status == "todo" then
         fn(run, step)
-        viewing = nil
+        if viewing == step.index then
+            viewing = nil
+        end
         advanced()
         render()
     end
 end
 
+local function markDone(step)
+    act(step, function(run)
+        ns.Run.Complete(run, step, true)
+    end)
+end
+
+local function skipStep(step)
+    act(step, function(run)
+        ns.Run.Skip(run, step)
+        if step.type == "buy" and step.key then
+            -- Don't plan it again from the same data (its cheap listings were gone).
+            local state = ns.CharState()
+            state.skipped = state.skipped or {}
+            state.skipped[step.key .. "@" .. step.where] = Compat.Now()
+            ns.Notice(string.format("Skipped %s: new plans leave it out at the %s until newer data loads.",
+                Style.ItemText(step.itemId, true), placeName(step.where)))
+        end
+    end)
+end
+
+--- Make `step` the current one, even one still waiting for others.
+local function doNow(step)
+    act(step, function(run)
+        local blocker = ns.Run.Blocker(run, step)
+        if blocker then
+            ns.Notice(string.format("Step %d was waiting for step %d; doing it now anyway.", step.index,
+                blocker.index))
+        end
+        ns.Run.Focus(run, step)
+    end)
+end
+
 --- Reopen step `index` of the plan you follow, marked done or skipped by mistake, with the steps
---- that marking skipped or capped (Run.Undo), then go to the current step. A skipped buy may be
---- planned again. Learn, Rank and Level steps the game shows done finish again at once.
+--- that marking skipped or capped (Run.Undo). A skipped buy may be planned again. Learn, Rank and
+--- Level steps the game shows done finish again at once.
 function StepPanel.Undo(index)
     local run = currentRun()
     local step = run and run.steps[index]
@@ -1189,7 +1565,9 @@ function StepPanel.Undo(index)
     else
         ns.Notice(string.format("Step %d is done: the game shows it (your skill or recipes).", index))
     end
-    viewing = nil
+    if viewing == index then
+        viewing = nil
+    end
     advanced()
     render()
 end
@@ -1203,31 +1581,28 @@ local function openPlans()
     end
 end
 
---- The Menu button's entries, greyed out when they don't apply to the step shown.
-function StepPanel.MenuItems()
-    local step, run, current = shownStep()
-    -- While a scan has the panel, the entries for the step it hides are off.
-    local scanning = ns.Scanner and ns.Scanner.Busy()
-    local browsing = not scanning and step ~= nil and step ~= current
-    if scanning then
-        step = nil
+--- What a right-click on a step under the current one offers.
+function StepPanel.RowMenuItems(step)
+    if step.status ~= "todo" then
+        return { { text = "Undo step " .. step.index, onClick = function() StepPanel.Undo(step.index) end } }
     end
     return {
-        { text = current and ("Back to step " .. current.index) or "Back to the current step",
-            enabled = browsing and current ~= nil, onClick = function()
-                view(nil)
-            end },
-        { text = step and ("Do step " .. step.index .. " now") or "Do this step now",
-            enabled = browsing and step.status == "todo", onClick = function()
-                local blocker = ns.Run.Blocker(run, step)
-                if blocker then
-                    ns.Notice(string.format("Step %d was waiting for step %d; doing it now anyway.", step.index,
-                        blocker.index))
-                end
-                ns.Run.Focus(run, step)
-                viewing = nil
-                advanced()
-                render()
+        { text = "Do step " .. step.index .. " now", onClick = function() doNow(step) end },
+        { text = "Mark done", onClick = function() markDone(step) end },
+        { text = "Skip", onClick = function() skipStep(step) end },
+    }
+end
+
+--- The Menu button's entries, greyed out when they don't apply.
+function StepPanel.MenuItems()
+    local run = currentRun()
+    local last = run and ns.Run.LastFinished(run)
+    return {
+        { text = "Plans", onClick = openPlans },
+        { text = last and ("Undo step " .. last.index) or "Undo the last step",
+            enabled = last ~= nil and not (ns.Scanner and ns.Scanner.Busy()) and not replanning,
+            onClick = function()
+                StepPanel.Undo(last.index)
             end },
         { text = "Scan the AH", enabled = ahOpen and not ns.Scanner.Busy(), onClick = function()
             ns.Scanner.Start()
@@ -1242,6 +1617,10 @@ function StepPanel.MenuItems()
         { text = "Stop following", enabled = run ~= nil, onClick = function()
             StepPanel.Stop()
         end },
+        { text = "Hide the steps", onClick = function()
+            StepPanel.ToggleShown()
+            ns.Notice("Steps hidden: /fahp step, or Steps in the plan window, shows them again.")
+        end },
     }
 end
 
@@ -1251,329 +1630,302 @@ function StepPanel.OpenMenu(owner)
     end
 end
 
-local function button(f, label, width, point, x, y, onClick)
-    local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-    b:SetSize(width, 22)
-    b:SetPoint(point, f, point, x, y)
-    b:SetText(label)
-    b:SetScript("OnClick", onClick)
-    return b
-end
-
-local function create()
-    local f = CreateFrame("Frame", "ForeverAHPlannerStep", UIParent, "BasicFrameTemplateWithInset")
-    f:SetSize(WIDTH, HEIGHT)
-    f:SetMovable(true)
-    f:EnableMouse(true)
-    f:RegisterForDrag("LeftButton")
-    -- Dragging moves the panel only while it isn't docked; where you leave it is remembered.
-    f:SetScript("OnDragStart", function(self)
-        if not docked then
-            self:StartMoving()
-        end
-    end)
-    f:SetScript("OnDragStop", function(self)
-        self:StopMovingOrSizing()
-        self:SetUserPlaced(false) -- our saved position, not the client's layout cache
-        if not docked then
-            local point, _, relPoint, x, y = self:GetPoint(1)
-            if point then
-                ui().stepPos = { point, relPoint, x, y }
+--- An open step's widgets (drawCard fills and places them). `closes`: the card of a step other
+--- than the current one, which a click on its header closes.
+local function createCard(f, closes)
+    local lineFont, headFont = Compat.TrackerFonts()
+    local card = CreateFrame("Frame", nil, f)
+    card:SetSize(WIDTH, 1)
+    card.listOffset, card.close = 0, false
+    local level = card:GetFrameLevel() or 0
+    paintEdges(addEdges(card, BOX_SIDE, CARD_PAD), closes and OPEN_EDGE or CURRENT_EDGE)
+    if not closes then
+        -- A gold glow that fades in a second, when a step becomes the current one: steps finish on
+        -- their own, and the rest moving up is easy to miss.
+        local glow = card:CreateTexture(nil, "BACKGROUND")
+        glow:SetPoint("TOPLEFT", card, "TOPLEFT", -BOX_SIDE, CARD_PAD)
+        glow:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", BOX_SIDE, -CARD_PAD)
+        glow:SetColorTexture(1, 0.82, 0, 1)
+        glow:SetAlpha(0)
+        card.flash = glow:CreateAnimationGroup()
+        local fade = card.flash:CreateAnimation("Alpha")
+        fade:SetFromAlpha(0.4)
+        fade:SetToAlpha(0)
+        fade:SetDuration(1)
+        fade:SetSmoothing("OUT")
+    end
+    if closes then
+        -- Behind the icon, the item's name and the buttons, which keep their own clicks.
+        local close = CreateFrame("Button", nil, card)
+        close:SetPoint("TOPLEFT", card, "TOPLEFT", -BOX_SIDE, CARD_PAD)
+        close:SetPoint("TOPRIGHT", card, "TOPRIGHT", BOX_SIDE, CARD_PAD)
+        close:SetFrameLevel(level + 1)
+        close:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        local minus = close:CreateTexture(nil, "ARTWORK")
+        minus:SetSize(16, 16)
+        minus:SetPoint("TOPRIGHT", card, "TOPRIGHT", 0, 1)
+        minus:SetAtlas("ui-questtrackerbutton-secondary-collapse")
+        close:SetScript("OnClick", function(self, mouse)
+            if mouse == "RightButton" then
+                Compat.ContextMenu(self, StepPanel.RowMenuItems(card.step))
+            else
+                Compat.HideTooltip()
+                toggleOpen(card.step.index)
             end
-        end
-    end)
-    f:SetFrameStrata("HIGH")
-    f:SetClampedToScreen(true) -- docked past the screen edge on a narrow or scaled UI
-    if type(f.CloseButton) == "table" then
-        f.CloseButton:HookScript("OnClick", function()
-            ui().stepHidden = true -- stays closed until /fahp step or Follow
         end)
+        Style.Tooltip(close, function() return "Step " .. card.step.index end, "Click to close it.")
+        card.close = close
     end
 
-    -- The plan window, as a small Plans button in the title bar's left corner.
-    f.plansButton = Style.TitleButton(f, "Plans", "Open the plan window on the plan you follow.", openPlans)
-
-    -- The title fills the bar between that button and the close button; a long plan name is cut short.
-    local title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    title:SetPoint("TOPLEFT", f, "TOPLEFT", 64, -5)
-    title:SetPoint("TOPRIGHT", f, "TOPRIGHT", -30, -5)
-    title:SetWordWrap(false)
-    f.title = title
-
-    local function bar(height)
-        local b = CreateFrame("StatusBar", nil, f)
-        b:SetHeight(height)
-        b:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
-        local bg = b:CreateTexture(nil, "BACKGROUND")
-        bg:SetAllPoints()
-        bg:SetColorTexture(0, 0, 0, 0.5)
-        return b
-    end
-
-    -- The whole plan's progress, a thin gold bar under the title.
-    f.planBar = bar(4)
-    f.planBar:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -26)
-    f.planBar:SetPoint("TOPRIGHT", f, "TOPRIGHT", -12, -26)
-    f.planBar:SetStatusBarColor(1, 0.82, 0)
-
-    -- The item's icon (its tooltip on hover), the step in large type, and where it happens.
-    local icon = CreateFrame("Button", nil, f)
-    icon:SetSize(36, 36)
-    icon:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -38)
+    -- The item's icon, in the column before the text (its tooltip on hover).
+    local icon = CreateFrame("Button", nil, card)
+    icon:SetSize(ICON_SIZE, ICON_SIZE)
+    icon:SetPoint("TOPLEFT", card, "TOPLEFT", 0, 1)
+    icon:SetFrameLevel(level + 3)
     icon.tex = icon:CreateTexture(nil, "ARTWORK")
     icon.tex:SetAllPoints()
     icon:SetScript("OnEnter", function(self)
-        if iconItemId then
+        if card.itemId then
             -- The item's own tooltip, then what a click does.
-            Compat.ShowTooltip(self, iconItemId, { Style.Gray(ahOpen and "Click: show its listings in the auction window."
+            Compat.ShowTooltip(self, card.itemId, { Style.Gray(ahOpen and "Click: show its listings in the auction window."
                 or "At the AH, click to show its listings.") })
         else
-            Compat.ShowTooltip(self, nil, { StepPanel.Title(), StepPanel.View().head }) -- a trip, or no plan
+            Compat.ShowTooltip(self, nil, { StepPanel.Title(), card.view.head }) -- a trip, or no plan
         end
     end)
     icon:SetScript("OnLeave", Compat.HideTooltip)
     icon:SetScript("OnClick", function()
-        local step = shownStep()
         -- Shift-click links the item, as on an item in your bags (11 Dec 2026, the user: shift-
         -- clicking the recipe's icon never linked it; the icon only showed its listings).
         if Compat.ShiftDown() then
-            linkStep(step)
+            linkStep(card.step)
             return
         end
-        showInAH(step)
+        showInAH(card.step)
     end)
-    f.icon = icon
+    card.icon = icon
 
-    local head = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    head:SetPoint("TOPLEFT", f, "TOPLEFT", 58, -40)
-    head:SetWidth(WIDTH - 72)
-    head:SetJustifyH("LEFT")
-    head:SetWordWrap(false)
-    f.head = head
-    -- A button over the headline (sized to its text in render): a click, Shift or not, links the
-    -- step's item; hovering shows the item. The headline's own hyperlink (below) never got its
-    -- clicks in game (11 Dec 2026, the user: shift-clicking [Recipe: Elixir of Minor Agility] in
-    -- the title never linked it, the icon did), likely as the panel takes the mouse for dragging.
-    local headButton = CreateFrame("Button", nil, f)
-    headButton:SetPoint("TOPLEFT", head, "TOPLEFT", 0, 2)
-    headButton:SetSize(WIDTH - 72, 20)
+    local function text(key, font, width)
+        card[key] = textBlock(card, font)
+        card[key]:SetWidth(width)
+        return card[key]
+    end
+    text("head", headFont, TEXT_WIDTH):SetPoint("TOPLEFT", card, "TOPLEFT", TEXT_LEFT, 0)
+    -- A button over the headline (sized to its text in drawCard): a click, Shift or not, links the
+    -- step's item; hovering shows the item. The headline's own hyperlink never got its clicks in
+    -- game (11 Dec 2026, the user: shift-clicking [Recipe: Elixir of Minor Agility] in the title
+    -- never linked it, the icon did).
+    local headButton = CreateFrame("Button", nil, card)
+    headButton:SetPoint("TOPLEFT", card.head, "TOPLEFT", 0, 1)
+    headButton:SetPoint("BOTTOM", card.head, "BOTTOM", 0, 0)
+    headButton:SetFrameLevel(level + 3)
     headButton:SetScript("OnClick", function()
-        linkStep((shownStep()))
+        linkStep(card.step)
     end)
     headButton:SetScript("OnEnter", function(self)
-        if iconItemId then
-            Compat.ShowTooltip(self, iconItemId, { Style.Gray("Click: link it (chat, the box you're typing in,"
+        if card.itemId then
+            Compat.ShowTooltip(self, card.itemId, { Style.Gray("Click: link it (chat, the box you're typing in,"
                 .. " or the AH's search).") })
         else
             Compat.ShowTooltip(self, nil, { StepPanel.Title(), Style.Gray("Click: link its recipe in chat.") })
         end
     end)
     headButton:SetScript("OnLeave", Compat.HideTooltip)
-    f.headButton = headButton
-    -- The item name in the headline is its link: click it to put the link where a shift-click
-    -- would (the chat box you're typing in, a search box), as with items in your bags.
-    if f.SetHyperlinksEnabled then
-        f:SetHyperlinksEnabled(true)
-    end
-    f:SetScript("OnHyperlinkClick", function(_, _, text)
-        Compat.InsertLink(text)
-    end)
-    f:SetScript("OnHyperlinkEnter", function(self, link)
-        Compat.ShowLinkTooltip(self, link, { Style.Gray("Click: put the link in chat, or in the box you're typing in.") })
-    end)
-    f:SetScript("OnHyperlinkLeave", Compat.HideTooltip)
+    card.headButton = headButton
 
-    local sub = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    sub:SetPoint("TOPLEFT", f, "TOPLEFT", 58, -62)
-    sub:SetWidth(WIDTH - 72)
-    sub:SetJustifyH("LEFT")
-    sub:SetWordWrap(false)
-    f.sub = sub
-
-    -- The card (render sizes it): up to three figures, small gray label over the value, in
-    -- columns split by thin rules, and the step's progress bar along its bottom.
-    local card = CreateFrame("Frame", nil, f)
-    card:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -CARD_TOP)
-    card:SetPoint("TOPRIGHT", f, "TOPRIGHT", -12, -CARD_TOP)
-    card:SetHeight(CARD_FIGURES_HEIGHT)
-    local cardBg = card:CreateTexture(nil, "BACKGROUND")
-    cardBg:SetAllPoints()
-    cardBg:SetColorTexture(0, 0, 0, 0.3)
-    for _, edge in ipairs({ "TOP", "BOTTOM" }) do
-        local line = card:CreateTexture(nil, "BORDER")
-        line:SetHeight(1)
-        line:SetPoint(edge .. "LEFT", card, edge .. "LEFT", 0, 0)
-        line:SetPoint(edge .. "RIGHT", card, edge .. "RIGHT", 0, 0)
-        line:SetColorTexture(1, 1, 1, 0.1)
-    end
-    f.card = card
-    f.figures = {}
-    for i = 1, 3 do
-        local left = (i - 1) * CARD_COLUMN
-        local label = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        label:SetPoint("TOPLEFT", card, "TOPLEFT", left + CARD_PAD, -CARD_PAD)
-        local value = card:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-        value:SetPoint("TOPLEFT", label, "BOTTOMLEFT", 0, -2)
-        value:SetWidth(CARD_COLUMN - 2 * CARD_PAD)
-        value:SetJustifyH("LEFT")
-        value:SetWordWrap(false)
-        local rule
-        if i > 1 then
-            rule = card:CreateTexture(nil, "BORDER")
-            rule:SetSize(1, CARD_FIGURES_HEIGHT - 2 * CARD_PAD)
-            rule:SetPoint("TOPLEFT", card, "TOPLEFT", left, -CARD_PAD)
-            rule:SetColorTexture(1, 1, 1, 0.12)
+    text("sub", "GameFontHighlightSmall", TEXT_WIDTH - BUTTONS_WIDTH):SetWordWrap(false)
+    card.skip = textButton(card, "Skip", function()
+        if closes or not settling then
+            skipStep(card.step)
         end
-        f.figures[i] = { label = label, value = value, rule = rule }
-    end
-
-    -- The step's progress, in the action's color (render places it in the card).
-    f.bar = bar(BAR_HEIGHT)
-    f.bar:SetFrameLevel((card:GetFrameLevel() or 0) + 1)
-    f.bar.text = f.bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    f.bar.text:SetPoint("CENTER", f.bar, "CENTER", 0, 0)
-
-    -- While you browse another step: an amber bar that takes you back to yours on a click.
-    local browse = CreateFrame("Button", nil, f)
-    browse:SetHeight(BROWSE_HEIGHT)
-    local browseBg = browse:CreateTexture(nil, "BACKGROUND")
-    browseBg:SetAllPoints()
-    browseBg:SetColorTexture(1, 0.82, 0, 0.16)
-    local browseEdge = browse:CreateTexture(nil, "BORDER")
-    browseEdge:SetPoint("TOPLEFT", browse, "TOPLEFT", 0, 0)
-    browseEdge:SetPoint("BOTTOMLEFT", browse, "BOTTOMLEFT", 0, 0)
-    browseEdge:SetWidth(2)
-    browseEdge:SetColorTexture(1, 0.82, 0, 0.9)
-    browse:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
-    browse.label = browse:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    browse.label:SetPoint("LEFT", browse, "LEFT", 8, 0)
-    browse.label:SetPoint("RIGHT", browse, "RIGHT", -6, 0)
-    browse.label:SetJustifyH("LEFT")
-    browse.label:SetWordWrap(false)
-    browse:SetScript("OnClick", function()
-        view(nil)
     end)
-    Style.Tooltip(browse, function()
-        local _, _, current = shownStep()
-        return current and ("Back to step " .. current.index) or "Plan finished"
-    end, "You're looking at another step of the plan (< >). Click to go back to the one you're on.")
-    browse:Hide()
-    f.browse = browse
+    card.skip:SetWidth(math.max(1, card.skip:GetTextWidth() or 0))
+    -- "Done | Skip"
+    card.split = card:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+    card.split:SetText("||") -- one bar: the game reads a single one as a code's start
+    card.split:SetPoint("RIGHT", card.skip, "LEFT", -BUTTON_GAP, 0)
+    card.skip:SetFrameLevel(level + 3)
+    card.act = textButton(card, "Done", function()
+        local step = card.step
+        if not step then
+            return
+        elseif step.status ~= "todo" then
+            StepPanel.Undo(step.index)
+        elseif closes then
+            doNow(step)
+        elseif not settling then
+            markDone(step)
+        end
+    end)
+    card.act:SetFrameLevel(level + 3)
+    Style.Tooltip(card.act, function()
+        return card.step.status ~= "todo" and "Undo" or closes and "Do now" or "Done"
+    end, function()
+        if card.step.status ~= "todo" then
+            return "Reopen this step, marked " .. card.step.status .. " by mistake, and the steps that"
+                .. " marking skipped or cut short."
+        elseif closes then
+            return "Make this the current step, before the ones above it. Right-click a step to mark it done."
+        end
+        return "Mark the current step as done. A buy marked done with nothing counted counts as fully bought."
+    end)
+    Style.Tooltip(card.skip, "Skip", "Skip this step and the steps that depend on it (posting what you"
+        .. " skipped buying). A skipped buy stays out of new plans until newer data loads.")
 
-    -- The message area's darker box (render moves its top), then a rule over the buttons.
-    local bodyBg = f:CreateTexture(nil, "BACKGROUND", nil, 7)
-    bodyBg:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -10, BODY_BOTTOM)
-    bodyBg:SetColorTexture(0, 0, 0, 0.3)
-    f.bodyBg = bodyBg
-    local buttonsRule = f:CreateTexture(nil, "ARTWORK")
-    buttonsRule:SetHeight(1)
-    buttonsRule:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12, BODY_BOTTOM - 4)
-    buttonsRule:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, BODY_BOTTOM - 4)
-    buttonsRule:SetColorTexture(1, 1, 1, 0.15)
+    text("progress", lineFont, TEXT_WIDTH)
+    card.facts, card.lines = {}, {} -- made as they are needed: factRow, bodyLine
+    text("listTitle", lineFont, TEXT_WIDTH)
+    card.listRows = {}
+    text("listMore", "GameFontHighlightSmall", TEXT_WIDTH)
+    card:Hide()
+    return card
+end
 
-    -- The message lines scroll when they don't fit (a long Get list, 3 Dec 2026). The scroll bar
-    -- sits in the right margin and hides while everything fits.
-    local scroll = CreateFrame("ScrollFrame", nil, f, "UIPanelScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -CARD_TOP)
-    scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -30, BODY_BOTTOM + 4)
-    -- Blizzard's ScrollFrame_OnScrollRangeChanged hides the bar while nothing scrolls when this is
-    -- set (Blizzard_SharedXML/SecureScrollTemplates.lua); the template's OnLoad already ran and
-    -- showed it, so start it hidden, as Blizzard's own input scroll frames do.
-    scroll.scrollBarHideable = true
-    if type(scroll.ScrollBar) == "table" then
-        scroll.ScrollBar:Hide()
+--- The yellow line under the current step while a replan would help: a click replans.
+local function createNotice(f)
+    local notice = CreateFrame("Button", nil, f)
+    notice:SetWidth(TEXT_WIDTH)
+    notice.label = notice:CreateFontString(nil, "OVERLAY", Compat.TrackerFonts())
+    notice.label:SetPoint("TOPLEFT", notice, "TOPLEFT", 0, 0)
+    notice.label:SetWidth(TEXT_WIDTH)
+    notice.label:SetJustifyH("LEFT")
+    notice.label:SetSpacing(3)
+    notice:SetScript("OnClick", function()
+        if not ns.PlansBuilding() then
+            StepPanel.ReplanNow()
+        end
+    end)
+    notice.reason = ""
+    Style.Tooltip(notice, "Replan", function()
+        return "Suggested: " .. notice.reason .. ". Click to rebuild the plan you follow."
+    end)
+    notice:Hide()
+    return notice
+end
+
+--- Anchor the panel by its top-left corner where it now is, so it grows downward. Returns the
+--- corner, or nil when the client doesn't say.
+local function pinTop()
+    local left, top = frame:GetLeft(), frame:GetTop()
+    if left and top then
+        frame:ClearAllPoints()
+        frame:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
     end
-    local content = CreateFrame("Frame", nil, scroll)
-    content:SetSize(BODY_WIDTH, 1)
-    scroll:SetScrollChild(content)
-    -- An item list's title stays put above the scrolling part (render moves the scroll frame
-    -- down under it); its rows (listRow) scroll, above the message lines.
-    f.listTitle = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    f.listTitle:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -CARD_TOP)
-    f.listTitle:SetWidth(BODY_WIDTH)
-    f.listTitle:SetJustifyH("LEFT")
-    f.listRows = {}
-    local body = content:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    body:SetPoint("TOPLEFT", content, "TOPLEFT", 0, 0)
-    body:SetWidth(BODY_WIDTH)
-    body:SetJustifyH("LEFT")
-    body:SetJustifyV("TOP")
-    body:SetSpacing(3)
-    f.scroll, f.content, f.body = scroll, content, body
+    return left, top
+end
 
-    -- Blizzard's spinner (SharedXML SpinnerTemplate) over the message area while a Replan builds;
+--- The header, the quest tracker's own ("All Objectives"): the plan and how far along it is over
+--- the tracker's line, with its fold and filter buttons (the menu). It moves the panel; a click
+--- opens the plan window.
+local function createHeader(f)
+    local _, headFont = Compat.TrackerFonts()
+    local header = CreateFrame("Button", nil, f)
+    header:SetSize(WIDTH, HEADER_HEIGHT)
+    header:SetPoint("TOPLEFT", f, "TOPLEFT", 0, 0)
+    local art = header:CreateTexture(nil, "BACKGROUND")
+    art:SetPoint("CENTER", header, "CENTER", 0, 0)
+    -- The art is 300 wide with 12 clear on each side, for the tracker's 260: widened to reach 8 past
+    -- this panel's sides, as it does the tracker's, so the buttons sit inside its lines.
+    art:SetAtlas("ui-questtracker-primary-objective-header")
+    art:SetSize(WIDTH + 42, 40)
+    header:RegisterForDrag("LeftButton")
+    -- Dragging moves the panel only while it isn't docked; where you leave it is remembered.
+    header:SetScript("OnDragStart", function()
+        if not docked then
+            f:StartMoving()
+        end
+    end)
+    header:SetScript("OnDragStop", function()
+        f:StopMovingOrSizing()
+        f:SetUserPlaced(false) -- our saved position, not the client's layout cache
+        if not docked then
+            local left, top = pinTop()
+            if left and top then
+                ui().stepPos = { "TOPLEFT", "BOTTOMLEFT", left, top }
+            end
+        end
+    end)
+    header:SetScript("OnClick", openPlans)
+    Style.Tooltip(header, StepPanel.Title, "Click: open or close the plan window. Drag to move the steps.")
+
+    --- One of the header's small red buttons, with the tracker's art.
+    local function redButton(right, onClick)
+        local b = CreateFrame("Button", nil, header)
+        b:SetSize(18, 19)
+        b:SetPoint("RIGHT", header, "RIGHT", -right, 0)
+        b:SetHighlightAtlas("ui-questtrackerbutton-red-highlight", "ADD")
+        b:SetScript("OnClick", onClick)
+        return b
+    end
+    f.fold = redButton(1, function()
+        ui().stepFolded = not ui().stepFolded or nil
+        render()
+    end)
+    Style.Tooltip(f.fold, function()
+        return ui().stepFolded and "Show the steps" or "Fold the steps"
+    end, "Folded, only this header stays.")
+    f.menu = redButton(21, function(self)
+        StepPanel.OpenMenu(self)
+    end)
+    f.menu:SetNormalAtlas("ui-questtrackerbutton-filter")
+    f.menu:SetPushedAtlas("ui-questtrackerbutton-filter-pressed")
+    Style.Tooltip(f.menu, "Menu", "Plans, undo the last step, scan the AH, replan, stop following.")
+
+    f.title = header:CreateFontString(nil, "ARTWORK", headFont)
+    f.title:SetPoint("LEFT", header, "LEFT", 7, 0)
+    f.title:SetWidth(WIDTH - 7 - 44)
+    f.title:SetJustifyH("LEFT")
+    f.title:SetWordWrap(false)
+    f.header = header
+end
+
+local function create()
+    -- No mouse on the frame itself: clicks between its lines reach the world, as through the
+    -- quest tracker. In the tracker's strata too, so windows open over it.
+    local f = CreateFrame("Frame", "ForeverAHPlannerStep", UIParent)
+    f:SetSize(WIDTH, PLACE_HEIGHT)
+    f:SetMovable(true)
+    f:SetFrameStrata("LOW")
+    f:SetClampedToScreen(true) -- docked past the screen edge on a narrow or scaled UI
+
+    -- The tracker's own background, see-through unless the Settings tab says otherwise. The
+    -- NineSlice panel reads these two off its parent as it loads.
+    f.layoutType, f.layoutTextureKit = "UniqueCornersLayout", "common-opacity-background"
+    f.backdrop = CreateFrame("Frame", nil, f, "NineSlicePanelTemplate")
+    -- The same margin around the header's lines on every side.
+    f.backdrop:SetPoint("TOPLEFT", f, "TOPLEFT", -14, 6)
+    f.backdrop:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", 14, -6)
+    f.backdrop:SetFrameLevel(f:GetFrameLevel())
+    f.backdrop:SetAlpha(ns.GetOpacity("stepopacity") / 100)
+
+    createHeader(f)
+    -- The current step's card, the replan line, then the next steps' rows (nextRow), one of which
+    -- may be open (the other card), and how many more there are.
+    f.current = createCard(f, false)
+    f.other = createCard(f, true)
+    f.notice = createNotice(f)
+    f.rows = {}
+    f.more = textButton(f, "", function()
+        local following = StepPanel.Following()
+        ns.PlanWindow.Open(following and following.kind)
+    end, "GameFontDisable")
+    Style.Tooltip(f.more, "More steps", "Open the plan window, which lists them all. How many show here is in its"
+        .. " Settings tab.")
+
+    -- Blizzard's spinner (SharedXML SpinnerTemplate) over the current step while a Replan builds;
     -- a client without the template gets the text alone.
     local okSpin, spinner = pcall(CreateFrame, "Frame", nil, f, "SpinnerTemplate")
     if not okSpin then
         spinner = CreateFrame("Frame", nil, f)
     end
-    spinner:SetSize(44, 44)
-    spinner:SetPoint("CENTER", scroll, "CENTER", 0, 10)
-    spinner:SetFrameLevel((scroll:GetFrameLevel() or 0) + 10)
+    spinner:SetSize(32, 32)
+    spinner:SetPoint("CENTER", f.current, "CENTER", 0, 8)
+    spinner:SetFrameLevel((f.current:GetFrameLevel() or 0) + 10)
     local spinText = spinner:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    spinText:SetPoint("TOP", spinner, "BOTTOM", 0, -4)
+    spinText:SetPoint("TOP", spinner, "BOTTOM", 0, -2)
     spinText:SetText(Style.PLANNING)
     spinner:Hide()
     f.spinner = spinner
-
-    -- One row: browse, the two per-step actions, and a menu for the rest.
-    f.prev = button(f, "<", 30, "BOTTOMLEFT", 12, 10, function()
-        local step, run = shownStep()
-        if step then
-            view(step.index - 1)
-        elseif run and #run.steps > 0 then
-            view(#run.steps) -- the plan is finished: its last step
-        end
-    end)
-    f.next = button(f, ">", 30, "BOTTOMLEFT", 44, 10, function()
-        local step = shownStep()
-        if step then
-            view(step.index + 1)
-        end
-    end)
-    -- Three groups, a little apart: browse, the step's two actions (Done a little wider), the menu.
-    f.done = button(f, "Done", 78, "BOTTOMLEFT", 88, 10, function()
-        local shown = shownStep()
-        if shown and shown.status ~= "todo" then
-            StepPanel.Undo(shown.index)
-            return
-        end
-        act(function(run, step)
-            ns.Run.Complete(run, step, true)
-        end)
-    end)
-    f.skip = button(f, "Skip", 74, "BOTTOMLEFT", 170, 10, function()
-        act(function(run, step)
-            ns.Run.Skip(run, step)
-            if step.type == "buy" and step.key then
-                -- Don't plan it again from the same data (its cheap listings were gone).
-                local state = ns.CharState()
-                state.skipped = state.skipped or {}
-                state.skipped[step.key .. "@" .. step.where] = Compat.Now()
-                ns.Notice(string.format("Skipped %s: new plans leave it out at the %s until newer data loads.",
-                    Style.ItemText(step.itemId, true), placeName(step.where)))
-            end
-        end)
-    end)
-    f.menu = button(f, "Menu", 74, "BOTTOMRIGHT", -12, 10, function(self)
-        StepPanel.OpenMenu(self)
-    end)
-    Style.Tooltip(f.done, function()
-        local step = shownStep()
-        return step and step.status ~= "todo" and "Undo" or "Done"
-    end, function()
-        local step = shownStep()
-        if step and step.status ~= "todo" then
-            return "Reopen the step shown, marked " .. step.status .. " by mistake, and the steps that"
-                .. " marking skipped or cut short."
-        end
-        return "Mark the step shown as done. A buy marked done with nothing counted counts as fully bought."
-    end)
-    Style.Tooltip(f.skip, "Skip", "Skip the step shown and the steps that depend on it (posting what you"
-        .. " skipped buying). A skipped buy stays out of new plans until newer data loads.")
-    Style.PlainBackground(f)
-    Style.MetalBorder(f)
-    Style.SetBackgroundOpacity(f, ns.GetOpacity("stepopacity"))
     f:Hide()
     return f
 end
@@ -1581,32 +1933,46 @@ end
 --- The Settings tab's step panel opacity, applied once the panel exists.
 function StepPanel.ApplyOpacity()
     if frame then
-        Style.SetBackgroundOpacity(frame, ns.GetOpacity("stepopacity"))
+        frame.backdrop:SetAlpha(ns.GetOpacity("stepopacity") / 100)
     end
 end
 
---- Anchor the panel: to the auction window's right while it is open, else where you left it.
+--- The open window the panel sits beside, and the gap: the auction window or the bank, each if the
+--- Settings tab says so. The bank's page tabs hang off its right side (Camelot/BankFrame.lua).
+local function dockTarget()
+    if ahOpen and ns.GetStepOption("snapah") then
+        return Compat.AuctionHouseFrame(), 18
+    elseif bankOpen and ns.GetStepOption("snapbank") then
+        return Compat.BankFrame(), 18 + BANK_TABS
+    end
+end
+
+--- Anchor the panel: to the right of the window it snaps to while that is open, else where you left it.
 local function place()
-    local ah = Compat.AuctionHouseFrame()
+    local window, gap = dockTarget()
     local err
     docked = false
-    if ahOpen and ah then
+    if window then
         docked, err = pcall(function()
             frame:ClearAllPoints()
-            frame:SetPoint("TOPLEFT", ah, "TOPRIGHT", 4, 0)
+            frame:SetPoint("TOPLEFT", window, "TOPRIGHT", gap, -6)
         end)
     end
     if not docked then
         frame:ClearAllPoints()
+        -- Read with the height the panel had when it was fixed (positions saved before 21 Dec 2026
+        -- may be by another corner), then held by its top.
+        frame:SetHeight(PLACE_HEIGHT)
         local p = ui().stepPos
         if p then
             frame:SetPoint(p[1], UIParent, p[2], p[3], p[4])
         else
             frame:SetPoint("RIGHT", UIParent, "RIGHT", -60, 60)
         end
+        pinTop()
     end
-    debug(string.format("panel %s%s", docked and "docked to the AH" or "undocked",
-        err and (" (dock failed: " .. tostring(err) .. ")") or (ahOpen and not ah and " (no AuctionHouseFrame)" or "")))
+    debug(string.format("panel %s%s", docked and "docked" or "undocked",
+        err and (" (dock failed: " .. tostring(err) .. ")") or (ahOpen and not window and " (nothing to dock to)" or "")))
 end
 
 --- Show the panel and place it.
@@ -1630,6 +1996,34 @@ local function showPanel()
     return true
 end
 
+-- Combat, by its events: the game's own answer can lag behind them.
+local inCombat = false
+local autoHidden = false -- hidden for combat or an instance, to come back after
+
+--- Hide the panel while you fight or in an instance (Settings tab), and bring it back after, unless
+--- you had closed it. Opening it yourself meanwhile shows it.
+local function autoHide()
+    local away = (inCombat and ns.GetStepOption("hidecombat")) or (Compat.InInstance() and ns.GetStepOption("hideinstance"))
+    if away and frame and frame:IsShown() then
+        frame:Hide()
+        autoHidden = true
+    elseif not away and autoHidden then
+        autoHidden = false
+        if not ui().stepHidden then
+            showPanel()
+        end
+    end
+end
+
+--- A Settings tab option of the panel changed (ns.SetStepOption).
+function StepPanel.ApplyOptions()
+    if frame and frame:IsShown() then
+        place()
+        render()
+    end
+    autoHide()
+end
+
 --- The plan being followed: { kind, title, finished, total }, or nil.
 function StepPanel.Following()
     local run = currentRun()
@@ -1646,8 +2040,8 @@ local openedForScan = false -- the panel was closed and opened for a scan: close
 
 --- A scan started (`active`) or ended (UI/Scanner.lua). It takes the panel over while
 --- it runs, opening the panel if it was closed (and closing it again after, without changing
---- your choice to keep it closed); when it ends, the step shown before comes back as it was
---- (browsing included: the scan leaves `viewing` alone).
+--- your choice to keep it closed); when it ends, the current step comes back as it was, and so
+--- does the step open under it (the scan leaves `viewing` alone).
 function StepPanel.ScanChanged(active)
     if active then
         if not (frame and frame:IsShown()) then
@@ -1664,11 +2058,11 @@ function StepPanel.ScanChanged(active)
     render()
 end
 
---- Open the panel on step `index` of the followed plan (a click in the plan window).
+--- Open the panel with step `index` of the followed plan open (a click in the plan window).
 function StepPanel.ShowStep(index)
-    ui().stepHidden = false
+    ui().stepHidden, ui().stepFolded = false, nil
+    viewing = index
     showPanel()
-    view(index)
 end
 
 --- Remember what a run was built from, for the replan suggestion (Run.ReplanReason).
@@ -1692,14 +2086,14 @@ function StepPanel.Start(plan)
     state.run = ns.Run.New(plan, Compat.Now())
     stamp(state.run)
     announced = {}
-    viewing = nil
+    viewing, lastCurrent = nil, nil
     ns.Notice("Following " .. plan.title .. ". The step panel shows each step; it docks to the auction window.")
     advanced()
     arriveIfHere()
     if ns.PlanWindow then
         ns.PlanWindow.Render()
     end
-    ui().stepHidden = false
+    ui().stepHidden, ui().stepFolded = false, nil
     showPanel()
 end
 
@@ -1713,7 +2107,7 @@ function StepPanel.Replan(plan)
     local run, carried = ns.Run.Replan(state.run, plan, Compat.Now())
     stamp(run)
     state.run = run
-    viewing, announced = nil, {}
+    viewing, lastCurrent, announced = nil, nil, {}
     ns.Notice(string.format("Plan updated: %d steps%s.", #run.steps,
         carried > 0 and string.format(", %d of them kept to sell what you already bought", carried) or ""))
     advanced()
@@ -1766,7 +2160,7 @@ function StepPanel.Stop()
         state.run = nil
         ns.Notice("Stopped following the plan.")
     end
-    live, track, viewing = nil, nil, nil
+    live, track, viewing, lastCurrent = {}, nil, nil, nil
     render()
     if ns.PlanWindow then
         ns.PlanWindow.Render()
@@ -1825,7 +2219,7 @@ function handlers.AUCTION_HOUSE_SHOW()
     ahOpen, warned, answered = true, false, sent
     side = Compat.AuctionHouseSide()
     debug("auction house side: " .. tostring(side))
-    live = nil
+    live = {}
     arriveIfHere()
     local step, run = currentStep()
     debug("following: " .. (step and ("step " .. step.index .. " (" .. step.type .. ")")
@@ -1848,7 +2242,7 @@ end
 
 function handlers.AUCTION_HOUSE_CLOSED()
     recount()
-    ahOpen, side, live, note = false, nil, nil, nil
+    ahOpen, side, live, note = false, nil, {}, nil
     if frame and frame:IsShown() then
         place() -- undock, back to where you left it
         render()
@@ -1932,7 +2326,38 @@ function handlers.TRAINER_SHOW()
 end
 
 function handlers.BANKFRAME_OPENED()
+    bankOpen = true
     arriveAt("bank")
+    Compat.After(0, function() -- once its window shows
+        if bankOpen and frame and frame:IsShown() then
+            place()
+            render()
+        end
+    end)
+end
+
+function handlers.BANKFRAME_CLOSED()
+    bankOpen = false
+    if frame and frame:IsShown() then
+        place()
+        render()
+    end
+end
+
+function handlers.PLAYER_REGEN_DISABLED()
+    inCombat = true
+    autoHide()
+end
+
+function handlers.PLAYER_REGEN_ENABLED()
+    inCombat = false
+    autoHide()
+end
+
+--- A loading screen ended: into or out of an instance, or a /reload mid-fight.
+function handlers.PLAYER_ENTERING_WORLD()
+    inCombat = Compat.InCombat()
+    autoHide()
 end
 
 function handlers.MERCHANT_CLOSED()
@@ -1985,7 +2410,6 @@ local function purchased(source, itemId, qty, name)
             if s.type == "buy" and s.status == "todo" and (side == nil or s.where == side) and matches(s)
                 and ns.Run.Blocker(run, s) == nil then
                 ns.Run.Focus(run, s)
-                viewing = nil
                 advanced()
                 step = s
                 break
@@ -2024,7 +2448,6 @@ function handlers.UNIT_SPELLCAST_SUCCEEDED(unit, _, spellId)
             return
         end
         ns.Run.Focus(run, other)
-        viewing = nil
         advanced()
         step = other
     end
@@ -2073,7 +2496,6 @@ function handlers.NEW_RECIPE_LEARNED(spellId)
             ns.Run.Complete(run, s)
             ns.Notice(string.format("Step %d done: %s %s.", s.index, DONE_VERB[s.type],
                 Style.RecipeName(s.spellId, s.type == "learn" and s.itemId or nil)))
-            viewing = nil
             advanced()
             render()
             return
@@ -2108,12 +2530,10 @@ end
 
 --- The item key info a click on the item's icon was waiting for has loaded: show it now.
 function handlers.ITEM_KEY_ITEM_INFO_RECEIVED(itemId)
-    if pendingShow and pendingShow == itemId and ahOpen then
+    local step = pendingShow
+    if step and step.itemId == itemId and ahOpen then
         pendingShow = nil
-        local step = shownStep()
-        if step and step.itemId == itemId then
-            showInAH(step)
-        end
+        showInAH(step)
     end
 end
 
@@ -2128,6 +2548,16 @@ function handlers.GET_ITEM_INFO_RECEIVED(itemId)
         end
     elseif step and step.itemId == itemId and frame and frame:IsShown() then
         render() -- its name in the headline becomes its link
+    elseif frame and frame:IsShown() then
+        for _, row in ipairs(frame.rows) do
+            if row:IsShown() and row.step.itemId == itemId then
+                renderSoon() -- "item N" becomes its name
+                return
+            end
+        end
+        if frame.other:IsShown() and frame.other.step.itemId == itemId then
+            renderSoon()
+        end
     end
 end
 

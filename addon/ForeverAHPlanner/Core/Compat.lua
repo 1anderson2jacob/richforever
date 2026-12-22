@@ -874,6 +874,20 @@ function Compat.AuctionHouseFrame()
     return AuctionHouseFrame
 end
 
+--- The bank window while it shows, else nil (a bag addon may show its own in its place).
+function Compat.BankFrame()
+    return BankFrame and BankFrame:IsShown() and BankFrame or nil
+end
+
+--- Whether you're fighting, and whether you're in a dungeon, raid or battleground.
+function Compat.InCombat()
+    return UnitAffectingCombat ~= nil and UnitAffectingCombat("player") == true
+end
+
+function Compat.InInstance()
+    return IsInInstance ~= nil and (IsInInstance()) == true
+end
+
 --- Reload the UI (/reload): the only way to load a newer data file. Addons can't reach the
 --- network or start programs, so the sync on your computer writes the file and this loads it.
 function Compat.ReloadUI()
@@ -907,6 +921,13 @@ function Compat.Print(msg, always)
         return
     end
     DEFAULT_CHAT_FRAME:AddMessage("|cff33ff99Forever AH Planner|r: " .. tostring(msg))
+end
+
+--- The quest tracker's fonts, by name: its lines' and its headers' (Blizzard_ObjectiveTracker).
+--- Text in them follows the tracker's text size (Edit Mode). Else the closest common ones.
+function Compat.TrackerFonts()
+    return ObjectiveTrackerLineFont and "ObjectiveTrackerLineFont" or "GameFontHighlight",
+        ObjectiveTrackerHeaderFont and "ObjectiveTrackerHeaderFont" or "GameFontNormalMed2"
 end
 
 -- Location ------------------------------------------------------------------------------------

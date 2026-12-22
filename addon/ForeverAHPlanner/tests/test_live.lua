@@ -98,6 +98,45 @@ return function(t)
         t.eq({ Run.Counts(run) }, { 1, 5 })
     end)
 
+    t.it("lists the next steps in the order you'd reach them, and the last one finished", function()
+        local ns = t.fresh()
+        local R = ns.Run
+        local function step(type, depends, extra)
+            local s = { type = type, qty = 1, price = 1, depends = depends }
+            for k, v in pairs(extra or {}) do
+                s[k] = v
+            end
+            return s
+        end
+        -- 4 is a cooldown cast ready once its reagent (2) is bought: it jumps ahead of 3. 5 waits
+        -- for its cooldown, and 6 for 5: after everything else.
+        local run = R.New({ kind = "most", title = "Most", steps = { step("travel"), step("buy"), step("buy"),
+            step("craft", { 2 }, { cooldown = 100 }), step("craft", { 2 }, { cooldown = 100, readyAt = 5000 }),
+            step("post", { 5 }), step("post", { 3 }) } }, 1000)
+        local function order(first, limit)
+            local list = {}
+            for i, s in ipairs(R.Upcoming(run, 1000, first, limit)) do
+                list[i] = s.index
+            end
+            return list
+        end
+        t.eq(order(run.steps[1]), { 2, 4, 3, 7, 5, 6 })
+        t.eq(order(run.steps[1], 2), { 2, 4 })
+        t.eq(order(nil, 1), { 1 }, "no step to start after")
+        -- It matches what Current gives as each is finished.
+        t.eq(R.LastFinished(run), nil)
+        for _, index in ipairs({ 1, 2, 4, 3, 7 }) do
+            t.eq(R.Current(run, 1000).index, index)
+            R.Complete(run, run.steps[index], true)
+            t.eq(R.LastFinished(run).index, index)
+        end
+        t.eq(R.Current(run, 1000), nil, "the rest waits for the cooldown")
+        R.Skip(run, run.steps[5]) -- takes 6 along: the skip is what Undo should reopen
+        t.eq(R.LastFinished(run).index, 5)
+        R.Undo(run, run.steps[5])
+        t.eq({ run.steps[6].status, R.LastFinished(run).index }, { "todo", 7 })
+    end)
+
     t.it("a focused step goes first until it's done", function()
         local ns = t.fresh()
         local Run = ns.Run

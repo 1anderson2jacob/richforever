@@ -10,7 +10,7 @@
 -- luacheck: globals GetNumTrainerServices GetTrainerServiceInfo GetTrainerServiceCost GetTrainerServiceSkillReq
 -- luacheck: globals GetTrainerServiceTypeFilter GetTrainerServiceStepIndex IsTradeskillTrainer debugprofilestop
 -- luacheck: globals C_Map C_AddOns ShortestPathForever GetMerchantNumItems GetMerchantItemID GetMerchantItemInfo
--- luacheck: globals GetSubZoneText
+-- luacheck: globals GetSubZoneText BankFrame IsInInstance
 
 return function(t)
     local function readToc()
@@ -67,10 +67,16 @@ return function(t)
             GetChecked = function(self) return self.checked == true end,
             CreateFontString = function(self)
                 local fs = stub("FontString")
-                fs.parent = self
+                fs.parent, fs.text = self, ""
                 return fs
             end,
             CreateTexture = function() return stub("Texture") end,
+            CreateAnimationGroup = function()
+                local group = stub("AnimationGroup")
+                rawset(group, "Play", function(self) self.plays = (rawget(self, "plays") or 0) + 1 end)
+                return group
+            end,
+            CreateAnimation = function() return stub("Animation") end,
             SetAlpha = function(self, a) self.alpha = a end,
             SetColorTexture = function(self, r, g, b, a) self.color = { r, g, b, a } end,
         }
@@ -433,9 +439,15 @@ return function(t)
     end
 
 
-    --- Open the step panel's Menu and pick the entry starting with `label`; returns the entry.
+    --- Click the step panel's menu button (an icon in its header).
+    local function openMenu()
+        local panel = find("Frame", function(f) return f.name == "ForeverAHPlannerStep" end)
+        panel.menu.scripts.OnClick(panel.menu)
+    end
+
+    --- Open the step panel's menu and pick the entry starting with `label`; returns the entry.
     local function menu(label)
-        click("Menu")
+        openMenu()
         for _, e in ipairs(world.menu.entries) do
             if e.text:sub(1, #label) == label then
                 if e.enabled then
@@ -447,22 +459,75 @@ return function(t)
         error("no menu entry " .. label)
     end
 
-    --- Everything drawn on the step panel (its font strings and its bars'), colors stripped.
+    --- What shows on the step panel (its font strings, colors stripped) but the rows of the next
+    --- steps: the current step, the other open one, the replan bar.
     local function panelText()
         local panel = find("Frame", function(f) return f.name == "ForeverAHPlannerStep" end)
         local parts = {}
         for _, f in ipairs(frames) do
             -- On the panel, or inside it (bars, the message lines' scroll frame).
             local inside, p = false, rawget(f, "parent")
-            while p and not inside do
+            while p and p.shown and not rawget(p, "isNextRow") and not inside do
                 inside = p == panel
                 p = rawget(p, "parent")
             end
-            if f.kind == "FontString" and f.text and f.text ~= "" and inside then
+            if f.kind == "FontString" and f.shown and f.text ~= "" and inside then
                 parts[#parts + 1] = plain(f.text)
             end
         end
+        -- Each open step's facts as "label value", then its lines, in the order they're drawn (their
+        -- font strings are made as needed, so not in that order above).
+        for _, card in ipairs({ panel.current, panel.other }) do
+            if card.shown and rawget(panel, "shown") then
+                for _, fact in ipairs(card.facts) do
+                    parts[#parts + 1] = plain(fact.label.text .. " " .. fact.value.text)
+                end
+                for _, line in ipairs(card.lines) do
+                    parts[#parts + 1] = plain(line.text)
+                end
+            end
+        end
         return table.concat(parts, "\n")
+    end
+
+    --- The rows under the panel's current step, as { "3 Buy 23 x Mageweave Cloth 2g 33s", ... }.
+    local function nextRows()
+        local list = {}
+        for _, f in ipairs(frames) do
+            if rawget(f, "isNextRow") and f.shown then
+                list[#list + 1] = plain(f.number.text .. " " .. f.title.text
+                    .. (f.value.text ~= "" and (" " .. f.value.text) or ""))
+            end
+        end
+        return list
+    end
+
+    --- Click step `index`'s row under the current step, or with `label` pick that entry of its
+    --- right-click menu.
+    local function clickRow(index, label)
+        local row = find("Button", function(f) return rawget(f, "isNextRow") and f.shown and f.step.index == index end)
+        assert(row, "no row for step " .. index)
+        row.scripts.OnClick(row, label and "RightButton" or "LeftButton")
+        for _, e in ipairs(label and world.menu.entries or {}) do
+            if e.text == label then
+                return e.onClick()
+            end
+        end
+        assert(not label, "no entry " .. tostring(label))
+    end
+
+    --- The step open under the current one, or nil.
+    local function openStep(ns)
+        for _, e in ipairs(ns.StepPanel.View().next) do
+            if e.card then
+                return e.step.index
+            end
+        end
+    end
+
+    --- The current step's index.
+    local function currentIndex(ns)
+        return ns.StepPanel.View().step.index
     end
 
     local function commodity(unit, qty, mine)
@@ -580,13 +645,14 @@ return function(t)
         t.truthy(rows[2].row.mark.text:find("NextPage"))
         local sale = rowWith(rows, "^6 Sell")
         sale.row.scripts.OnClick(sale.row)
-        t.eq(ns.StepPanel.Title(), "Most gold by deadline - Step 6 of 8")
-        click("<") -- back to step 5, then the menu's Open in the step panel
+        t.eq({ currentIndex(ns), openStep(ns) }, { 2, 6 }, "open under the current step")
+        clickRow(5) -- another one instead, then the menu's Open in the step panel
+        t.eq(openStep(ns), 5)
         sale.row.scripts.OnClick(sale.row, "RightButton")
         local open = world.menu.entries[2]
         t.eq({ open.text, open.enabled }, { "Open in the step panel", true })
         open.onClick()
-        t.eq(ns.StepPanel.Title(), "Most gold by deadline - Step 6 of 8")
+        t.eq(openStep(ns), 6)
     end)
 
     t.it("each plan's input is edited in the window", function()
@@ -712,7 +778,8 @@ return function(t)
         SlashCmdList.FOREVERAHPLANNER("set")
         t.truthy(chatHas(chat, "/fahp set payback"))
         t.truthy(chatHas(chat, "/fahp set risk <quickest|deadline> <low|medium|high>"))
-        t.truthy(chat[#chat]:find("/fahp set stepopacity <0%-100>"), chat[#chat])
+        t.truthy(chatHas(chat, "/fahp set stepopacity <0%-100>"))
+        t.truthy(chatHas(chat, "/fahp set nextsteps <0%-10>.*now 5"))
     end)
 
     t.it("follows a plan at the auction house: live checks, bag tracking, travel", function()
@@ -803,22 +870,27 @@ return function(t)
     end)
 
     t.it("opening a later step's item doesn't move you; buying it or picking it to sell does", function()
-        local _, chat = setup(100 * 10000)
+        local ns, chat = setup(100 * 10000)
         SlashCmdList.FOREVERAHPLANNER("plans")
         click("Follow")
         local run = ForeverAHPlannerDB.chars["Tester-"].run
         world.npc = "Alliance"
         fire("AUCTION_HOUSE_SHOW")
         t.truthy(panelText():find("Buy 1 x item 13926"), panelText())
+        -- The current step's own listings, which looking at another step's leaves on show.
+        world.results[13926] = { commodity(100, 4) }
+        fire("COMMODITY_SEARCH_RESULTS_UPDATED", 13926)
+        t.truthy(panelText():find("4 listed at or below"), panelText())
         -- You open Mageweave (step 3) on the Buy tab: still on step 2, with a note.
         world.results[4338] = { commodity(700, 30) }
         fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4338)
         t.truthy(panelText():find("Buy 1 x item 13926"), panelText())
         t.truthy(panelText():find("Mageweave Cloth%]|h is for step 3: buy it and the panel moves there%."), panelText())
-        -- Browsing to step 3 shows its live check; you're still on step 2.
-        click(">")
+        -- Opening step 3 shows its live check; you're still on step 2, its prices still there.
+        clickRow(3)
         t.truthy(panelText():find("30 listed at or below"), panelText())
-        t.truthy(panelText():find("You're on step 2"), panelText())
+        t.truthy(panelText():find("4 listed at or below"), panelText())
+        t.eq({ currentIndex(ns), openStep(ns) }, { 2, 3 })
         -- Buying it moves you there and counts.
         AuctionHouseFrame.BuyDialog = { itemID = 4338, quantity = 23 }
         fire("COMMODITY_PURCHASE_SUCCEEDED")
@@ -864,12 +936,12 @@ return function(t)
         t.truthy(not panelText():find("Post 20"), panelText())
     end)
 
-    t.it("the step panel stays open, docks at the AH, and browses steps", function()
+    t.it("the step panel stays open, docks at the AH, and opens other steps", function()
         local ns, chat = setup(100 * 10000)
         local panel = find("Frame", function(f) return f.name == "ForeverAHPlannerStep" end)
         t.truthy(panel and panel.shown, "open from login")
         t.truthy(find("FontString", function(f) return f.text and f.text:find("No plan being followed") end))
-        click("Plans") -- opens the plan window from the panel
+        menu("Plans") -- opens the plan window from the panel
         local window = find("Frame", function(f) return f.name == "ForeverAHPlannerPlans" end)
         t.truthy(window and window.shown)
         click("Follow")
@@ -884,41 +956,29 @@ return function(t)
             :find("|c" .. ns.Style.ACTION_COLORS.post .. "Post|r", 1, true))
 
         t.truthy(panelText():find("Go to the Alliance AH"), "step 1: not at the AH yet")
-        click(">") -- browse to step 3, Mageweave (ready: nothing before it)
-        click(">")
+        clickRow(3) -- open step 3, Mageweave (ready: nothing before it); step 1 stays open
         t.truthy(panelText():find("Buy 23 x"), panelText())
-        t.truthy(panelText():find("Alliance AH  |  ready"), panelText())
-        t.truthy(panelText():find("Viewing step 3%. You're on step 1: click to go back%."), panelText())
-        click(">")
-        click(">")
-        click(">")
-        t.truthy(panelText():find("Any vendor  |  waiting for step 4"), panelText())
-        click("Menu")
-        local doNow
-        for _, e in ipairs(world.menu.entries) do
-            if e.text == "Do step 6 now" then
-                doNow = e
-            end
-        end
-        t.eq(doNow.enabled, true, "a waiting step can be done now too")
-        menu("Back to step 1")
+        t.truthy(panelText():find("Step 3  |  Alliance AH"), panelText())
         t.truthy(panelText():find("Go to the Alliance AH"), panelText())
-        click(">")
-        click(">")
-        menu("Do step 3 now") -- step 3 becomes current
+        clickRow(6) -- one other step at a time
+        t.truthy(panelText():find("Step 6  |  Any vendor"), panelText())
+        t.truthy(panelText():find("Waiting for step 4"), panelText())
+        t.truthy(not panelText():find("Buy 23 x"), panelText())
+        local close = rawget(rawget(panel, "other"), "close")
+        close.scripts.OnClick(close) -- its header closes it
+        t.eq(openStep(ns), nil)
+        clickRow(3)
+        click("Do now") -- step 3 becomes current
         t.eq(run.focus, 3)
+        t.eq({ currentIndex(ns), openStep(ns) }, { 3, nil })
         t.truthy(panelText():find("Buy 23 x"), panelText())
-        t.truthy(not panelText():find("You're on step"), panelText())
         menu("Stop following")
         t.eq(ForeverAHPlannerDB.chars["Tester-"].run, nil)
         SlashCmdList.FOREVERAHPLANNER("plans")
         click("Follow")
         run = ForeverAHPlannerDB.chars["Tester-"].run
-        click(">")
-        click(">")
-        menu("Do step 3 now")
-        click(">") -- step 4, then Done on it: back to the current step
-        click("Done")
+        clickRow(3, "Do step 3 now")
+        clickRow(4, "Mark done") -- a later step, from its row: you stay on the current one
         t.eq(run.steps[4].status, "done")
         t.truthy(panelText():find("Buy 23 x"), panelText())
 
@@ -943,37 +1003,222 @@ return function(t)
         click("Quickest")
         click("Follow")
         local run = ForeverAHPlannerDB.chars["Tester-"].run
-        t.eq(ns.StepPanel.Title(), "Quickest gold - Step 1 of " .. #run.steps)
+        t.eq(ns.StepPanel.Title(), "Quickest gold - 0 of " .. #run.steps)
         local title = find("FontString", function(f) return f.text == ns.StepPanel.Title() end)
         t.truthy(title, "the title is drawn")
-        click(">")
-        t.eq(ns.StepPanel.Title(), "Quickest gold - Step 2 of " .. #run.steps)
         click("Deadline") -- look at another plan, then Plans goes back to the followed one
-        click("Plans")
+        menu("Plans")
         local window = find("Frame", function(f) return f.name == "ForeverAHPlannerPlans" end)
         t.eq(window.shown, true)
         t.truthy(find("FontString", function(f) return f.text and f.text:find("^|cffffd100Quickest gold") end))
-        click("Plans") -- already on it: closes
+        menu("Plans") -- already on it: closes
         t.eq(window.shown, false)
-        menu("Back to step 1") -- still browsing step 2
-        t.eq(ns.StepPanel.Title(), "Quickest gold - Step 1 of " .. #run.steps)
-        t.eq(menu("Back to").enabled, false, "on the current step: nothing to go back to")
-        t.eq(ns.StepPanel.View().browsing, nil)
-        -- Browsing: the title's step number is yellow, and the amber bar under the figures goes back.
-        click(">")
-        local browse = find("Button", function(f)
-            local label = rawget(f, "label")
-            return label and label.text and plain(label.text):find("^Viewing step 2")
-        end)
-        t.truthy(browse and browse.shown and browse.enabled, "the browsing bar")
-        t.truthy(find("FontString", function(f) return f.text == "Quickest gold - |cffffcc00Step 2|r of " .. #run.steps end),
-            "the title's step in yellow")
-        browse.scripts.OnClick(browse)
-        t.eq(ns.StepPanel.Title(), "Quickest gold - Step 1 of " .. #run.steps)
-        t.eq(browse.shown, false)
-        click("Plans")
+        click("Done")
+        t.eq(ns.StepPanel.Title(), "Quickest gold - 1 of " .. #run.steps)
+        menu("Plans")
         t.eq(window.shown, true)
         t.truthy(panel.shown)
+    end)
+
+    t.it("the next steps show as rows under the current one, as many as the setting says", function()
+        local ns = setup(100 * 10000)
+        local panel = find("Frame", function(f) return f.name == "ForeverAHPlannerStep" end)
+        t.eq({ nextRows(), panel.more.shown }, { {}, false }, "no plan: none")
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        click("Follow")
+        local rows = nextRows()
+        t.eq(#rows, 5)
+        t.eq(rows[1], "2 Buy item 13926 2g 81s", "number, title, and one value: what it costs")
+        t.eq(plain(ns.Style.StepTitle({ type = "travel", where = "vendor", detour = true, npc = "Wenna Silkbeard",
+            place = "Wetlands" })), "Go to Wetlands (Wenna Silkbeard)", "where first: a cut row loses who")
+        t.eq(plain(ns.Style.StepTitle({ type = "travel", where = "own", back = true, place = "Ironforge" })),
+            "Go back to Ironforge (Alliance AH)")
+        t.eq(rows[4], "5 Post 23 x Mageweave Cloth 3g 10s", "what it brings in")
+        t.eq({ panel.more.shown, panel.more.text }, { true, "+ 2 more steps" })
+        -- A step finished: the rest shift up.
+        click("Done")
+        t.eq(currentIndex(ns), 2)
+        t.truthy(nextRows()[1]:find("^3 Buy 23 x"), nextRows()[1])
+        t.eq(nextRows()[5], "7 Go to a Blackwater AH", "an untimed trip has no value")
+        -- Hovering a row says what it leaves out, as the plan window's rows do.
+        local row = find("Button", function(f) return rawget(f, "isNextRow") and f.step.index == 3 end)
+        row.scripts.OnEnter(row)
+        local tip = plain(table.concat(GameTooltip.lines, "\n"))
+        t.truthy(GameTooltip.item == 4338 and tip:find("Buy up to 23 x") and tip:find("Risk: "), tip)
+        ForeverAHPlannerDB.chars["Tester-"].run.steps[3].done = 5
+        ns.StepPanel.Render()
+        t.truthy(nextRows()[1]:find("^3 Buy 23 x Mageweave Cloth  5/23 "), "partly done: how far")
+        -- The setting, from /fahp set or its slider; saved account-wide.
+        SlashCmdList.FOREVERAHPLANNER("set nextsteps 2")
+        t.eq({ #nextRows(), panel.more.text, ForeverAHPlannerDB.ui.nextSteps }, { 2, "+ 4 more steps", 2 })
+        clickSettings()
+        local label = find("FontString", function(f) return f.text == "Next steps shown" end)
+        local slider = find("Slider", function(f) return f.parent == label.parent end)
+        slider.scripts.OnValueChanged(slider, 0, true)
+        t.eq({ #nextRows(), panel.more.text }, { 0, "+ 6 more steps" })
+        -- A step not listed, opened from the plan window: last, open.
+        ns.StepPanel.ShowStep(6)
+        t.eq({ openStep(ns), panel.more.text }, { 6, "+ 5 more steps" })
+        t.truthy(panelText():find("Step 6  |  Any vendor"), panelText())
+        slider.scripts.OnValueChanged(slider, 5, true)
+        t.eq(ForeverAHPlannerDB.ui.nextSteps, nil, "the default")
+        local window = find("Frame", function(f) return f.name == "ForeverAHPlannerPlans" end)
+        window:Hide()
+        panel.more.scripts.OnClick(panel.more)
+        t.eq(window.shown, true, "the line under the rows opens the plan window")
+    end)
+
+    t.it("the panel folds to its header, shows only figures with a value, and hides from its menu", function()
+        local ns = setup(100 * 10000)
+        local panel = find("Frame", function(f) return f.name == "ForeverAHPlannerStep" end)
+        t.eq(rawget(panel, "template"), nil, "no window: the quest tracker's header over the game")
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        click("Follow")
+        clickRow(3)
+        t.truthy(panelText():find("%- Bought 0 of 23") and panelText():find("Max price 10s 14c\nTotal "), panelText())
+        panel.fold.scripts.OnClick(panel.fold)
+        t.eq({ panelText(), #nextRows(), panel.more.shown }, { ns.StepPanel.Title(), 0, false }, "only the header")
+        t.eq(ForeverAHPlannerDB.ui.stepFolded, true, "remembered")
+        ns.StepPanel.ShowStep(5) -- a click in the plan window unfolds it
+        t.eq({ openStep(ns), #nextRows() }, { 5, 4 })
+        menu("Hide the steps")
+        t.eq({ panel.shown, ForeverAHPlannerDB.ui.stepHidden }, { false, true })
+        SlashCmdList.FOREVERAHPLANNER("step")
+        t.eq(panel.shown, true)
+        -- A long item list shows 8 at a time; the wheel moves through it.
+        local items = {}
+        for i = 1, 20 do
+            items[i] = { itemId = 1000 + i, qty = 1 }
+        end
+        ns.StepPanel.Start({ kind = "most", title = "Most", steps = { { type = "collect", where = "bank", qty = 20,
+            items = items } } })
+        local function listed()
+            local ids = {}
+            for _, row in ipairs(panel.current.listRows) do
+                ids[#ids + 1] = row.shown and row.itemId or nil
+            end
+            return { #ids, ids[1], ids[#ids] }
+        end
+        t.eq(listed(), { 8, 1001, 1008 })
+        t.truthy(panelText():find("1%-8 of 20"), panelText())
+        local row = panel.current.listRows[1]
+        row.scripts.OnMouseWheel(row, -1)
+        t.eq(listed(), { 8, 1002, 1009 })
+        for _ = 1, 30 do
+            row.scripts.OnMouseWheel(row, -1)
+        end
+        t.eq(listed(), { 8, 1013, 1020 }, "stops at the end")
+    end)
+
+    t.it("a recipe's facts are rows, without a profit of nothing", function()
+        local ns = setup(100 * 10000)
+        local buy = { type = "buy", where = "own", key = "4338", itemId = 4338, qty = 1, price = 35600, avgBuy = 15028,
+            teaches = 17187, level = 95, perDay = 0 }
+        ns.StepPanel.Start({ kind = "level", title = "Leveling", steps = { buy } })
+        t.truthy(panelText():find("Total 1g 50s 28c\nTeaches Transmute: Arcanite %(95%)\n"), panelText())
+        t.truthy(not panelText():find("a day"), "a recipe learned to level earns nothing itself")
+        buy.perDay, buy.payback = 12000, 3
+        ns.StepPanel.Start({ kind = "level", title = "Leveling", steps = { buy } })
+        t.truthy(panelText():find("Nets after risk 1g 20s a day\nPays for itself in 3 days"), panelText())
+    end)
+
+    t.it("snaps to the auction house and the bank, each a setting", function()
+        local ns = setup(100 * 10000)
+        local panel = find("Frame", function(f) return f.name == "ForeverAHPlannerStep" end)
+        local at
+        rawset(panel, "SetPoint", function(_, _, relativeTo) at = relativeTo end)
+        BankFrame = CreateFrame("Frame", "BankFrame")
+        fire("BANKFRAME_OPENED")
+        t.truthy(at == BankFrame, "beside the bank")
+        fire("BANKFRAME_CLOSED")
+        t.truthy(at == UIParent, "back to its place")
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        clickSettings()
+        local function box(label)
+            local fs = find("FontString", function(f) return f.text == label end)
+            return find("CheckButton", function(f) return f.parent == fs.parent end)
+        end
+        local bank = box("Snap to the bank")
+        t.eq({ bank.checked, box("Snap to the auction house").checked }, { true, true }, "on by default")
+        fire("BANKFRAME_OPENED")
+        bank:SetChecked(false)
+        bank.scripts.OnClick(bank)
+        t.truthy(at == UIParent, "at once")
+        t.eq(ForeverAHPlannerDB.ui.stepSnapBank, false)
+        fire("BANKFRAME_CLOSED")
+        BankFrame:Hide() -- a bag addon shows its own bank
+        SlashCmdList.FOREVERAHPLANNER("set snapbank on")
+        fire("BANKFRAME_OPENED")
+        t.truthy(at == UIParent, "no bank window to sit beside")
+        fire("BANKFRAME_CLOSED")
+        world.npc = "Alliance"
+        fire("AUCTION_HOUSE_SHOW")
+        t.truthy(at == AuctionHouseFrame)
+        SlashCmdList.FOREVERAHPLANNER("set snapah off")
+        t.truthy(at == UIParent)
+        t.eq(ns.GetStepOption("snapah"), false)
+        BankFrame = nil
+    end)
+
+    t.it("hides in combat and in instances, and comes back unless you closed it", function()
+        local ns = setup(100 * 10000)
+        local panel = find("Frame", function(f) return f.name == "ForeverAHPlannerStep" end)
+        fire("PLAYER_REGEN_DISABLED")
+        t.eq({ panel.shown, ForeverAHPlannerDB.ui.stepHidden }, { false, nil }, "hidden, not closed")
+        fire("PLAYER_REGEN_ENABLED")
+        t.eq(panel.shown, true)
+        fire("PLAYER_REGEN_DISABLED")
+        SlashCmdList.FOREVERAHPLANNER("step")
+        t.eq(panel.shown, true, "asked for mid-fight")
+        fire("PLAYER_REGEN_ENABLED")
+        t.eq(panel.shown, true)
+        ns.StepPanel.ToggleShown() -- closed by you
+        fire("PLAYER_REGEN_DISABLED")
+        fire("PLAYER_REGEN_ENABLED")
+        t.eq(panel.shown, false, "stays closed")
+        ns.StepPanel.ToggleShown()
+        IsInInstance = function() return true, "party" end
+        fire("PLAYER_ENTERING_WORLD")
+        t.eq(panel.shown, false)
+        fire("PLAYER_REGEN_DISABLED")
+        fire("PLAYER_REGEN_ENABLED")
+        t.eq(panel.shown, false, "still in the dungeon")
+        SlashCmdList.FOREVERAHPLANNER("set hideinstance off")
+        t.eq(panel.shown, true)
+        IsInInstance = nil
+        SlashCmdList.FOREVERAHPLANNER("set hidecombat off")
+        fire("PLAYER_REGEN_DISABLED")
+        t.eq(panel.shown, true)
+    end)
+
+    t.it("Get steps list their items and risks their reasons on hover; a new current step flashes", function()
+        local ns = setup(100 * 10000)
+        local panel = find("Frame", function(f) return f.name == "ForeverAHPlannerStep" end)
+        ns.StepPanel.Start({ kind = "most", title = "Most", steps = {
+            { type = "buy", where = "own", key = "4338", itemId = 4338, qty = 2, price = 700,
+                risk = { level = "medium", amount = 12300, why = { "few sales seen", "slow to sell" } } },
+            { type = "collect", where = "bank", qty = 7, items = { { itemId = 4338, qty = 5 }, { itemId = 765, qty = 2 } } },
+        } })
+        t.eq(rawget(panel.current.flash, "plays"), nil, "not when a plan is just followed")
+        clickRow(2)
+        t.truthy(panelText():find("Items 7 %(2 kinds%)"), panelText())
+        t.truthy(panelText():find("Risk medium, 1g 23s\n") and not panelText():find("few sales"), panelText())
+        local function hovered(card, label)
+            for _, fact in ipairs(card.facts) do
+                if plain(fact.label.text) == label then
+                    t.eq(fact.hover.shown, true, label)
+                    fact.hover.scripts.OnEnter(fact.hover)
+                    return plain(table.concat(GameTooltip.lines, "\n"))
+                end
+            end
+        end
+        t.truthy(hovered(panel.other, "Items"):find("5 x Mageweave Cloth\n2 x item 765"))
+        t.eq(hovered(panel.current, "Risk"), "Risk: medium, 1g 23s\n- few sales seen\n- slow to sell")
+        t.eq(panel.current.facts[1].hover.shown, false, "Max price has nothing more")
+        click("Done")
+        t.eq(rawget(panel.current.flash, "plays"), 1)
+        ns.StepPanel.Render()
+        t.eq(rawget(panel.current.flash, "plays"), 1, "once")
     end)
 
     t.it("Undo reopens a step marked done by mistake, from the panel or the plan window", function()
@@ -987,12 +1232,16 @@ return function(t)
         click("Done")
         t.eq(first.status, "done")
         t.eq(find("Button", function(f) return f.text == "Undo" end), nil, "on the next step: Done")
-        ns.StepPanel.ShowStep(index)
+        ns.StepPanel.ShowStep(index) -- opened from the plan window
         click("Undo")
         t.eq(first.status, "todo")
         t.truthy(chatHas(chat, "Step " .. index .. " reopened"))
-        t.eq(ns.StepPanel.Title(), "Quickest gold - Step " .. index .. " of " .. #run.steps)
-        t.truthy(find("Button", function(f) return f.text == "Done" end), "back to Done")
+        t.eq({ currentIndex(ns), openStep(ns) }, { index, nil })
+        -- The menu undoes the last step finished.
+        t.eq(menu("Undo the last step").enabled, false, "nothing to undo")
+        click("Done")
+        menu("Undo step " .. index)
+        t.eq({ first.status, currentIndex(ns) }, { "todo", index })
         -- The plan window's right-click menu does the same.
         click("Skip")
         t.eq(first.status, "skipped")
@@ -1004,6 +1253,28 @@ return function(t)
         t.eq(first.status, "todo")
         r.row.scripts.OnClick(r.row, "RightButton")
         t.eq({ world.menu.entries[3].text, world.menu.entries[3].enabled }, { "Mark not done", false })
+    end)
+
+    t.it("Done right after a step finished does nothing: a double-click can't finish the next one", function()
+        local ns = setup(100 * 10000)
+        SlashCmdList.FOREVERAHPLANNER("plans")
+        click("Follow")
+        local waiting
+        C_Timer = { After = function(seconds, fn)
+            if seconds == 0.5 then
+                waiting = fn
+            else
+                fn()
+            end
+        end }
+        click("Done")
+        t.eq(currentIndex(ns), 2)
+        click("Done")
+        click("Skip")
+        t.eq(currentIndex(ns), 2, "too soon")
+        waiting()
+        click("Done")
+        t.eq(currentIndex(ns), 3)
     end)
 
     t.it("colors each coin amount, and leaves gray subtext plain", function()
@@ -1036,8 +1307,7 @@ return function(t)
         world.npc = "Alliance"
         fire("AUCTION_HOUSE_SHOW")
         AuctionHouseFrame.BuyDialog = { itemID = 4338, quantity = 5 }
-        click(">") -- step 3, Mageweave (step 1, the trip here, is done)
-        menu("Do step 3 now")
+        clickRow(3, "Do step 3 now") -- Mageweave (step 1, the trip here, is done)
         fire("COMMODITY_PURCHASE_SUCCEEDED") -- 5 of 23 bought
         GetMoney = function() return 90 * 10000 end -- gold went down
         t.truthy(ns.BuildPlans() ~= first, "gold changed: rebuilt")
@@ -1070,16 +1340,17 @@ return function(t)
     end)
 
     t.it("the panel suggests a replan when a newer data file loads", function()
-        setup(100 * 10000)
+        local ns = setup(100 * 10000)
         SlashCmdList.FOREVERAHPLANNER("plans")
         click("Follow")
         t.truthy(not panelText():find("Replan suggested"), panelText())
         FAHP_Data.generatedAt = FAHP_Data.generatedAt + 3600 -- a sync and /reload later
-        click(">")
-        click("<")
-        t.truthy(panelText():find("Replan suggested: new market data since this plan was made%. Menu > Replan%."),
-            panelText())
-        menu("Replan")
+        ns.StepPanel.Render()
+        t.truthy(panelText():find("Replan suggested: new market data since this plan was made"), panelText())
+        local before = ForeverAHPlannerDB.chars["Tester-"].run
+        local panel = find("Frame", function(f) return f.name == "ForeverAHPlannerStep" end)
+        panel.notice.scripts.OnClick(panel.notice) -- the bar replans
+        t.truthy(ForeverAHPlannerDB.chars["Tester-"].run ~= before)
         t.truthy(not panelText():find("Replan suggested"), panelText())
     end)
 
@@ -1093,7 +1364,7 @@ return function(t)
         t.truthy(ForeverAHPlannerDB.chars["Tester-"].run == before)
     end)
 
-    t.it("the step panel's headline, figures and progress bar", function()
+    t.it("the step panel's headline, figures and progress", function()
         local ns = setup(100 * 10000)
         SlashCmdList.FOREVERAHPLANNER("plans")
         click("Follow")
@@ -1103,14 +1374,13 @@ return function(t)
         local v = ns.StepPanel.View()
         t.eq(v.icon, 4338)
         t.eq(plain(v.head), "Buy 23 x |Hitem:4338::::::::60:::::::::|h[Mageweave Cloth]|h")
-        t.eq(plain(v.sub), "Alliance AH  |  3 of 8 steps done")
+        t.eq({ v.sub, ns.StepPanel.Title() }, { "Step 3  |  Alliance AH", "Most gold by deadline - 3 of 8" })
         t.eq({ v.figures[1][1], plain(v.figures[1][2]) }, { "MAX PRICE", "10s 14c" })
-        t.eq(v.figures[3][2], "-", "until you open its listings")
+        t.eq(#v.figures, 2)
         t.eq(v.progress.text, "Bought 0 of 23")
         world.results[4338] = { commodity(700, 30) }
         fire("COMMODITY_SEARCH_RESULTS_UPDATED", 4338)
-        t.eq(ns.StepPanel.View().figures[3][2], "30 listed")
-        t.truthy(panelText():find("UNDER MAX\n30 listed"), panelText())
+        t.truthy(panelText():find("30 listed at or below 10s 14c%.\nBuy 23: total "), panelText())
         AuctionHouseFrame.BuyDialog = { itemID = 4338, quantity = 5 }
         fire("COMMODITY_PURCHASE_SUCCEEDED")
         t.truthy(panelText():find("Bought 5 of 23"), panelText())
@@ -1119,7 +1389,7 @@ return function(t)
         v = ns.StepPanel.View()
         t.eq(plain(v.head), "Go to a Blackwater AH")
         t.eq(v.icon, "Interface\\Icons\\INV_Misc_Map_01")
-        t.eq({ v.figures[1][1], v.figures[1][2] }, { "ROUND TRIP", "8 min" })
+        t.eq({ v.sub, #v.figures }, { "Step 7  |  8 min round trip", 0 })
         t.eq(v.progress, nil)
     end)
 
@@ -1135,9 +1405,7 @@ return function(t)
         end
         SlashCmdList.FOREVERAHPLANNER("plans")
         click("Follow")
-        click(">")
-        click(">")
-        menu("Do step 3 now") -- the Mageweave buy
+        clickRow(3, "Do step 3 now") -- the Mageweave buy
         click("Skip") -- e.g. nothing listed under the max
         t.truthy(chatHas(chat, "Skipped |Hitem:4338.*new plans leave it out at the Alliance AH until newer data loads"))
         menu("Replan")
@@ -1328,7 +1596,7 @@ return function(t)
         local quiet = rowControl("Hide chat messages", "CheckButton")
         t.eq(quiet.checked, false, "off by default")
         local planSlider = rowControl("Plan window opacity", "Slider")
-        local stepSlider = rowControl("Step panel opacity", "Slider")
+        local stepSlider = rowControl("Background", "Slider")
         t.truthy(planSlider and stepSlider, "a slider each")
         t.eq(plain(find("FontString", function(f) return f.parent == planSlider.parent and f.text == "100%" end).text),
             "100%")
@@ -1347,7 +1615,7 @@ return function(t)
         world.npc = "Alliance"
         fire("AUCTION_HOUSE_SHOW") -- step 1 done, AH recorded, step 2 announced: all quiet
         t.eq(#chat, said, tostring(chat[#chat]))
-        click("Menu")
+        openMenu()
         for _, e in ipairs(world.menu.entries) do
             t.truthy(not e.text:find("^Link"), "no Link item to chat (click or shift-click the item instead)")
         end
@@ -1390,14 +1658,14 @@ return function(t)
         local step = find("Frame", function(f) return f.name == "ForeverAHPlannerStep" end)
         rawset(plans, "Bg", CreateFrame("Texture"))
         rawset(plans, "InsetBg", CreateFrame("Texture"))
-        rawset(step, "Bg", CreateFrame("Texture"))
+        t.eq(step.backdrop.alpha, 0, "no background, like the quest tracker's, until you ask for one")
         planSlider.scripts.OnValueChanged(planSlider, 60, true)
         t.eq(ForeverAHPlannerDB.ui.planOpacity, 60)
         t.eq({ plans.Bg.alpha, plans.InsetBg.alpha }, { 0.6, 0.6 })
         t.eq(rawget(plans, "alpha"), nil, "the window itself (text, buttons) stays solid")
-        t.eq(step.Bg.alpha, 1, "each window its own")
+        t.eq(step.backdrop.alpha, 0, "each window its own")
         SlashCmdList.FOREVERAHPLANNER("set stepopacity 35")
-        t.eq({ ForeverAHPlannerDB.ui.stepOpacity, step.Bg.alpha }, { 35, 0.35 })
+        t.eq({ ForeverAHPlannerDB.ui.stepBackdrop, step.backdrop.alpha }, { 35, 0.35 })
         SlashCmdList.FOREVERAHPLANNER("set stepopacity 120")
         t.truthy(chat[#chat]:find("between 0 and 100"), chat[#chat])
         SlashCmdList.FOREVERAHPLANNER("set planopacity 100")
@@ -1504,9 +1772,10 @@ return function(t)
         setup(100 * 10000)
         SlashCmdList.FOREVERAHPLANNER("plans")
         click("Follow") -- the step panel's buttons, and Follow as Stop
+        clickRow(3) -- and an open step's
         -- Left without one at the user's request (3 Dec 2026).
         local exempt = { Quickest = true, Deadline = true, Investments = true, Leveling = true,
-            ["<"] = true, [">"] = true, Menu = true }
+            }
         local count = 0
         for _, f in ipairs(frames) do
             if exempt[rawget(f, "text") or ""] then
@@ -1516,7 +1785,8 @@ return function(t)
                 t.truthy(f.scripts.OnEnter, "no hover description: " .. label)
                 GameTooltip.lines = {}
                 f.scripts.OnEnter(f)
-                if not rawget(f, "num") then -- plan rows: their item tooltips are covered elsewhere
+                -- Plan rows: their item tooltips are covered elsewhere. Hidden fact hovers say nothing.
+                if not rawget(f, "num") and (f.shown or not rawget(f, "lines")) then
                     t.truthy(#GameTooltip.lines >= 2, "empty hover description: " .. label)
                 end
                 count = count + 1
@@ -1762,7 +2032,7 @@ return function(t)
         click("Follow")
         world.npc = "Alliance"
         fire("AUCTION_HOUSE_SHOW") -- step 1, the trip, done
-        click(">") -- browsing the step after the current one
+        clickRow(3) -- open the step after the current one
         local before = ns.StepPanel.Title()
         local head = ns.StepPanel.View().head
         world.replicate = {
@@ -1774,12 +2044,12 @@ return function(t)
         local v = ns.StepPanel.View()
         t.eq({ v.head, v.sub, v.progress.text }, { "Scanning the Alliance AH", "Keep the auction window open",
             "Waiting for the auction list" })
-        t.truthy(plain(v.body[#v.body]):find("^Step 3 comes back when the scan is done%."), v.body[#v.body])
+        t.truthy(plain(v.body[#v.body]):find("^Step 2 comes back when the scan is done%."), v.body[#v.body])
         t.truthy(panelText():find("Scanning the Alliance AH"), panelText())
         t.truthy(ns.StepPanel.Title():find(" %- scanning$"), ns.StepPanel.Title())
         local done = find("Button", function(f) return f.text == "Done" end)
-        local nextButton = find("Button", function(f) return f.text == ">" end)
-        t.eq({ done.enabled, nextButton.enabled }, { false, false }, "the hidden step's buttons are off")
+        local row = find("Button", function(f) return rawget(f, "isNextRow") and f.shown end)
+        t.eq({ done.enabled, row.enabled }, { false, false }, "the hidden step's buttons are off, and the rows")
         -- Midway (the test client answers at once, so fake the readout): reading, then loading.
         local progress = ns.Scanner.Progress
         ns.Scanner.Progress = function()
@@ -1797,8 +2067,8 @@ return function(t)
         fire("REPLICATE_ITEM_LIST_UPDATE")
         flush(ns.Scanner.TIMEOUT)
         t.truthy(chatHas(chat, "Scanned the Alliance AH"))
-        t.eq({ ns.StepPanel.Title(), ns.StepPanel.View().head }, { before, head }, "the step browsed before is back")
-        t.eq(done.enabled, true)
+        t.eq({ ns.StepPanel.Title(), ns.StepPanel.View().head }, { before, head }, "the current step is back")
+        t.eq({ done.enabled, openStep(ns) }, { true, 3 }, "and the open one")
         -- A closed panel opens for the scan and closes after, still closed by your choice.
         local panel = find("Frame", function(f) return f.name == "ForeverAHPlannerStep" end)
         ns.StepPanel.ToggleShown()
@@ -1872,7 +2142,8 @@ return function(t)
             end
         end
         ns.StepPanel.ShowStep(buy.index)
-        local icon = find("Button", function(f) return rawget(f, "tex") ~= nil end)
+        local panel = find("Frame", function(f) return f.name == "ForeverAHPlannerStep" end)
+        local icon = panel.other.icon -- open under the current step
         icon.scripts.OnClick(icon)
         t.truthy(chatHas(chat, "Open an auction window first"), "nothing to show it in")
         t.eq(world.shown, nil)
@@ -1922,25 +2193,27 @@ return function(t)
         end
         ns.StepPanel.ShowStep(buy.index)
         local panel = find("Frame", function(f) return f.name == "ForeverAHPlannerStep" end)
-        t.truthy(panel.head.text:find("|Hitem:4338", 1, true), "the headline holds the item's link")
+        local card = panel.other -- open under the current step
+        t.truthy(card.head.text:find("|Hitem:4338", 1, true), "the headline holds the item's link")
         -- In game the headline's hyperlink never got the click (11 Dec 2026): a button over the
         -- headline links the step's item, plain click or Shift.
-        local headButton = rawget(panel, "headButton")
+        local headButton = card.headButton
         world.typing, world.inserted = true, nil
         headButton.scripts.OnClick(headButton)
         t.truthy(world.inserted and world.inserted:find("|Hitem:4338", 1, true), tostring(world.inserted))
         headButton.scripts.OnEnter(headButton)
         t.truthy(plain(table.concat(GameTooltip.lines, " ")):find("Click: link it"))
-        world.typing = true
-        panel.scripts.OnHyperlinkClick(panel, "item:4338", MAGEWEAVE, "LeftButton")
-        t.eq(world.inserted, MAGEWEAVE)
         world.typing = false
         AuctionHouseFrame.IsShown = function() return false end -- away from the AH
-        panel.scripts.OnHyperlinkClick(panel, "item:4338", MAGEWEAVE, "LeftButton")
-        t.eq(world.chatOpened, MAGEWEAVE, "no box to take it: chat opens with it")
-        panel.scripts.OnHyperlinkEnter(panel, "item:4338")
-        t.eq(GameTooltip.link, "item:4338")
-        t.truthy(plain(GameTooltip.lines[#GameTooltip.lines]):find("Click: put the link in chat"))
+        headButton.scripts.OnClick(headButton)
+        t.truthy(world.chatOpened:find("|Hitem:4338", 1, true), "no box to take it: chat opens with it")
+        -- A collapsed row: Shift-click links its item too, and doesn't open it.
+        ns.StepPanel.ShowStep(1)
+        world.typing, world.inserted, world.shift = true, nil, true
+        clickRow(buy.index)
+        t.truthy(world.inserted and world.inserted:find("|Hitem:4338", 1, true), tostring(world.inserted))
+        t.eq(openStep(ns), nil)
+        world.shift = false
         -- Plan window: shift-click a row links its item; a plain click still opens the step.
         local row = rowWith(planRows(), "Mageweave").row
         world.typing, world.inserted, world.shift = true, nil, true
@@ -1969,7 +2242,7 @@ return function(t)
                 ns.StepPanel.ShowStep(st.index)
             end
         end
-        t.truthy(panelText():find("Risk: " .. level .. ", "), panelText())
+        t.truthy(panelText():find("Risk " .. level .. ", "), panelText())
         -- A recipe or reagent says whose risk it is: the crafting it's for (9 Dec 2026).
         local risk = { level = "high", amount = 107700, why = { "prices vary about 49% from day to day" } }
         t.eq(plain(ns.Style.RiskLine(risk, { type = "train" })),
@@ -2216,7 +2489,7 @@ return function(t)
         end
         local trip = ns.Run.Current(run, GetServerTime())
         t.eq({ trip.type, trip.where, trip.npc }, { "travel", "vendor", "Gerrig" })
-        t.truthy(panelText():find("Done when you open a vendor's goods there"), panelText())
+        t.truthy(panelText():find("Done when you open the vendor's goods%."), panelText())
         t.truthy(not panelText():find("auctioneer"), "not the AH's wording")
         -- Another vendor (no vials) doesn't finish it, and says whose it is (11 Dec 2026: a
         -- different cooking vendor than the plan's finished the trip).
@@ -2241,7 +2514,7 @@ return function(t)
             { type = "collect", where = "bank", place = "Stormwind City", qty = 5, items = { { itemId = 765, qty = 5 } } },
         } })
         t.truthy(panelText():find("Go to the bank in Stormwind City"), panelText())
-        t.truthy(panelText():find("Done when you open the bank there"), panelText())
+        t.truthy(panelText():find("Done when you open the bank%."), panelText())
         fire("BANKFRAME_OPENED")
         t.eq(ForeverAHPlannerDB.chars["Tester-"].run.steps[1].status, "done")
         t.truthy(not panelText():find("Go to the bank in Stormwind City"), panelText())
@@ -2325,7 +2598,7 @@ return function(t)
         while ns.Run.Current(run, GetServerTime()) and ns.Run.Current(run, GetServerTime()).type == "craft" do
             local step = ns.Run.Current(run, GetServerTime())
             if step.itemId == 118 then
-                t.truthy(panelText():find("CASTS"), panelText())
+                t.truthy(panelText():find("%- Crafted 0 of 60"), panelText())
                 t.truthy(panelText():find("Reagents for 60 casts, in your bags:"), panelText())
                 t.truthy(panelText():find("60/60"), panelText())
                 world.bags[2447], world.bags[765] = 60, 60
@@ -2413,12 +2686,14 @@ return function(t)
         t.eq(casts[1].status, "done")
         t.eq(casts[2].readyAt, now + 169200, "the second cast waits a cooldown from the first")
         t.truthy(ns.Run.Current(run, now) ~= casts[2], "on with the plan")
+        flush(1)
         t.eq(timers[#timers][1], 169201, "a reminder when the cooldown ends")
         t.eq(ns.Run.Blocker(run, posts[1]), nil, "the first bar can be posted")
         t.truthy(ns.Run.Blocker(run, posts[2]), "the second bar's post waits for its cast")
         -- Do everything else; then the panel shows the second cast and when it's ready.
         local guard = 0
         while ns.Run.Current(run, now) and guard < 40 do
+            flush(1) -- Done waits a moment after each step
             click("Done")
             guard = guard + 1
         end
@@ -2434,6 +2709,7 @@ return function(t)
         fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 17187)
         t.eq(casts[2].status, "done")
         t.eq(ns.Run.Current(run, now), posts[2], "then the second bar's post")
+        flush(1)
         click("Done")
         t.eq(posts[2].status, "done")
         -- The second cast, 47 h away, sits under a Later heading in the plan window.
@@ -2557,7 +2833,7 @@ return function(t)
         click("Done") -- the recipe, bought
         t.eq(ns.Run.Current(run, GetServerTime()), learn)
         t.truthy(panelText():find("Learn Transmute: Arcanite"), panelText())
-        t.truthy(panelText():find("PAYS BACK"), panelText())
+        t.truthy(panelText():find("Pays back %d+ day"), panelText())
         t.truthy(panelText():find("right%-click it in your bags"), panelText())
         -- Learning it (the recipe came out of the mailbox) finishes the step and the plan.
         fire("NEW_RECIPE_LEARNED", 17187)
@@ -2614,14 +2890,14 @@ return function(t)
         click("Follow")
         local run = ns.CharState().run
         t.eq({ run.steps[1].type, run.steps[1].where }, { "travel", "trainer" })
-        t.truthy(panelText():find("Done when you talk to the trainer there"), panelText())
+        t.truthy(panelText():find("Done when you talk to the trainer%."), panelText())
         fire("TRAINER_SHOW")
         fire("TRAINER_CLOSED")
         t.eq(run.steps[1].status, "done")
         local train = run.steps[2]
         t.eq(train.type, "train")
         t.truthy(panelText():find("Train Minor Healing Potion"), panelText())
-        t.truthy(panelText():find("Your Alchemy trainer"), panelText())
+        t.truthy(panelText():find("Step 2  |  Your trainer"), panelText())
         t.truthy(panelText():find("Talk to your Alchemy trainer and train it%."), panelText())
         fire("NEW_RECIPE_LEARNED", 2330)
         t.eq(train.status, "done")
@@ -2744,7 +3020,7 @@ return function(t)
         t.eq(level.status, "done")
         t.truthy(chatHas(chat, "Step %d+ done: Alchemy is at 90%."))
         -- Plans opens the window on the Leveling tab, the plan you follow.
-        click("Plans")
+        menu("Plans")
         t.truthy(rowWith(planRows(), "Level Alchemy 60 to 90"), "the followed leveling plan's rows")
     end)
 
@@ -2773,7 +3049,7 @@ return function(t)
         end
         t.truthy(panelText():find("Train Journeyman Alchemy"), panelText())
         t.truthy(panelText():find("Talk to your Alchemy trainer and train Journeyman Alchemy%."), panelText())
-        t.truthy(panelText():find("MAXIMUM"), panelText())
+        t.truthy(panelText():find("Maximum 75 to 150"), panelText())
         world.professions[1][2], world.professions[1][3] = 75, 150
         fire("SKILL_LINES_CHANGED")
         fire("SKILL_LINES_CHANGED")

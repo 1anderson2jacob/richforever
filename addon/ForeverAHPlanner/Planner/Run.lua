@@ -110,6 +110,53 @@ function Run.NextWait(run, now)
     return best, left
 end
 
+--- The unfinished steps after `first` (the step shown as current), in the order you'd reach
+--- them if each were finished in turn: Run.Current's rules, so a ready cooldown cast jumps ahead,
+--- and a craft waiting for its cooldown comes once nothing else can be done. At most `limit`
+--- steps (nil: all).
+function Run.Upcoming(run, now, first, limit)
+    local list, gone = {}, {}
+    if first then
+        gone[first.index] = true
+    end
+    local function open(step)
+        if step.status ~= "todo" or gone[step.index] then
+            return false
+        end
+        for _, d in ipairs(step.depends) do
+            if not gone[d] and holds(run.steps[d], step) then
+                return false
+            end
+        end
+        return true
+    end
+    while #list < (limit or math.huge) do
+        local pick, cast, waiting, left
+        for _, step in ipairs(run.steps) do
+            if open(step) then
+                local w = Run.WaitLeft(step, now)
+                if w then
+                    if not left or w < left then
+                        waiting, left = step, w
+                    end
+                elseif step.type == "craft" and step.cooldown then
+                    cast = step
+                    break
+                else
+                    pick = pick or step
+                end
+            end
+        end
+        local step = cast or pick or waiting
+        if not step then
+            break
+        end
+        gone[step.index] = true
+        list[#list + 1] = step
+    end
+    return list
+end
+
 --- Copy what the character's cooldowns say (`cooldowns`: { [spellId] = readyAt }, 0 = ready;
 --- Holdings) onto the run's unfinished cooldown crafts: casting another recipe of the category
 --- pushes them back. Only ever later: a cast counted by the step panel (Run.Cast) may come
@@ -255,6 +302,19 @@ local function recorded(run, step, fn)
         end
     end
     step.undo = changes
+    run.finishes = (run.finishes or 0) + 1
+    step.finishNo = run.finishes -- the order steps were finished in, for Run.LastFinished
+end
+
+--- The step finished last (done or skipped, not the ones its skip took along), or nil.
+function Run.LastFinished(run)
+    local last
+    for _, s in ipairs(run.steps) do
+        if s.status ~= "todo" and s.finishNo and (not last or s.finishNo > last.finishNo) then
+            last = s
+        end
+    end
+    return last
 end
 
 --- Skip a step and everything that depends on it (posting what you never bought).
@@ -345,7 +405,7 @@ function Run.Undo(run, step)
             s.undo = nil
         end
     end
-    step.status, step.undo = "todo", nil
+    step.status, step.undo, step.finishNo = "todo", nil, nil
     if (step.qty or 0) > 0 and (step.done or 0) >= step.qty then
         step.done = 0
     end

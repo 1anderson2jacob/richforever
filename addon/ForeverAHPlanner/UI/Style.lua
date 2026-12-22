@@ -82,14 +82,14 @@ function Style.Coins(text, y)
     end))
 end
 
---- Copper as "1g 24s 4c", each coin amount in its color.
-function Style.Money(copper)
-    return Style.Coins(DataFile.FormatMoney(copper))
+--- Copper as "1g 24s 4c", each coin amount in its color (`y`: Style.Coins').
+function Style.Money(copper, y)
+    return Style.Coins(DataFile.FormatMoney(copper), y)
 end
 
 --- Copper as "1g 24s" (two largest units), each coin amount in its color.
-function Style.MoneyShort(copper)
-    return Style.Coins(DataFile.FormatMoneyShort(copper))
+function Style.MoneyShort(copper, y)
+    return Style.Coins(DataFile.FormatMoneyShort(copper), y)
 end
 
 local money = Style.Money
@@ -117,8 +117,15 @@ function Style.RiskTag(level)
     return "|c" .. (Style.RISK_COLORS[level] or "ffffffff") .. level .. "|r"
 end
 
+--- "medium, 1g 20s", the level in its color.
+local function riskAmount(risk)
+    return Style.RiskTag(risk.level)
+        .. Style.Gray(risk.amount and risk.amount > 0 and (", " .. DataFile.FormatMoneyShort(risk.amount)) or "")
+end
+
 --- A step's risk in one line: "Risk: medium, 1g 20s: few sales seen, slow to sell (about 3
 --- days)." `risk` is the step's { level, amount, why } (Plans.ActionRisk); nil gives nil.
+--- Style.RiskRow is its short form: a label, "medium, 1g 20s", and tooltip lines with the reasons.
 function Style.RiskLine(risk, step)
     if not risk then
         return nil
@@ -131,8 +138,18 @@ function Style.RiskLine(risk, step)
     elseif step and (step.reagent or step.type == "vendorbuy") then
         label = "Risk of the craft it's for: "
     end
-    local amount = risk.amount and risk.amount > 0 and (", " .. DataFile.FormatMoneyShort(risk.amount)) or ""
-    return label .. Style.RiskTag(risk.level) .. Style.Gray(amount .. ": " .. table.concat(risk.why, ", ") .. ".")
+    return label .. riskAmount(risk) .. Style.Gray(": " .. table.concat(risk.why, ", ") .. ".")
+end
+
+function Style.RiskRow(risk, step)
+    local crafting = step and (step.type == "train" or step.type == "vendorbuy" or step.reagent
+        or (step.type == "buy" and step.teaches))
+    local label = crafting and "Crafting risk" or "Risk"
+    local lines = { label .. ": " .. riskAmount(risk) }
+    for _, why in ipairs(risk.why) do
+        lines[#lines + 1] = Style.Gray("- " .. why)
+    end
+    return label, riskAmount(risk), lines
 end
 
 --- "Alliance AH" / "Blackwater AH".
@@ -326,22 +343,16 @@ function Style.ProfessionName(skillLine)
     return t and t.name or "profession"
 end
 
---- A recipe's payback line: "Teaches Transmute: Arcanite (skill 275). Crafting with it nets about
---- 1g 20s a day after risk; pays for itself in 9 days." Plain text, for gray subtext.
-function Style.PaybackText(step)
-    local days = step.payback and (step.payback < 1 and "under a day" or string.format("%d days", math.ceil(step.payback)))
-    return string.format("Teaches %s (skill %d). Crafting with it nets about %s a day after risk%s.",
-        Style.RecipeName(step.teaches or step.spellId, step.itemId), step.level or 0,
-        DataFile.FormatMoneyShort(step.perDay or 0), days and ("; pays for itself in " .. days) or "")
-end
-
 --- A recipe step's figures as two-column tooltip rows ({ label, value }; Compat.ShowTooltip):
---- the recipe and its skill, what crafting with it nets a day after risk, and its payback.
-function Style.PaybackRows(step)
+--- the recipe and its skill, what crafting with it nets a day after risk (left out when nothing:
+--- a recipe learned to level said "0c a day"), and its payback. `y`: Style.Coins'.
+function Style.PaybackRows(step, y)
     local rows = {
         { "Teaches", string.format("%s (%d)", Style.RecipeName(step.teaches or step.spellId, step.itemId), step.level or 0) },
-        { "Nets after risk", Style.MoneyShort(step.perDay or 0) .. " a day" },
     }
+    if (step.perDay or 0) > 0 then
+        rows[#rows + 1] = { "Nets after risk", Style.MoneyShort(step.perDay, y) .. " a day" }
+    end
     if step.payback then
         rows[#rows + 1] = { "Pays for itself", step.payback < 1 and "in under a day"
             or string.format("in %d days", math.ceil(step.payback)) }
@@ -399,16 +410,96 @@ local function rankText(step, opts)
         Style.Gray(string.format("(%s; level %d; up to %d)", where or "?", step.level or 0, step.to)))
 end
 
+--- A trip as a short title, where first: "Go to Wetlands (Wenna Silkbeard)", so that a row too
+--- narrow for it cuts who, not where.
+local function tripTitle(step)
+    if not step.place then
+        return Style.TravelText(step)
+    end
+    local who = not step.detour and Style.PlaceName(step.where) or step.npc or step.where
+    return string.format("%s %sto %s (%s)", Style.Action("travel"), step.back and "back " or "", step.place, who)
+end
+
+--- A step as a short title, its action word colored: "Buy 28 x Mageweave Cloth", for the step
+--- panel's collapsed rows.
+function Style.StepTitle(step)
+    local action = Style.Action(step.type)
+    if step.type == "travel" then
+        return tripTitle(step)
+    elseif step.type == "rank" then
+        return Style.RankAction(step) .. " " .. Style.RankName(step)
+    elseif step.type == "level" then
+        return string.format("%s %s to %d", action, Style.ProfessionName(step.skillLine), step.to)
+    elseif step.type == "learn" or step.type == "train" then
+        return action .. " " .. Style.RecipeName(step.spellId, step.type == "learn" and step.itemId or nil)
+    elseif step.type == "collect" then
+        return string.format("%s %d item%s from %s", action, step.qty, step.qty == 1 and "" or "s",
+            Style.CollectPlace(step.where))
+    end
+    -- One of something needs no count, and long recipe names need the room.
+    return action .. (step.qty == 1 and " " or string.format(" %d x ", step.qty)) .. Style.ItemText(step.itemId)
+end
+
+--- A step's price each and what it comes to, in copper (nil: none). Buys at the plan's expected
+--- price (their max is in the step panel and the tooltip), posts at their price before the AH's
+--- cut; a one-off cost (training, a rank) is a total only.
+function Style.StepPrice(step)
+    local each
+    if step.type == "buy" then
+        each = step.avgBuy or step.price
+    elseif step.type == "vendorbuy" or step.type == "vendor" or step.type == "post" then
+        each = step.price
+    elseif step.type == "train" or step.type == "rank" then
+        return nil, step.price
+    end
+    return each, each and each * (step.qty or 1)
+end
+
+--- "in 3 h", yellow, for a craft waiting for its cooldown; nil when it isn't.
+function Style.WaitText(step)
+    local wait = step.status ~= "done" and step.readyAt and step.readyAt - Compat.Now()
+    if wait and wait > 0 then
+        return Style.Yellow("in " .. (wait < 3600 and (math.ceil(wait / 60) .. " m") or Style.Hours(wait)))
+    end
+    return nil
+end
+
+--- The casts a Level step is expected to take.
+function Style.LevelCasts(step)
+    local casts = 0
+    for _, sg in ipairs(step.segments or {}) do
+        casts = casts + sg.casts
+    end
+    return casts
+end
+
+--- The one value on a collapsed row (the user, 21 Dec 2026: one per row, to keep long names
+--- whole): what a step costs or brings in, a trip's time, a craft's cooldown wait, a Level
+--- step's casts; "" when there's nothing to say. `y`: Style.Coins'.
+function Style.StepValue(step, y)
+    if step.type == "travel" then
+        if not (step.estimated and step.minutes) then
+            return ""
+        end
+        return Style.Gray(step.minutes < 1 and "< 1 min" or string.format("%d min", math.floor(step.minutes + 0.5)))
+    elseif step.type == "craft" then
+        return Style.WaitText(step) or ""
+    elseif step.type == "level" then
+        return Style.Gray(Style.LevelCasts(step) .. " casts")
+    elseif step.type == "rank" and step.costKnown == false then
+        return Style.Gray("not seen")
+    end
+    local _, total = Style.StepPrice(step)
+    return total and Style.MoneyShort(total, y) or ""
+end
+
 --- One step as text, its action word colored. opts.links: item links instead of names (chat
 --- and the step panel); opts.travelMinutes: the planned round trip, shown on the trip step.
 function Style.StepText(step, opts)
     opts = opts or {}
     local item = step.itemId and Style.ItemText(step.itemId, opts.links)
     if step.type == "level" then
-        local casts = 0
-        for _, sg in ipairs(step.segments or {}) do
-            casts = casts + sg.casts
-        end
+        local casts = Style.LevelCasts(step)
         local first = step.segments and step.segments[1]
         return string.format("%s %s from %d to %d  %s", Style.Action("level"), Style.ProfessionName(step.skillLine),
             step.from, step.to, Style.Gray(string.format("(about %d casts%s)", casts,

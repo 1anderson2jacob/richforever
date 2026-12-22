@@ -97,12 +97,20 @@ local SETTING_ROWS = {
     { quiet = "silent", label = "Hide all chat messages",
         note = "Nothing in chat at all: not replies to /fahp commands, errors or reminders." },
     { opacity = "planopacity", label = "Plan window opacity" },
-    { opacity = "stepopacity", label = "Step panel opacity" },
+    { heading = "Step panel" },
+    { stepOption = "snapah", label = "Snap to the auction house", note = "It sits beside the auction window while that's open." },
+    { stepOption = "snapbank", label = "Snap to the bank", note = "It sits beside the bank window while that's open." },
+    { stepOption = "hidecombat", label = "Hide in combat", note = "It comes back when the fight ends." },
+    { stepOption = "hideinstance", label = "Hide in instances", note = "Dungeons, raids and battlegrounds." },
+    { opacity = "stepopacity", label = "Background" },
+    { nextSteps = true, label = "Next steps shown",
+        note = "How many steps the step panel lists under the current one." },
 }
 -- The rows scroll (since the Display rows, 12 Dec 2026: four sections don't fit above the footer).
 local SETTING_ROW_HEIGHT, SETTING_HEADING_HEIGHT = 30, 24
 local SETTINGS_WIDTH = WIDTH - 52 -- the scroll frame's, left of its scroll bar
 local OPACITY_SLIDER_WIDTH = 160
+local STEPS_SLIDER_WIDTH = 60 -- beside its note, like the check boxes
 
 local NAME_RETRIES = 5 -- redraws, a second apart, while some rows still say "item N"
 
@@ -308,6 +316,12 @@ local function detailLines(step, travelMinutes)
     return lines
 end
 
+--- A step's tooltip lines, for the step panel's collapsed rows too.
+function PlanWindow.DetailLines(step)
+    return detailLines(step, result and result.env and result.env.travelMinutes
+        or ForeverAHPlannerDB.settings and ForeverAHPlannerDB.settings.travelMinutes)
+end
+
 --- The rows to draw: `fixed` ones above the scrolling list, then one per step (trip steps, "Go to
 --- ...", span the row). Fixed: the Leveling tab's professions (click one to plan it), those that
 --- can level before those that can't (under their own heading); only the
@@ -438,21 +452,6 @@ local function markHighlight()
     end
 end
 
---- A step's price each and what it comes to, in copper (nil: none). Buys at the plan's expected
---- price (their max is in the step panel and the tooltip), posts at their price before the AH's
---- cut; a one-off cost (training, a rank) is a total only.
-local function priceOf(s)
-    local each
-    if s.type == "buy" then
-        each = s.avgBuy or s.price
-    elseif s.type == "vendorbuy" or s.type == "vendor" or s.type == "post" then
-        each = s.price
-    elseif s.type == "train" or s.type == "rank" then
-        return nil, s.price
-    end
-    return each, each and each * (s.qty or 1)
-end
-
 --- Fill a row: a step (with its followed status when `run` is given) or a heading.
 local function fillRow(row, entry, run, current)
     local s = entry.step
@@ -513,7 +512,7 @@ local function fillRow(row, entry, run, current)
     else
         row.item:SetText(string.format("%d x %s", s.qty, Style.ItemText(s.itemId)))
     end
-    local each, total = priceOf(s)
+    local each, total = Style.StepPrice(s)
     if each and (s.qty or 1) > 1 then -- one unit: its total says it
         row.each:SetMoney(each)
     end
@@ -534,19 +533,10 @@ local function fillRow(row, entry, run, current)
     elseif s.type == "rank" then
         row.extra:SetText(gray(s.how == "book" and s.where == "vendor" and "vendor" or s.how))
     elseif s.type == "level" then
-        local casts = 0
-        for _, sg in ipairs(s.segments or {}) do
-            casts = casts + sg.casts
-        end
-        row.extra:SetText(gray(casts .. " casts"))
+        row.extra:SetText(gray(Style.LevelCasts(s) .. " casts"))
     elseif s.type == "craft" and s.cooldown then
         -- Waiting for its cooldown: when it's ready; else how often it comes back.
-        local wait = s.status ~= "done" and s.readyAt and s.readyAt - Compat.Now()
-        if wait and wait > 0 then
-            row.extra:SetText(Style.Yellow("in " .. (wait < 3600 and (math.ceil(wait / 60) .. " m") or Style.Hours(wait))))
-        else
-            row.extra:SetText(gray(Style.Hours(s.cooldown) .. " cd"))
-        end
+        row.extra:SetText(Style.WaitText(s) or gray(Style.Hours(s.cooldown) .. " cd"))
     end
 end
 
@@ -855,10 +845,15 @@ local function drawSettings()
             w.check:SetChecked(ns.GetToggle(spec.toggle))
         elseif spec.quiet then
             w.check:SetChecked(spec.quiet == "silent" and ns.SilentChat() or spec.quiet == "quiet" and ns.QuietChat())
+        elseif spec.stepOption then
+            w.check:SetChecked(ns.GetStepOption(spec.stepOption))
         elseif spec.opacity then
             local percent = ns.GetOpacity(spec.opacity)
             w.slider:SetValue(percent)
             w.value:SetText(percent .. "%")
+        elseif spec.nextSteps then
+            w.slider:SetValue(ns.GetNextSteps())
+            w.value:SetText(tostring(ns.GetNextSteps()))
         end
         -- Dimmed while it has no effect: its toggle off, or all chat hidden.
         local dim = (spec.needs and not ns.GetToggle(spec.needs)) or (spec.dimmedBy == "silent" and ns.SilentChat())
@@ -1105,6 +1100,15 @@ function PlanWindow.CreateSettings(f)
                         .. " (steps done, the next step, trainers and AHs recorded, old data at login). Replies to"
                         .. " /fahp commands, errors, and cooldown reminders still show.")
                 end
+            elseif spec.stepOption then
+                control = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
+                control:SetSize(24, 24)
+                control:SetPoint("LEFT", row, "LEFT", 204, 0)
+                control:SetScript("OnClick", function(self)
+                    ns.SetStepOption(spec.stepOption, self:GetChecked() and true or false)
+                end)
+                w.check = control
+                Style.Tooltip(control, spec.label, spec.note)
             elseif spec.opacity then
                 -- The window's background, changed as you drag (text and buttons stay solid).
                 control = CreateFrame("Slider", nil, row, "UISliderTemplate")
@@ -1126,6 +1130,26 @@ function PlanWindow.CreateSettings(f)
                 w.slider, w.value = control, value
                 Style.Tooltip(control, spec.label, "How solid its background is: drag left to see the game through"
                     .. " it. Text and buttons stay solid.")
+            elseif spec.nextSteps then
+                control = CreateFrame("Slider", nil, row, "UISliderTemplate")
+                control:SetSize(STEPS_SLIDER_WIDTH, 17)
+                control:SetPoint("LEFT", row, "LEFT", 212, 0)
+                control:SetMinMaxValues(0, ns.NEXT_STEPS_MAX)
+                control:SetValueStep(1)
+                control:SetObeyStepOnDrag(true)
+                local value = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                value:SetPoint("LEFT", control, "RIGHT", 6, 0)
+                value:SetText("")
+                control:SetScript("OnValueChanged", function(_, v)
+                    v = math.floor(v + 0.5)
+                    value:SetText(tostring(v))
+                    if v ~= ns.GetNextSteps() then
+                        ns.SetNextSteps(v)
+                    end
+                end)
+                w.slider, w.value = control, value
+                Style.Tooltip(control, spec.label, "The step panel lists this many of the steps after the current"
+                    .. " one; click one to open it. 0 shows the current step alone.")
             else
                 control = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
                 control:SetSize(24, 24)

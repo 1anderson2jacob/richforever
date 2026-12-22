@@ -1,5 +1,7 @@
 # Handoff: phase 2 in progress
 
+Updated 21 Dec 2026: **the step panel is an accordion that looks like the quest tracker** (the look not yet checked in game); see "Step panel accordion" below for the checklist.
+
 Updated 10 Dec 2026: **collector work, not planner work.** A forecast backtest now runs weekly on the VM (`/backtest`), and polls went from 20-28 minutes to under a minute (history tables keyed by time); see "Collector: forecast backtest and poll speed" below. Neither changes the planner or the data file. The planner's next step is still Part C (below).
 
 Updated 9 Dec 2026: **location-aware planning Part B is built and checked in game** (items 1-5 and 7; item 6, a vendor in another city, waits for one to come up), plus fixes from that testing (below). Part A is done too. **Next: Part C, the Guide me button**; two design questions are open for the user (see "Next"). Then "open to changing professions". The settings tab is built and checked in game; the VM publishes data minor 3 (rebuilt 7 Dec 2026). Earlier: phase 2 through **2d part 2's leveling is built and checked in game**. Done: 2a, 2b, 2s, per-item risk, 2c, 2d part 1 (scheduling, recurring cooldowns, learning cap; in use, no checklist report), and 2d part 2's AH recipes (data minor 2, deployed), trainer recording and leveling (with the Leveling tab). **Profession ranks in leveling (the last piece of 2d) are built and checked in game** (checklist items 1-3 and 6; 4 and 5 wait for Triage and a trainer offering a next rank). **Next: a settings tab** (a new milestone, where "open to changing professions" / new professions will go). Farming is deferred. Read this first, then [CLAUDE.md](../CLAUDE.md) and the relevant parts of [spec.md](spec.md) ("Planning engine" and "Addon" have the **[impl]** notes for 2a, 2b, 2s, 2c and 2d part 1; "Investments" has 2d part 2's: AH recipes, trainer recording, leveling). It is a snapshot; the spec is the source of truth.
@@ -309,6 +311,21 @@ Spec: "Part B [impl]" in "Location-aware planning". 157 Lua tests, `pnpm check` 
 - **Revisit:** about 16 Dec (14 days of history, the first real sale-window verdict) and about 1 Jan (30 days). Check `/backtest` before touching trend or sale-rate code.
 - **Poll speed:** every poll with new data took 20-28 minutes on the VM: the free standard disk does ~22 random reads/s, and the history tables were keyed by item, so each snapshot touched ~22,000 scattered pages (`vmstat`: ~50% I/O wait, CPU idle). Migration 4 keys `item_hour` / `sales_hour` by (house, hour, item) and `item_day` by (house, day, item): 617 pages per snapshot and publish instead of 29,553. On the VM the migration took 5.4 min; polls now take 36-45 s (feeds ~10 s, rollups 6-8 s, publish 20-27 s). `poll done` logs ms per step. **Query these tables by time range with the house**; per-item reads must scan a house in key order (the backtest batches items).
 - Also: backups are single files (`journal_mode = DELETE`); the 3 MB data-file warning is gone (size doesn't matter to the user).
+
+## Step panel accordion: built 21 Dec 2026, quest tracker look 22 Dec 2026, to check in game
+
+The user's request: see the next steps at a glance, in something that can stay open all the time. The first version (a window) worked in game but was "too big, blocky, and opaque"; it now copies the quest tracker. Spec: "Step panel as an accordion [impl]". 203 Lua tests. Checklist:
+
+1. `/reload`: does it sit well beside the quest tracker (header art, text size, width)? Is it readable over bright ground (snow, Tanaris)? If not, Settings > Step panel > Background.
+2. The header: click opens Plans, dragging moves it (and doesn't open Plans), the filter button is the menu, the minus folds it. Clicks between the lines reach the world; bags and other windows open over it.
+3. Done and Skip as plain words: easy to find and hit? Double-click Done: only one step finishes.
+4. Click a row: it opens in place, the current step stays open; its header closes it; Do now makes it current. Right-click, Shift-click and hover a row.
+5. At the AH, open the current step's listings, then a later buy's: both keep their live lines.
+6. It grows downward from its header, docked and undocked, after dragging and after `/reload`.
+7. A Get list over 8 items: the mouse wheel moves through it.
+8. At the bank it sits right of the window, clear of the page tabs; the four Settings > Step panel check boxes (snap to AH, bank; hide in combat, instances).
+9. A Get step's Items and a gold plan's Risk: underlined, their tooltips on hover. The next step glows gold for a second when one finishes.
+10. Settings > Next steps shown: 0, 5, 10. Menu > Undo step N, Replan (spinner), Scan the AH, Hide the steps (then `/fahp step`).
 
 ## Next: location-aware planning Part C, then open to changing professions, then phase 3
 
