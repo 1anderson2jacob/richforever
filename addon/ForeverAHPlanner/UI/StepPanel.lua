@@ -37,7 +37,7 @@ local ICON_TRAVEL = "Interface\\Icons\\INV_Misc_Map_01"
 local ICON_ADDON = "Interface\\Icons\\INV_Misc_Coin_02"
 local ICON_COLLECT = "Interface\\Icons\\INV_Misc_Bag_08"
 -- Where a step happens, under its headline, when it isn't an auction house.
-local SUBS = { vendor = "Any vendor", vendorbuy = "A vendor", craft = "Profession window",
+local SUBS = { vendor = "Any vendor", vendorbuy = "A vendor",
     learn = "Your bags" }
 StepPanel.WATCHDOG_SECONDS = 20
 
@@ -245,6 +245,15 @@ local function showInAH(step)
     if result == nil then
         Compat.Print("The auction window didn't take it. Shift-click the link and press Search instead.")
         announce(step, true, true)
+    end
+end
+
+--- Show `recipe` ({ spellId, itemId }) in the profession window, or say in chat why not.
+local function openRecipe(recipe)
+    local ok, why = Compat.OpenRecipe(recipe.spellId)
+    debug("open recipe " .. recipe.spellId .. ": " .. (ok and "asked" or why))
+    if not ok then
+        Compat.Print(string.format("Can't open %s: %s.", Style.RecipeName(recipe.spellId, recipe.itemId), why))
     end
 end
 
@@ -871,7 +880,7 @@ local function stepView(run, step, isCurrent)
         local seg = levelNow(step)
         view.icon = seg and seg.itemId or ICON_ADDON
         view.head = string.format("%s %s to %d", Style.Action("level"), Style.ProfessionName(step.skillLine), step.to)
-        view.sub = SUBS.craft
+        view.recipe = seg and { spellId = seg.spellId, itemId = seg.itemId }
     elseif step.type == "rank" then
         local where = Style.RankWhere(step)
         view.icon = step.itemId or (step.items and step.items[1] and step.items[1].itemId) or ICON_ADDON
@@ -891,7 +900,11 @@ local function stepView(run, step, isCurrent)
     else
         view.icon = step.itemId
         view.head = string.format("%s %d x %s", Style.Action(step.type), step.qty, Style.ItemText(step.itemId, true))
-        view.sub = (step.type == "vendorbuy" and Style.NpcPlace(step)) or SUBS[step.type] or placeName(step.where)
+        if step.type == "craft" then
+            view.recipe = step.spellId and { spellId = step.spellId, itemId = step.itemId }
+        else
+            view.sub = (step.type == "vendorbuy" and Style.NpcPlace(step)) or SUBS[step.type] or placeName(step.where)
+        end
     end
     if #view.sub > SUB_CHARS then
         if not (isCurrent and (step.type == "rank" or step.type == "train")) then -- their lines name the trainer
@@ -998,7 +1011,8 @@ end
 
 --- Everything the panel shows, as data (the frame only draws it; the tests read it too). The
 --- top card, the current step: { step (nil: none), isCurrent, icon (item id or texture path), head,
----   sub, figures = { { label, value } }, facts = more of them, `tip` = tooltip lines, or nil, progress = { text, done, total } or nil,
+---   sub, recipe = { spellId, itemId } for the "Open recipe" link after it, or nil,
+---   figures = { { label, value } }, facts = more of them, `tip` = tooltip lines, or nil, progress = { text, done, total } or nil,
 ---   body = { lines }, list = { title, rows = { { itemId, text, right } } } or nil (an item list,
 ---   drawn as rows) }, and with it plan = { finished, total } or nil, replan = why a replan would
 --- help or nil, next = { { step, card = the open one's card or nil } }, more = steps not listed.
@@ -1272,6 +1286,16 @@ local function drawCard(card, v, top, busy)
     end
     local subTop = card.head:GetStringHeight() + 3
     card.sub:SetPoint("TOPLEFT", card, "TOPLEFT", TEXT_LEFT, -subTop - 1)
+    -- After it, a craft's link to its recipe.
+    setShown(card.recipeBar, v.recipe ~= nil)
+    setShown(card.recipeText, v.recipe ~= nil)
+    setShown(card.recipe, v.recipe ~= nil)
+    if v.recipe then
+        card.recipeBar:SetPoint("TOPLEFT", card.sub, "TOPLEFT", (card.sub:GetStringWidth() or 0) + 7, 0)
+        card.recipe:SetSize(math.max(1, card.recipeText:GetStringWidth() or 0), (card.recipeText:GetStringHeight() or 0) + 2)
+        card.recipe.lines = { "Open recipe", Style.Gray("Shows " .. Style.RecipeName(v.recipe.spellId, v.recipe.itemId)
+            .. " in your profession window.") }
+    end
     card.skip:SetPoint("TOPRIGHT", card, "TOPRIGHT", 0, -subTop + 1)
     if card.close then
         card.close:SetHeight(CARD_PAD + subTop + BUTTON_HEIGHT)
@@ -1732,6 +1756,15 @@ local function createCard(f, closes)
     card.headButton = headButton
 
     text("sub", "GameFontHighlightSmall", TEXT_WIDTH - BUTTONS_WIDTH):SetWordWrap(false)
+    -- "Step 3 | Open recipe", underlined like a fact that can be pointed at.
+    text("recipeBar", "GameFontHighlightSmall", 0):SetText(Style.Gray("||"))
+    text("recipeText", "GameFontHighlightSmall", 0):SetText(LINK_COLOR .. "Open recipe|r")
+    card.recipeText:SetPoint("TOPLEFT", card.recipeBar, "TOPRIGHT", 7, 0)
+    card.recipe = factHover(card)
+    card.recipe:SetPoint("TOPLEFT", card.recipeText, "TOPLEFT", 0, 0)
+    card.recipe:SetScript("OnClick", function()
+        openRecipe(card.view.recipe)
+    end)
     card.skip = textButton(card, "Skip", function()
         if closes or not settling then
             skipStep(card.step)

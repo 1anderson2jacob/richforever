@@ -6,6 +6,7 @@
 -- luacheck: globals ForeverAHPlannerDB SLASH_FOREVERAHPLANNER1 UnitExists C_AuctionHouse AuctionHouseFrame MenuUtil
 -- luacheck: globals GameTooltip C_UI Minimap GetCursorPosition AuctionHouseFrameDisplayMode ChatFrameUtil
 -- luacheck: globals IsShiftKeyDown C_Container C_TradeSkillUI C_Spell GetInboxNumItems GetInboxHeaderInfo GetInboxItem
+-- luacheck: globals EventRegistry ProfessionsFrame ProfessionsFrame_LoadUI UnitAffectingCombat
 -- luacheck: globals GetInboxItemLink GetProfessions GetProfessionInfo GetTime IsLoggedIn IsPlayerSpell
 -- luacheck: globals GetNumTrainerServices GetTrainerServiceInfo GetTrainerServiceCost GetTrainerServiceSkillReq
 -- luacheck: globals GetTrainerServiceTypeFilter GetTrainerServiceStepIndex IsTradeskillTrainer debugprofilestop
@@ -174,6 +175,8 @@ return function(t)
             end,
             GetRecipeInfo = function(id) return { recipeID = id, learned = world.trade.recipes[id] == true } end,
             GetRecipeCooldown = function(id) return world.recipeCooldowns[id] end,
+            IsRecipeProfessionLearned = function() return not world.professionMissing end,
+            OpenRecipe = function(id) world.openedRecipe = id end,
         }
         C_Spell = { GetSpellName = function(id) return id == 17187 and "Transmute: Arcanite" or nil end,
             -- Seconds left per spell id: world.spellCooldowns, else what the profession window
@@ -1241,6 +1244,48 @@ return function(t)
         t.eq(ns.Style.CastTime(level), nil, "one recipe's time unknown: no total")
         t.eq(plain(ns.Style.StepValue(level)), "64 casts")
         t.eq(ns.Style.CastTime({ type = "craft", spellId = 2330, qty = 200 }), "1 h 24 min")
+    end)
+
+    t.it("Craft and Level steps link to their recipe in the profession window", function()
+        local ns, chat = setup(100 * 10000)
+        local loads, triggered = 0, nil
+        ProfessionsFrame = nil
+        ProfessionsFrame_LoadUI = function()
+            loads = loads + 1
+            ProfessionsFrame = { BookPage = { IsShown = function() return world.bookShown == true end } }
+        end
+        EventRegistry = { TriggerEvent = function(_, event) triggered = event end }
+        ns.StepPanel.Start({ kind = "level", title = "Leveling", steps = {
+            { type = "craft", itemId = 118, spellId = 2330, qty = 1, reagents = {} },
+            { type = "level", skillLine = 171, from = 60, to = 90, qty = 30, segments = {
+                { spellId = 17187, from = 60, to = 90, casts = 40 } } },
+            { type = "buy", itemId = 4338, key = "4338", qty = 1, price = 100, maxPrice = 100, where = "faction" } } })
+        local panel = find("Frame", function(f) return f.name == "ForeverAHPlannerStep" end)
+        local link = panel.current.recipe
+        t.eq({ link.shown, plain(panel.current.sub.text) }, { true, "Step 1" })
+        link.scripts.OnClick(link)
+        t.eq({ world.openedRecipe, loads, triggered }, { 2330, 1, nil })
+        world.bookShown = true -- the window is on its page of professions: turned to the recipes
+        link.scripts.OnClick(link)
+        t.eq({ loads, triggered }, { 1, "Professions.ShowSelectedCraftingPage" })
+        world.openedRecipe, world.professionMissing = nil, true
+        link.scripts.OnClick(link)
+        t.eq(world.openedRecipe, nil)
+        t.truthy(chatHas(chat, "you don't have its profession"))
+        world.professionMissing = nil
+        local inCombat = UnitAffectingCombat
+        UnitAffectingCombat = function() return true end
+        link.scripts.OnClick(link)
+        UnitAffectingCombat = inCombat
+        t.eq(world.openedRecipe, nil)
+        t.truthy(chatHas(chat, "in combat"))
+        -- A Level step's is the recipe for your skill now.
+        ns.StepPanel.ShowStep(2)
+        panel.other.recipe.scripts.OnClick(panel.other.recipe)
+        t.eq(world.openedRecipe, 17187)
+        ns.StepPanel.ShowStep(3)
+        t.eq(panel.other.recipe.shown, false, "nothing to craft in a buy")
+        ProfessionsFrame, ProfessionsFrame_LoadUI, EventRegistry = nil, nil, nil
     end)
 
     t.it("Undo reopens a step marked done by mistake, from the panel or the plan window", function()

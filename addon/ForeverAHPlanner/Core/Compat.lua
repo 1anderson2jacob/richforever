@@ -285,6 +285,37 @@ function Compat.ProfessionWindow()
         max = info.maxSkillLevel, listed = #list, known = known }
 end
 
+--- Show a recipe in the profession window, opening it on the recipe's profession, as the quest
+--- tracker does for a tracked recipe (Blizzard_ProfessionsRecipeTracker, Forever's UI source).
+--- True when the client was asked; else nil and why not.
+function Compat.OpenRecipe(spellId)
+    local T = C_TradeSkillUI
+    if not (T and T.OpenRecipe) then
+        return nil, "this client can't open recipes"
+    end
+    if Compat.InCombat() then
+        return nil, "the game doesn't let addons open windows in combat" -- ShowUIPanel refuses
+    end
+    if T.IsRecipeProfessionLearned then
+        local ok, learned = pcall(T.IsRecipeProfessionLearned, spellId)
+        if ok and learned == false then
+            return nil, "you don't have its profession"
+        end
+    end
+    if not ProfessionsFrame and ProfessionsFrame_LoadUI then
+        ProfessionsFrame_LoadUI() -- loaded on demand; it must be there to hear which recipe to show
+    end
+    if not pcall(T.OpenRecipe, spellId) then
+        return nil, "the game refused"
+    end
+    -- Forever's window has a page listing your professions, which would stay over the recipe.
+    local book = ProfessionsFrame and ProfessionsFrame.BookPage
+    if book and book:IsShown() and EventRegistry then
+        EventRegistry:TriggerEvent("Professions.ShowSelectedCraftingPage")
+    end
+    return true
+end
+
 --- Seconds left on a recipe's cooldown (0 = ready), or nil when the client can't say (the
 --- profession window may need to be open).
 function Compat.RecipeCooldown(spellId)
