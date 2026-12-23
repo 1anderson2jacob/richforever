@@ -133,7 +133,9 @@ function Scan.Encode(items)
     local lines = {}
     for i, key in ipairs(keys) do
         local s = items[key]
-        lines[i] = string.format("%s=%d,%d,%d,%d,%d", key, s.min, s.qty, s.p10, s.p25, s.mv)
+        -- %.0f, not %d: the client's %d stops at 2^31 - 1 (214,748g in copper) and errors above it;
+        -- buyouts go up to 9,999,999g 99s 99c.
+        lines[i] = string.format("%s=%.0f,%.0f,%.0f,%.0f,%.0f", key, s.min, s.qty, s.p10, s.p25, s.mv)
     end
     lines[#lines + 1] = ""
     return table.concat(lines, "\n")

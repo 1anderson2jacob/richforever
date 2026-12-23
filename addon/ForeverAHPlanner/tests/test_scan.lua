@@ -61,6 +61,29 @@ return function(t)
         t.eq(ns.Scan.Decode(nil), {})
     end)
 
+    t.it("saves prices past 32 bits, which the client's %d refuses", function()
+        local ns = t.fresh()
+        local max = 99999999999 -- 9,999,999g 99s 99c, the highest buyout the AH takes
+        local items = { ["4338"] = { min = 500, qty = 2, p10 = 500, p25 = max, mv = max } }
+        local format = string.format
+        string.format = function(fmt, ...) -- luacheck: ignore 122
+            if string.find(fmt, "%d", 1, true) then
+                for i = 1, select("#", ...) do
+                    local v = select(i, ...)
+                    if type(v) == "number" and math.abs(v) >= 2 ^ 31 then
+                        error("integer overflow attempting to store " .. v)
+                    end
+                end
+            end
+            return format(fmt, ...)
+        end
+        local ok, text = pcall(ns.Scan.Encode, items)
+        string.format = format -- luacheck: ignore 122
+        t.eq(ok, true, tostring(text))
+        t.eq(text, "4338=500,2,500,99999999999,99999999999\n")
+        t.eq(ns.Scan.Decode(text), items)
+    end)
+
     t.it("lays a scan over the data file's house: listings from the scan, sales from the file", function()
         local ns, data = t.fresh()
         local house = data.houses["normal-alliance"]
