@@ -796,7 +796,7 @@ return function(t)
         t.eq(run.steps[1].status, "done")
         t.truthy(chatHas(chat, "Step 2 of 8: Buy up to 1 x item 13926"))
         t.truthy(panelText():find("Buy 1 x item 13926"), "panel shows step 2")
-        t.truthy(panelText():find("Click the item's icon to see its listings"))
+        t.truthy(not panelText():find("Click the item's icon"), "the icon's tooltip says it")
         fire("COMMODITY_PURCHASED", 13926, 1)
         t.eq(run.steps[2].status, "done")
         t.truthy(chatHas(chat, "Step 3 of 8: Buy up to 23 x |Hitem:4338"), "step 3 printed as a link")
@@ -1219,6 +1219,28 @@ return function(t)
         t.eq(rawget(panel.current.flash, "plays"), 1)
         ns.StepPanel.Render()
         t.eq(rawget(panel.current.flash, "plays"), 1, "once")
+    end)
+
+    t.it("Craft and Level steps say how long their casts left take", function()
+        local ns = setup(100 * 10000)
+        local ms = { [2330] = 25000, [17187] = 3000 }
+        C_Spell.GetSpellInfo = function(id) return ms[id] and { castTime = ms[id] } or nil end
+        local level = { type = "level", skillLine = 171, from = 60, to = 90, qty = 30, segments = {
+            { spellId = 2330, from = 60, to = 80, casts = 24 }, { spellId = 17187, from = 80, to = 90, casts = 40 } } }
+        ns.StepPanel.Start({ kind = "level", title = "Leveling", steps = {
+            { type = "craft", itemId = 118, spellId = 2330, qty = 20, reagents = {} }, level } })
+        t.truthy(panelText():find("Time left 9 min"), panelText()) -- 20 x 25 s
+        t.truthy(nextRows()[1]:find("to 90 12 min$"), nextRows()[1]) -- 24 x 25 s + 40 x 3 s
+        for _ = 1, 18 do
+            fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 2330)
+        end
+        t.truthy(panelText():find("Time left 50 s"), "counts down: " .. panelText())
+        level.done = 10 -- halfway through the first stretch
+        t.eq(ns.Style.CastTime(level), "7 min")
+        ms[17187] = nil
+        t.eq(ns.Style.CastTime(level), nil, "one recipe's time unknown: no total")
+        t.eq(plain(ns.Style.StepValue(level)), "64 casts")
+        t.eq(ns.Style.CastTime({ type = "craft", spellId = 2330, qty = 200 }), "1 h 24 min")
     end)
 
     t.it("Undo reopens a step marked done by mistake, from the panel or the plan window", function()

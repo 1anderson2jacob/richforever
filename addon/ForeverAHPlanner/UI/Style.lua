@@ -473,9 +473,40 @@ function Style.LevelCasts(step)
     return casts
 end
 
+--- How long the casts left in a Craft or Level step take, as "25 s", "12 min" or "1 h 5 min"
+--- (23 Dec 2026, the user: so you know when you can walk away); nil when the game doesn't say.
+function Style.CastTime(step)
+    local seconds = 0
+    if step.type == "craft" then
+        local each = Compat.CastSeconds(step.spellId)
+        seconds = each and each * math.max(0, step.qty - (step.done or 0)) or 0
+    elseif step.type == "level" then
+        local rank = step.from + (step.done or 0)
+        for _, sg in ipairs(step.segments or {}) do
+            local each = Compat.CastSeconds(sg.spellId)
+            if not each or each <= 0 then
+                return nil -- a part unknown: no total rather than one too low
+            end
+            -- The stretch you're in: the share of its points still to gain.
+            local share = math.max(0, math.min(1, (sg.to - rank) / math.max(1, sg.to - sg.from)))
+            seconds = seconds + each * sg.casts * share
+        end
+    end
+    if seconds <= 0 then
+        return nil
+    elseif seconds < 90 then
+        return math.ceil(seconds) .. " s"
+    end
+    local minutes = math.ceil(seconds / 60)
+    if minutes < 60 then
+        return minutes .. " min"
+    end
+    return string.format("%d h %d min", math.floor(minutes / 60), minutes % 60)
+end
+
 --- The one value on a collapsed row (the user, 21 Dec 2026: one per row, to keep long names
---- whole): what a step costs or brings in, a trip's time, a craft's cooldown wait, a Level
---- step's casts; "" when there's nothing to say. `y`: Style.Coins'.
+--- whole): what a step costs or brings in, a trip's time, a craft's cooldown wait or
+--- casting time, a Level step's casting time; "" when there's nothing to say. `y`: Style.Coins'.
 function Style.StepValue(step, y)
     if step.type == "travel" then
         if not (step.estimated and step.minutes) then
@@ -483,9 +514,10 @@ function Style.StepValue(step, y)
         end
         return Style.Gray(step.minutes < 1 and "< 1 min" or string.format("%d min", math.floor(step.minutes + 0.5)))
     elseif step.type == "craft" then
-        return Style.WaitText(step) or ""
+        local time = Style.CastTime(step)
+        return Style.WaitText(step) or (time and Style.Gray(time)) or ""
     elseif step.type == "level" then
-        return Style.Gray(Style.LevelCasts(step) .. " casts")
+        return Style.Gray(Style.CastTime(step) or (Style.LevelCasts(step) .. " casts"))
     elseif step.type == "rank" and step.costKnown == false then
         return Style.Gray("not seen")
     end

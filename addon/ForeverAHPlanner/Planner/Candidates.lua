@@ -40,7 +40,7 @@ Candidates.POST_MINUTES = 0.5
 Candidates.VENDOR_MINUTES = 0.5
 
 Candidates.CRAFT_SETUP_MINUTES = 1 -- open the profession window, pick the recipe
-Candidates.CRAFT_MINUTES = 0.1 -- per cast (Alchemy casts take about 3 s)
+Candidates.CRAFT_MINUTES = 0.1 -- per cast, when the game doesn't say (Candidates.CastMinutes)
 Candidates.CRAFT_MAX = 200 -- most casts one action plans
 Candidates.MAX_BUY_STRETCH = 2 -- a reagent's max buy price is at most twice its planned marginal price
 Candidates.DAY = 86400
@@ -94,7 +94,8 @@ end
 --- trainers ({ [spellId] = { cost, level } } recorded at trainers: 2d part 2), rankCosts
 --- ({ [skillLine] = { [tier] = copper } } recorded at trainers), playerLevel and faction (ranks),
 --- readyAt ({ [spellId] = time } for recipes on cooldown) with now, sessionMinutes (cooldown
---- casts), historyDays and learningDays (the sell cap shrinks while learning), skip (buys left
+--- casts), castSeconds (function: a recipe's cast time in seconds, or nil),
+--- historyDays and learningDays (the sell cap shrinks while learning), skip (buys left
 --- out), minProfit (copper after risk an action must make; default MIN_PROFIT), stations (false:
 --- leave out recipes that need an uncommon workstation, Candidates.NeedsStation), merchants
 --- (recorded merchants, places.merchant: recipe items they sell), standings ({ [faction id] =
@@ -128,6 +129,7 @@ function Candidates.Context(data, own, neutral, days, opts)
         vendorPrice = opts.vendorPrice,
         now = opts.now or 0,
         sessionMinutes = opts.sessionMinutes,
+        castSeconds = opts.castSeconds,
         professions = opts.professions or {},
         professionMax = opts.professionMax or {},
         trainers = opts.trainers or {},
@@ -144,6 +146,14 @@ function Candidates.Context(data, own, neutral, days, opts)
         merchants = opts.merchants or {},
         standings = opts.standings or {},
     }
+end
+
+--- Minutes one cast of recipe `spellId` takes, from the game (23 Dec 2026, the user: "your time"
+--- seemed to leave crafting out. Every cast counted 6 s; on Forever half of Blacksmithing's take 25 s
+--- or more and half of Tailoring's 45 s, up to 60).
+function Candidates.CastMinutes(ctx, spellId)
+    local seconds = ctx.castSeconds and ctx.castSeconds(spellId)
+    return seconds and seconds > 0 and seconds / 60 or Candidates.CRAFT_MINUTES
 end
 
 --- Whether you hold a tool (`items`: the items that serve as it, a recipe's `tools` entry) in
@@ -816,7 +826,8 @@ function Candidates.EvaluateCraft(ctx, spellId, sink, maxCrafts, state, fixed)
         c.reagents[#c.reagents + 1] = entry
     end
     -- A cooldown recipe is cast at separate times: the window is opened for each cast.
-    c.minutes = Candidates.CRAFT_SETUP_MINUTES * (cooldown and n or 1) + Candidates.CRAFT_MINUTES * n
+    c.castMinutes = Candidates.CastMinutes(ctx, spellId)
+    c.minutes = Candidates.CRAFT_SETUP_MINUTES * (cooldown and n or 1) + c.castMinutes * n
         + Candidates.BUY_MINUTES * (ahBuys + vendorBuys) + c.sellMinutes
     -- Of those, the minutes on later days: casts that aren't ready within today's session, each
     -- with its post (Deadline budgets today's session only; the user, 7 Dec 2026).
@@ -828,9 +839,9 @@ function Candidates.EvaluateCraft(ctx, spellId, sink, maxCrafts, state, fixed)
                 later = later + 1
             end
         end
-        local each = Candidates.CRAFT_SETUP_MINUTES + Candidates.CRAFT_MINUTES
+        local each = Candidates.CRAFT_SETUP_MINUTES + c.castMinutes
             + (sink == "vendor" and Candidates.VENDOR_MINUTES or Candidates.POST_MINUTES)
-        c.laterMinutes = math.min(later * each, c.minutes)
+        c.laterCasts, c.laterMinutes = later, math.min(later * each, c.minutes)
     end
     if sink ~= "vendor" then
         -- Break-even per unit: reagents bought plus held reagents at their value, after the cut;

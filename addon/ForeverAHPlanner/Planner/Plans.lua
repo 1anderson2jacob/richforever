@@ -185,6 +185,13 @@ local function pick(ctx, cands, score, limits)
                     end
                 end
             end
+            -- More casts than today has time for: as many as fit. (Cooldown casts are spread over
+            -- the days already.)
+            local left = c and (limits.minutes or math.huge) - plan.todayMinutes - extra
+            if c and c.kind == "craft" and not c.cooldown and c.minutes > left then
+                local fit = math.floor((left - (c.minutes - c.castMinutes * c.crafts)) / c.castMinutes)
+                c = fit >= 1 and reevaluate(ctx, c, fit, state) or nil
+            end
             -- A craft evaluated again may buy reagents it didn't (held ones taken by an earlier
             -- pick): check its route again.
             if c and c.capital <= room and (not limits.allow or limits.allow(c)) and onRoute(c)
@@ -630,7 +637,7 @@ local function describe(kind, plan, env)
     if #plan.actions == 0 then
         return {}, emptyReason(kind, env)
     end
-    local vendorProfit, heldUnits, crafts = 0, 0, 0
+    local vendorProfit, heldUnits, casting = 0, 0, 0 -- casting: minutes, today
     for _, c in ipairs(plan.actions) do
         if c.sink == "vendor" then
             vendorProfit = vendorProfit + c.profit
@@ -639,7 +646,7 @@ local function describe(kind, plan, env)
             heldUnits = heldUnits + units
         end
         if c.kind == "craft" then
-            crafts = crafts + c.crafts
+            casting = casting + (c.crafts - (c.laterCasts or 0)) * c.castMinutes
         end
     end
     -- One short caption under each figure it explains (the user, 19 Dec 2026: as a line of
@@ -659,8 +666,8 @@ local function describe(kind, plan, env)
     elseif env.gold > 0 and plan.capital > 0 and plan.capital <= 0.2 * env.gold then
         notes.capital = string.format("%d%% of your gold", math.max(1, math.floor(100 * plan.capital / env.gold)))
     end
-    if crafts > 0 then
-        notes.time = string.format("%d craft%s", crafts, crafts == 1 and "" or "s")
+    if casting >= 1 then
+        notes.time = string.format("%d min of it casting", math.floor(casting + 0.5))
     elseif plan.minutes > 0 then
         -- After risk, like the goal: the PROFIT figure is before risk, so say so.
         notes.time = money((plan.profit - plan.risk) / (plan.minutes / 60)) .. "/h after risk"
@@ -1411,6 +1418,8 @@ function Plans.Leveling(env)
             cost = "net of what you craft",
             upfront = learned > 0 and string.format("learns %d recipe%s", learned, learned == 1 and "" or "s") or nil,
             skill = rank and string.format("%s at %d", rank.name, rank.at) or nil,
+            time = (chosen.path.castMinutes or 0) >= 1
+                and string.format("%d min of it casting", math.floor(chosen.path.castMinutes + 0.5)) or nil,
         }
         plan.path = chosen.path
     else

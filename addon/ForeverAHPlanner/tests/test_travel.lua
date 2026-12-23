@@ -390,8 +390,12 @@ return function(t)
         t.eq({ crafts, trips }, { 60, { "own 0", "vendor 20", "own 20" } })
         t.truthy(most.minutes <= 60, "within the session: " .. most.minutes)
         t.near(most.minutes, most.todayMinutes, 1e-9)
-        -- 25 each way doesn't: the potions are left out, and so is the trip.
+        -- 25 each way leaves time for fewer potions; 40 for none, so the trip is left out too.
         most, crafts, trips = deadline(25)
+        t.truthy(crafts > 0 and crafts < 60, crafts)
+        t.eq(trips, { "own 0", "vendor 25", "own 25" })
+        t.truthy(most.minutes <= 60, "within the session: " .. most.minutes)
+        most, crafts, trips = deadline(40)
         t.eq({ crafts, trips }, { 0, { "own 0" } })
         t.truthy(most.minutes <= 60)
     end)

@@ -358,7 +358,7 @@ return function(t)
         t.eq(post.depends, { potion.index })
         t.eq(vials.risk, potion.risk, "the vials' risk is the potion craft's")
         t.eq(post.qty, 60)
-        t.truthy(most.notes.time:find("^%d+ crafts?$"), most.notes.time)
+        t.eq(most.notes.time, "6 min of it casting", "60 casts at 6 s, the game not saying")
     end)
 
     t.it("the quickest plan sells a craft at the AH when that nets more, not to a vendor for being instant", function()
@@ -669,6 +669,48 @@ return function(t)
             { "quest", "Clamlette Surprise", 12 * 500 + 10 * 100 + 20 * 1500, 20 })
         t.eq(R.HowText(quest, "Cooking"), "Artisan Cooking from the quest Clamlette Surprise (Dirge Quikcleave, Gadgetzan"
             .. " inn (Tanaris))")
+    end)
+
+    t.it("counts each recipe's real cast time, and plans only the casts a session has time for", function()
+        local ns, data = t.fresh()
+        local C = ns.Candidates
+        local seconds = 30
+        local opts = { known = { [2330] = true }, castSeconds = function() return seconds end,
+            held = holdings(ns, { ["2447"] = entry(100), ["765"] = entry(100) }) }
+        local slow = C.EvaluateCraft(context(ns, data, opts), 2330, "own")
+        seconds = nil
+        local unknown = C.EvaluateCraft(context(ns, data, opts), 2330, "own")
+        t.eq({ slow.castMinutes, unknown.castMinutes, slow.crafts }, { 0.5, C.CRAFT_MINUTES, unknown.crafts })
+        t.near(slow.minutes - unknown.minutes, slow.crafts * (0.5 - C.CRAFT_MINUTES), 1e-9)
+        seconds = 0
+        t.eq(C.CastMinutes(context(ns, data, opts), 2330), C.CRAFT_MINUTES, "0: the game doesn't know")
+        -- Deadline: the casts that fit the hour, not none of them.
+        seconds = 60
+        opts.held = holdings(ns, { ["2447"] = entry(200), ["765"] = entry(200) })
+        local most = ns.Plans.BuildAll(env(data, opts)).most
+        local casts = 0
+        for _, c in ipairs(most.actions) do
+            casts = casts + (c.crafts or 0)
+        end
+        t.truthy(casts > 0 and casts < 60, casts)
+        t.truthy(most.todayMinutes <= 60, most.todayMinutes)
+        t.eq(most.notes.time, casts .. " min of it casting")
+    end)
+
+    t.it("leveling's time counts casting, buying and learning", function()
+        local ns, data = t.fresh()
+        local C, L = ns.Candidates, ns.Leveling
+        local quick = L.Path(levelingCtx(ns, data), 171, 60, 120)
+        local slow = L.Path(levelingCtx(ns, data, { castSeconds = function() return 60 end }), 171, 60, 120)
+        t.near(quick.castMinutes, quick.casts * C.CRAFT_MINUTES, 1e-9)
+        t.eq(slow.castMinutes, slow.casts)
+        t.near(slow.minutes - quick.minutes, slow.castMinutes - quick.castMinutes, 1e-9)
+        local buys = 0
+        for _, u in pairs(quick.reagents) do
+            buys = buys + (math.ceil(u.units) > u.held and 1 or 0)
+        end
+        t.truthy(buys > 0)
+        t.truthy(quick.minutes >= quick.castMinutes + buys * C.BUY_MINUTES + #quick.learn * C.LEARN_MINUTES, quick.minutes)
     end)
 
     t.it("leveling past the maximum gains the next rank there, then levels on", function()

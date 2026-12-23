@@ -657,7 +657,25 @@ function Leveling.Path(ctx, skillLine, from, to)
         crafted = crafted + (t.how == "craft" and 1 or 0)
     end
     crafted = crafted + #path.crafts
-    path.minutes = (#path.segments + crafted) * C.CRAFT_SETUP_MINUTES + path.casts * C.CRAFT_MINUTES + rankMinutes
+    -- Casting (each recipe's own cast time), then what's around it: opening the window per recipe,
+    -- a buy per item you don't hold enough of, learning. Trips are added as the plan's steps are
+    -- placed (Travel.PlaceSteps).
+    path.castMinutes = 0
+    for _, list in ipairs({ path.segments, path.crafts }) do
+        for _, x in ipairs(list) do
+            path.castMinutes = path.castMinutes + x.casts * C.CastMinutes(ctx, x.spellId)
+        end
+    end
+    for _, t in ipairs(path.tools) do
+        path.castMinutes = path.castMinutes + (t.how == "craft" and C.CastMinutes(ctx, t.spellId) or 0)
+    end
+    path.minutes = path.castMinutes + (#path.segments + crafted) * C.CRAFT_SETUP_MINUTES + rankMinutes
+    for _, u in pairs(path.reagents) do
+        path.minutes = path.minutes + (math.ceil(u.units) > u.held and C.BUY_MINUTES or 0)
+    end
+    for _, l in ipairs(path.learn) do
+        path.minutes = path.minutes + C.LEARN_MINUTES + ((C.FromAH(l) or l.how == "vendor") and C.BUY_MINUTES or 0)
+    end
     return path
 end
 

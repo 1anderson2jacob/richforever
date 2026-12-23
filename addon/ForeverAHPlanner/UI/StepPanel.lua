@@ -498,7 +498,7 @@ end
 local function liveLines(step)
     local seen = live[step.index]
     if not seen then
-        return { "|cff9d9d9dClick the item's icon to see its listings.|r" }
+        return {} -- the icon's tooltip says a click shows them
     end
     local c, lines = seen.check, {}
     if step.type == "buy" then
@@ -803,6 +803,7 @@ local function figuresFor(step)
         return {
             { "MAKES", makes ~= step.qty and tostring(makes) or "-" },
             { "COOLDOWN", step.cooldown and Style.Hours(step.cooldown) or "-" },
+            { "TIME LEFT", Style.CastTime(step) or "-" },
         }
     elseif step.type == "collect" then
         return {} -- its items are a fact with a tooltip (stepView)
@@ -812,6 +813,7 @@ local function figuresFor(step)
             { "SKILL", string.format("%d / %d", rank, step.to) },
             { "CRAFT", seg and Style.RecipeName(seg.spellId, seg.itemId) or "-" },
             { "CHANCE", chance and string.format("%d%%", math.floor(chance * 100 + 0.5)) or "-" },
+            { "TIME LEFT", Style.CastTime(step) or "-" }, -- at the expected number of casts
         }
     elseif step.type == "rank" then
         return {

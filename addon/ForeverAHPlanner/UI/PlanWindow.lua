@@ -170,6 +170,15 @@ local function headerText(plan, following)
     return text
 end
 
+--- Play time: "48 min", or "2 h 5 min" from an hour and a half on.
+local function playTime(minutes)
+    minutes = math.ceil(minutes)
+    if minutes < 90 then
+        return minutes .. " min"
+    end
+    return string.format("%d h %d min", math.floor(minutes / 60), minutes % 60)
+end
+
 --- The five figures under the header, as { label, value, key }; `key` finds the figure's caption
 --- in `plan.notes`. The risk level sits in the label so the large value has room for its coins.
 local function stats(plan)
@@ -180,7 +189,7 @@ local function stats(plan)
             { "UP FRONT", coins(path.spend), "upfront" },
             { "SKILL", string.format("%d to %d", path.from or 0, path.to or 0), "skill" }, -- a wide column: it was cut off
             { "CASTS", tostring(path.casts), "casts" },
-            { "YOUR TIME", string.format("%d min", math.ceil(path.minutes)), "time" },
+            { "YOUR TIME", playTime(plan.minutes), "time" },
         }
     elseif plan.kind == "invest" then
         -- Recipes to buy: what they cost, what crafting with them nets a day, when that repays them.
@@ -190,7 +199,7 @@ local function stats(plan)
             { "RISK  |c" .. (RISK_COLORS[plan.riskLevel] or "ffffffff") .. string.upper(plan.riskLevel) .. "|r",
                 coins(plan.risk), "risk" },
             { "PAYS BACK", plan.payback and plan.payback > 0 and hoursText(plan.payback) or "-", "payback" },
-            { "YOUR TIME", string.format("%d min", math.ceil(plan.minutes)), "time" },
+            { "YOUR TIME", playTime(plan.minutes), "time" },
         }
     end
     return {
@@ -199,7 +208,7 @@ local function stats(plan)
             coins(plan.risk), "risk" },
         { "CAPITAL", coins(plan.capital), "capital" },
         -- Today's: cooldown casts on later days are a minute or so each, when chat reminds you.
-        { "YOUR TIME", string.format("%d min", math.ceil(plan.todayMinutes or plan.minutes)), "time" },
+        { "YOUR TIME", playTime(plan.todayMinutes or plan.minutes), "time" },
         { "GOLD IN", hoursText(plan.goldDays or plan.days), "goldIn" }, -- sold, and AH gold through the mail
     }
 end

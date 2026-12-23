@@ -658,6 +658,7 @@ function ns.BuildPlans(force)
         windowDays = settings.windowDays,
         riskCap = { quickest = settings.riskQuickest or "high", most = settings.riskMost or "high" },
         sessionMinutes = settings.timeBudgetMinutes,
+        castSeconds = Compat.CastSeconds,
         travelMinutes = settings.travelMinutes,
         travel = travel,
         places = ForeverAHPlannerDB.places,

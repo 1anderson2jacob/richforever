@@ -373,6 +373,16 @@ function Compat.SpellName(spellId)
     return nil
 end
 
+--- How long a cast of `spellId` takes, in seconds, or nil when the client doesn't say.
+function Compat.CastSeconds(spellId)
+    if C_Spell and C_Spell.GetSpellInfo then
+        local ok, info = pcall(C_Spell.GetSpellInfo, spellId)
+        local ms = ok and type(info) == "table" and info.castTime
+        return type(ms) == "number" and ms / 1000 or nil
+    end
+    return nil
+end
+
 --- The open trainer's services as its window lists them (its type filters decide which):
 --- { tradeskill (a profession trainer), filters = { available, unavailable, used = shown? },
 ---   services = { { name, type ("available" | "unavailable" | "used"), cost (copper), skill
