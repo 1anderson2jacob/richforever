@@ -216,10 +216,6 @@ local function announce(step, force, asked)
     if step.itemId and not Compat.ItemLink(step.itemId) then
         pendingLink = step.index -- print the link when the client has loaded the item
     end
-    if step.type == "buy" or step.type == "post" then
-        say("|cff9d9d9dAt the AH: click the item's icon on the step panel to see its listings"
-            .. " (or shift-click the link above and press Search).|r")
-    end
 end
 
 --- Link the step's item where a shift-click on an item would (Compat.InsertLink: chat, the box

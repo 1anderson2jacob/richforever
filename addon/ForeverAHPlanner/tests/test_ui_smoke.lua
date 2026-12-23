@@ -2199,7 +2199,7 @@ return function(t)
         buy.key = "4338:1.2"
         icon.scripts.OnClick(icon)
         t.eq(world.shown, { search = "Mageweave Cloth" })
-        t.truthy(chatHas(chat, "click the item's icon on the step panel to see its listings"))
+        t.truthy(not chatHas(chat, "click the item's icon on the step panel"), "the icon's tooltip says it")
     end)
 
     t.it("clicking the item name links it where a shift-click would; shift-click on a plan row too", function()
