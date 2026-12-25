@@ -18,6 +18,11 @@
 // only sells items with a sale rate. They are grouped by those sale events (thin to busy), and
 // every group also gets a gold-weighted error (weight: value x units sold in those 14 days).
 //
+// Each run replays the whole history, so most of its starting days were in the run before too. Given
+// that run's report, the starting days it could not score yet (T+H past the end of its data) are
+// also scored on their own (`fresh`), so two runs agreeing means two sets of starting days. Their
+// outcomes still overlap a little: the first new windows share up to H-1 days with the last old ones.
+//
 // Memory stays flat as history grows: errors go into fixed histograms (medians to 0.2%), and
 // the trend spread is found in a first pass over the items, so nothing is kept per item.
 
@@ -136,13 +141,20 @@ export interface RiskDiagnostic {
   r2Both: number;
 }
 
-export interface HorizonReport {
-  days: number;
+/** Every method's scores at one horizon, over a set of starting days. */
+export interface HorizonScores {
+  /** Starting days scored. */
   cutoffs: number;
   sales: (MethodRow<Score> & { sellThru: SellThruScore })[];
   price: MethodRow<Score>[];
   trend: TrendDiagnostic[];
   risk: RiskDiagnostic[];
+}
+
+export interface HorizonReport extends HorizonScores {
+  days: number;
+  /** The same over only the starting days the previous run could not score; absent without one. */
+  fresh?: HorizonScores;
 }
 
 export interface HouseReport {
@@ -157,7 +169,9 @@ export interface HouseReport {
 
 export interface BacktestReport {
   generatedAt: number;
-  options: Required<Omit<BacktestOptions, 'houses' | 'yieldEvery'>>;
+  /** generatedAt of the run `fresh` scores are measured against. */
+  previousAt?: number;
+  options: Required<Omit<BacktestOptions, 'houses' | 'yieldEvery' | 'previous'>>;
   houses: HouseReport[];
 }
 
@@ -173,6 +187,8 @@ export interface BacktestOptions {
   rising?: number;
   /** Items between pauses that let the event loop run (the collector's HTTP server). */
   yieldEvery?: number;
+  /** The run before: starting days it could not score are also scored on their own. */
+  previous?: BacktestReport;
 }
 
 const DEFAULTS = { horizons: [1, 3, 7], minHistoryDays: 3, minFutureCoverage: 0.5, cap: 0.25, rising: 0.5 };
@@ -200,6 +216,15 @@ class Acc {
     this.sumSigned += err;
     this.goldAbs += gold * a;
     this.goldW += gold;
+  }
+
+  merge(o: Acc): void {
+    for (let i = 0; i <= BINS; i++) this.hist[i]! += o.hist[i]!;
+    this.n += o.n;
+    this.sumAbs += o.sumAbs;
+    this.sumSigned += o.sumSigned;
+    this.goldAbs += o.goldAbs;
+    this.goldW += o.goldW;
   }
 
   private median(): number {
@@ -235,6 +260,12 @@ class StAcc {
     this.w += w;
   }
 
+  merge(o: StAcc): void {
+    this.n += o.n;
+    this.sum += o.sum;
+    this.w += o.w;
+  }
+
   score(): SellThruScore {
     return { n: this.n, mae: this.w > 0 ? this.sum / this.w : 0 };
   }
@@ -256,6 +287,14 @@ class TrendAcc {
       this.clear++;
       if (Math.sign(x) === Math.sign(y)) this.agree++;
     }
+  }
+
+  merge(o: TrendAcc): void {
+    this.n += o.n;
+    this.sxy += o.sxy;
+    this.sxx += o.sxx;
+    this.agree += o.agree;
+    this.clear += o.clear;
   }
 
   result(estimator: string): TrendDiagnostic {
@@ -288,6 +327,11 @@ class RiskAcc {
     s.by += b * y;
   }
 
+  merge(o: RiskAcc): void {
+    this.n += o.n;
+    for (const k of Object.keys(this.s) as (keyof RiskAcc['s'])[]) this.s[k] += o.s[k];
+  }
+
   result(estimator: string): RiskDiagnostic {
     const { n, s } = this;
     const out = { estimator, n, r2Vol: 0, r2Move: 0, r2Both: 0 };
@@ -314,6 +358,43 @@ class RiskAcc {
 
 const accs = () => Object.fromEntries(BUCKETS.map((b) => [b, new Acc()])) as Record<Bucket, Acc>;
 const scores = (a: Record<Bucket, Acc>) => Object.fromEntries(BUCKETS.map((b) => [b, a[b].score()])) as Record<Bucket, Score>;
+
+/** Every accumulator for one horizon over one set of starting days. */
+class HorizonAcc {
+  cutoffs = new Set<number>();
+  sales = SALE_METHODS.map(accs);
+  st = SALE_METHODS.map(() => new StAcc());
+  values = VALUES.map(accs);
+  trends = TREND_ESTIMATORS.map(() => Object.fromEntries(VARIANTS.map((v) => [v, accs()])) as Record<Variant, Record<Bucket, Acc>>);
+  cont = TREND_ESTIMATORS.map(() => new TrendAcc());
+  risk = TREND_ESTIMATORS.map(() => new RiskAcc());
+
+  merge(o: HorizonAcc): void {
+    for (const t of o.cutoffs) this.cutoffs.add(t);
+    const each = (a: Record<Bucket, Acc>, b: Record<Bucket, Acc>) => BUCKETS.forEach((k) => a[k].merge(b[k]));
+    this.sales.forEach((a, i) => each(a, o.sales[i]!));
+    this.st.forEach((a, i) => a.merge(o.st[i]!));
+    this.values.forEach((a, i) => each(a, o.values[i]!));
+    this.trends.forEach((a, i) => VARIANTS.forEach((v) => each(a[v], o.trends[i]![v])));
+    this.cont.forEach((a, i) => a.merge(o.cont[i]!));
+    this.risk.forEach((a, i) => a.merge(o.risk[i]!));
+  }
+
+  result(): HorizonScores {
+    const price: MethodRow<Score>[] = VALUES.map((v, i) => ({ method: v.label, scores: scores(this.values[i]!) }));
+    TREND_ESTIMATORS.forEach((e, i) => {
+      for (const v of VARIANTS) price.push({ method: `${e.label} ${v}`, scores: scores(this.trends[i]![v]) });
+    });
+    return {
+      cutoffs: this.cutoffs.size,
+      sales: SALE_METHODS.map((m, i) => ({ method: m.label, scores: scores(this.sales[i]!), sellThru: this.st[i]!.score() })),
+      price,
+      trend: TREND_ESTIMATORS.map((e, i) => this.cont[i]!.result(e.label)),
+      risk: TREND_ESTIMATORS.map((e, i) => this.risk[i]!.result(e.label)),
+    };
+  }
+}
+
 const clampAbs = (x: number, m: number) => Math.max(-m, Math.min(m, x));
 const pause = () => new Promise<void>((r) => setImmediate(r));
 
@@ -440,12 +521,22 @@ function itemAt(sales: readonly SaleHour[], prices: readonly PricePoint[], t: nu
   return { events, soldPast, latest, med, value: latest > 0 ? Math.min(latest, med) : 0, before };
 }
 
-async function backtestHouse(db: DB, house: { id: number; key: string }, o: typeof DEFAULTS, yieldEvery: number): Promise<HouseReport | null> {
+/** End of the last complete UTC day in a house's data: no window past it is scored. */
+const scoredUntil = (to: number) => dayStart(to + HOUR);
+
+async function backtestHouse(
+  db: DB,
+  house: { id: number; key: string },
+  o: typeof DEFAULTS,
+  yieldEvery: number,
+  previous: HouseReport | undefined,
+): Promise<HouseReport | null> {
   const coverage = houseCoverage(db, house.id);
   if (!coverage.length) return null;
   const from = coverage[0]!.hour;
   const to = coverage[coverage.length - 1]!.hour;
-  const lastEnd = dayStart(to + HOUR); // end of the last complete UTC day
+  const lastEnd = scoredUntil(to);
+  const previousEnd = previous ? scoredUntil(previous.to) : Infinity;
   const covered = (a: number, b: number) => between(coverage, a, b).reduce((s, c) => s + c.seconds, 0) / DAY;
 
   // Cutoffs, and per cutoff the horizons that fit in the data.
@@ -481,20 +572,8 @@ async function backtestHouse(db: DB, house: { id: number; key: string }, o: type
   fits.clear();
 
   // Pass 2: score every forecast.
-  const H = new Map(
-    o.horizons.map((h) => [
-      h,
-      {
-        cutoffs: new Set<number>(),
-        sales: SALE_METHODS.map(accs),
-        st: SALE_METHODS.map(() => new StAcc()),
-        values: VALUES.map(accs),
-        trends: TREND_ESTIMATORS.map(() => Object.fromEntries(VARIANTS.map((v) => [v, accs()])) as Record<Variant, Record<Bucket, Acc>>),
-        cont: TREND_ESTIMATORS.map(() => new TrendAcc()),
-        risk: TREND_ESTIMATORS.map(() => new RiskAcc()),
-      },
-    ]),
-  );
+  // Starting days the previous run also had, and new ones, apart; merged for the full scores.
+  const H = new Map(o.horizons.map((h) => [h, { seen: new HorizonAcc(), fresh: new HorizonAcc() }]));
   const maxDays = Math.max(...SALE_WINDOWS.map((w) => (w.kind === 'flat' ? w.days : w.maxDays)));
   const items = new Set<string>();
   done = 0;
@@ -513,9 +592,9 @@ async function backtestHouse(db: DB, house: { id: number; key: string }, o: type
       const sp = spreads.get(c.t)!;
 
       for (const h of c.horizons) {
-        const acc = H.get(h)!;
-        acc.cutoffs.add(c.t);
         const end = c.t + h * DAY;
+        const acc = H.get(h)![end > previousEnd ? 'fresh' : 'seen'];
+        acc.cutoffs.add(c.t);
         const future = between(sales, c.t, end);
         let sold = 0;
         let left = 0;
@@ -562,33 +641,24 @@ async function backtestHouse(db: DB, house: { id: number; key: string }, o: type
   report.items = items.size;
 
   for (const h of o.horizons) {
-    const acc = H.get(h)!;
-    if (!acc.cutoffs.size) continue;
-    const price: MethodRow<Score>[] = VALUES.map((v, i) => ({ method: v.label, scores: scores(acc.values[i]!) }));
-    TREND_ESTIMATORS.forEach((e, i) => {
-      for (const v of VARIANTS) price.push({ method: `${e.label} ${v}`, scores: scores(acc.trends[i]![v]) });
-    });
-    report.horizons.push({
-      days: h,
-      cutoffs: acc.cutoffs.size,
-      sales: SALE_METHODS.map((m, i) => ({ method: m.label, scores: scores(acc.sales[i]!), sellThru: acc.st[i]!.score() })),
-      price,
-      trend: TREND_ESTIMATORS.map((e, i) => acc.cont[i]!.result(e.label)),
-      risk: TREND_ESTIMATORS.map((e, i) => acc.risk[i]!.result(e.label)),
-    });
+    const { seen, fresh } = H.get(h)!;
+    const own = previous ? fresh.result() : undefined;
+    seen.merge(fresh);
+    if (!seen.cutoffs.size) continue;
+    report.horizons.push({ days: h, ...seen.result(), ...(own ? { fresh: own } : {}) });
   }
   return report;
 }
 
 export async function runBacktest(db: DB, options: BacktestOptions = {}, now = Math.floor(Date.now() / 1000)): Promise<BacktestReport> {
-  const { houses: wantedKeys, yieldEvery = 200, ...rest } = options;
+  const { houses: wantedKeys, yieldEvery = 200, previous, ...rest } = options;
   const o = { ...DEFAULTS, ...Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined)) } as typeof DEFAULTS;
   const all = db.prepare('SELECT id, key FROM house WHERE key IS NOT NULL ORDER BY id').all() as { id: number; key: string }[];
   const wanted = wantedKeys?.length ? all.filter((h) => wantedKeys.includes(h.key)) : all;
   const houses: HouseReport[] = [];
   for (const h of wanted) {
-    const r = await backtestHouse(db, h, o, yieldEvery);
+    const r = await backtestHouse(db, h, o, yieldEvery, previous?.houses.find((x) => x.key === h.key));
     if (r) houses.push(r);
   }
-  return { generatedAt: now, options: o, houses };
+  return { generatedAt: now, ...(previous ? { previousAt: previous.generatedAt } : {}), options: o, houses };
 }

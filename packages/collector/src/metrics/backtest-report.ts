@@ -10,6 +10,7 @@ import {
   CURRENT_PRICE_METHOD,
   CURRENT_SALE_WINDOW,
   type HorizonReport,
+  type HorizonScores,
   type HouseReport,
   type MethodRow,
   type Score,
@@ -78,19 +79,28 @@ function mainHorizon(h: HouseReport | undefined): HorizonReport | undefined {
 /** A house's horizons scored on enough starting days, longest first. */
 const wellScored = (h: HouseReport | undefined) => (h?.horizons ?? []).filter((x) => x.cutoffs >= MIN_CUTOFFS).sort((x, y) => y.days - x.days);
 
+/** Whether a horizon's new starting days are enough to judge (reports from before they were scored apart always pass). */
+const enoughFresh = (h: HorizonReport) => !h.fresh || h.fresh.cutoffs >= MIN_CUTOFFS;
+
 /**
  * The horizons a finding is judged on: every well-scored one in the newest run, and those the
  * previous run also scored well (which must be at least one). A finding must hold at all of them,
  * so a win at one horizon that loses at another is no verdict, and a run that gained a longer
- * horizon still compares with the run before at the horizons they share.
+ * horizon still compares with the run before at the horizons they share. Each run replays the whole
+ * history, so it must also hold on the newest run's new starting days alone (`fresh`), and a horizon
+ * with too few of them isn't shared: the second run would be the first one's days again.
  */
-function judgedHorizons(latest: HouseReport, previous: HouseReport | undefined): { newest: HorizonReport[]; shared: HorizonReport[] } {
+function judgedHorizons(latest: HouseReport, previous: HouseReport | undefined): { newest: HorizonReport[]; fresh: HorizonScores[]; shared: HorizonReport[] } {
   const newest = wellScored(latest);
   const before = wellScored(previous);
-  return { newest, shared: before.filter((b) => newest.some((a) => a.days === b.days)) };
+  return {
+    newest,
+    fresh: newest.flatMap((h) => (h.fresh && enoughFresh(h) ? [h.fresh] : [])),
+    shared: before.filter((b) => newest.some((a) => a.days === b.days && enoughFresh(a))),
+  };
 }
 
-/** Whether the newest two reports share a well-scored horizon in any house, so findings could be compared. */
+/** Whether the newest two reports share a judged horizon in any house, so findings could be compared. */
 function comparable(history: BacktestReport[]): boolean {
   const [latest, previous] = history;
   return !!latest && !!previous && latest.houses.some((h) => judgedHorizons(h, previous.houses.find((x) => x.key === h.key)).shared.length > 0);
@@ -106,38 +116,41 @@ function daysText(days: number[]): string {
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 
 /**
- * Findings that held in the newest two reports at every horizon judged (judgedHorizons), as
- * sentences: a setting that beat today's by a clear margin, prices continuing their trend, a recent
- * move explaining price errors beyond vol. Figures quoted are the newest run's at its longest.
+ * Findings that held in the newest two reports, and on the newest's new starting days alone, at
+ * every horizon judged (judgedHorizons), as sentences: a setting that beat today's by a clear
+ * margin, prices continuing their trend, a recent move explaining price errors beyond vol. Figures
+ * quoted are the newest run's at its longest.
  */
 export function flags(history: BacktestReport[]): string[] {
   const [latest, previous] = history;
   if (!latest || !previous) return [];
   const out: string[] = [];
   for (const house of latest.houses) {
-    const { newest, shared } = judgedHorizons(house, previous.houses.find((h) => h.key === house.key));
+    const { newest, fresh, shared } = judgedHorizons(house, previous.houses.find((h) => h.key === house.key));
     if (!shared.length) continue;
-    const runs = [...newest, ...shared];
+    const runs: HorizonScores[] = [...newest, ...fresh, ...shared];
     const a = newest[0]!;
+    const own = a.fresh && enoughFresh(a) ? a.fresh : undefined;
     const before = shared[0]!;
     const where = `${house.key}, next ${daysText(newest.map((x) => x.days))}`;
 
     for (const [kind, current, rowsOf] of [
-      ['sale rate', CURRENT_SALE_WINDOW, (h: HorizonReport): MethodRow<Score>[] => h.sales],
-      ['price', CURRENT_PRICE_METHOD, (h: HorizonReport): MethodRow<Score>[] => h.price],
+      ['sale rate', CURRENT_SALE_WINDOW, (h: HorizonScores): MethodRow<Score>[] => h.sales],
+      ['price', CURRENT_PRICE_METHOD, (h: HorizonScores): MethodRow<Score>[] => h.price],
     ] as const) {
-      const gold = (h: HorizonReport, method: string) => goldOf(rowsOf(h).find((r) => r.method === method));
+      const gold = (h: HorizonScores, method: string) => goldOf(rowsOf(h).find((r) => r.method === method));
       // A method a run didn't score (added since) has no second run yet: Infinity never wins.
-      const wins = (h: HorizonReport, method: string) => Number.isFinite(gold(h, current)) && gold(h, method) <= CLEAR_WIN * gold(h, current);
+      const wins = (h: HorizonScores, method: string) => Number.isFinite(gold(h, current)) && gold(h, method) <= CLEAR_WIN * gold(h, current);
       const best = rowsOf(a)
         .filter((r) => r.method !== current && runs.every((h) => wins(h, r.method)))
         .sort((x, y) => goldOf(x) - goldOf(y))[0];
       if (best) {
-        out.push(`${where}: ${kind} "${best.method}" beat today's "${current}" two runs in a row (gold-weighted error ${pct(goldOf(best))} vs ${pct(gold(a, current))} at ${daysText([a.days])}).`);
+        const alone = own ? `; ${pct(gold(own, best.method))} vs ${pct(gold(own, current))} on the ${own.cutoffs} new starting days alone` : '';
+        out.push(`${where}: ${kind} "${best.method}" beat today's "${current}" two runs in a row (gold-weighted error ${pct(goldOf(best))} vs ${pct(gold(a, current))} at ${daysText([a.days])}${alone}).`);
       }
     }
 
-    const multiplier = (h: HorizonReport, e: string) => h.trend.find((t) => t.estimator === e)?.multiplier ?? -Infinity;
+    const multiplier = (h: HorizonScores, e: string) => h.trend.find((t) => t.estimator === e)?.multiplier ?? -Infinity;
     const cont = a.trend
       .filter((t) => runs.every((h) => multiplier(h, t.estimator) >= CONTINUES))
       .sort((x, y) => y.multiplier - x.multiplier)[0];
@@ -162,10 +175,12 @@ export function flags(history: BacktestReport[]): string[] {
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const signed = (x: number) => `${x >= 0 ? '+' : '−'}${Math.round(Math.abs(x) * 100)}%`;
 
-function scoreTable(title: string, rows: (MethodRow<Score> & { sellThru?: { mae: number } })[], current: string): string {
+const goldCell = (r: MethodRow<Score> | undefined) => (r?.scores.all.n ? pct(r.scores.all.gold) : '–');
+
+function scoreTable(title: string, rows: (MethodRow<Score> & { sellThru?: { mae: number } })[], current: string, fresh?: MethodRow<Score>[]): string {
   const best = Math.min(...rows.map((r) => (r.scores.all.n ? r.scores.all.gold : Infinity)));
   const st = rows.some((r) => r.sellThru);
-  const head = ['Method', 'n', 'Typical', 'Mean', 'Bias', 'Gold-weighted', ...BUCKETS.slice(1).map((b) => `${b} sales`), ...(st ? ['Sell-through'] : [])];
+  const head = ['Method', 'n', 'Typical', 'Mean', 'Bias', 'Gold-weighted', ...(fresh ? ['New days'] : []), ...BUCKETS.slice(1).map((b) => `${b} sales`), ...(st ? ['Sell-through'] : [])];
   const body = rows
     .map((r) => {
       const a = r.scores.all;
@@ -177,6 +192,7 @@ function scoreTable(title: string, rows: (MethodRow<Score> & { sellThru?: { mae:
         pct(a.mean),
         signed(a.bias),
         pct(a.gold),
+        ...(fresh ? [goldCell(fresh.find((f) => f.method === r.method))] : []),
         ...BUCKETS.slice(1).map((b) => (r.scores[b].n ? pct(r.scores[b].typical) : '–')),
         ...(st ? [r.sellThru ? `${(r.sellThru.mae * 100).toFixed(1)} pts` : ''] : []),
       ];
@@ -187,19 +203,22 @@ function scoreTable(title: string, rows: (MethodRow<Score> & { sellThru?: { mae:
 }
 
 function horizonSection(h: HorizonReport): string {
+  const f = h.fresh;
+  const freshTrend = (e: string) => f?.trend.find((x) => x.estimator === e);
+  const freshRisk = (e: string) => f?.risk.find((x) => x.estimator === e);
   const trend = h.trend
-    .map((t) => `<tr><td>${esc(t.estimator)}</td><td>${t.n}</td><td>${t.multiplier.toFixed(2)}</td><td>${t.directionN ? pct(t.directionRight) : '–'}</td></tr>`)
+    .map((t) => `<tr><td>${esc(t.estimator)}</td><td>${t.n}</td><td>${t.multiplier.toFixed(2)}</td><td>${t.directionN ? pct(t.directionRight) : '–'}</td>${f ? `<td>${freshTrend(t.estimator)?.n ? freshTrend(t.estimator)!.multiplier.toFixed(2) : '–'}</td>` : ''}</tr>`)
     .join('');
   const risk = h.risk
-    .map((r) => `<tr><td>${esc(r.estimator)}</td><td>${r.n}</td><td>${pct(r.r2Vol)}</td><td>${pct(r.r2Move)}</td><td>${pct(r.r2Both)}</td></tr>`)
+    .map((r) => `<tr><td>${esc(r.estimator)}</td><td>${r.n}</td><td>${pct(r.r2Vol)}</td><td>${pct(r.r2Move)}</td><td>${pct(r.r2Both)}</td>${f ? `<td>${freshRisk(r.estimator)?.n ? `${pct(freshRisk(r.estimator)!.r2Vol)} → ${pct(freshRisk(r.estimator)!.r2Both)}` : '–'}</td>` : ''}</tr>`)
     .join('');
-  return `<section><h3>Next ${h.days} day${h.days === 1 ? '' : 's'} <span class="muted">(${h.cutoffs} starting day${h.cutoffs === 1 ? '' : 's'}${h.cutoffs < MIN_CUTOFFS ? ', too few to trust' : ''})</span></h3>
-${scoreTable('Units sold', h.sales, CURRENT_SALE_WINDOW)}
-${scoreTable('Price when sold', h.price, CURRENT_PRICE_METHOD)}
+  return `<section><h3>Next ${h.days} day${h.days === 1 ? '' : 's'} <span class="muted">(${h.cutoffs} starting day${h.cutoffs === 1 ? '' : 's'}${f ? `, ${f.cutoffs} new` : ''}${h.cutoffs < MIN_CUTOFFS ? ', too few to trust' : ''})</span></h3>
+${scoreTable('Units sold', h.sales, CURRENT_SALE_WINDOW, f?.sales)}
+${scoreTable('Price when sold', h.price, CURRENT_PRICE_METHOD, f?.price)}
 <h4>Do trends continue?</h4><p class="muted">Multiplier on the trend that best fits what followed: 1 continues, 0 says nothing, below 0 reverses.</p>
-<div class="scroll"><table><thead><tr><th>Trend</th><th>n</th><th>Multiplier</th><th>Direction right</th></tr></thead><tbody>${trend}</tbody></table></div>
+<div class="scroll"><table><thead><tr><th>Trend</th><th>n</th><th>Multiplier</th><th>Direction right</th>${f ? '<th>Multiplier, new days</th>' : ''}</tr></thead><tbody>${trend}</tbody></table></div>
 <h4>Recent move as risk</h4><p class="muted">Share of the spread in price errors explained by vol (used in risk today), by the size of the recent move, and by both.</p>
-<div class="scroll"><table><thead><tr><th>Trend</th><th>n</th><th>Vol</th><th>Move</th><th>Both</th></tr></thead><tbody>${risk}</tbody></table></div>
+<div class="scroll"><table><thead><tr><th>Trend</th><th>n</th><th>Vol</th><th>Move</th><th>Both</th>${f ? '<th>Vol → both, new days</th>' : ''}</tr></thead><tbody>${risk}</tbody></table></div>
 </section>`;
 }
 
@@ -232,7 +251,7 @@ export function renderHtml(history: BacktestReport[]): string {
         ? `<ul class="flags">${found.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>`
         : comparable(history)
           ? '<p>Nothing beats today\'s settings two runs in a row.</p>'
-          : `<p class="muted">The newest two runs share no horizon with ${MIN_CUTOFFS}+ starting days yet; check back after next week's.</p>`;
+          : `<p class="muted">The newest two runs share no horizon with ${MIN_CUTOFFS}+ starting days each, new ones in the newest; check back after next week's.</p>`;
   const houses = (latest?.houses ?? [])
     .map(
       (h) => `<h2>${esc(h.key)}</h2><p class="muted">${dateOf(h.from)} to ${dateOf(h.to)}, ${h.coveredDays.toFixed(1)} covered days, ${h.items} items with sales.</p>
@@ -252,7 +271,7 @@ th:first-child,td:first-child{text-align:left}tr.current td{background:var(--hl)
 .flags li{margin:.4em 0}.key span{padding:1px 6px;margin-right:8px}
 </style></head><body>
 <h1>Forecast backtest</h1>
-<p class="muted">${latest ? `Latest run ${dateOf(latest.generatedAt)}; ${history.length} run${history.length === 1 ? '' : 's'} kept.` : ''} Errors are factors off: typical is the median, bias the average lean (+ means forecasts ran high), gold-weighted counts items by the gold they trade.
+<p class="muted">${latest ? `Latest run ${dateOf(latest.generatedAt)}; ${history.length} run${history.length === 1 ? '' : 's'} kept.` : ''} Errors are factors off: typical is the median, bias the average lean (+ means forecasts ran high), gold-weighted counts items by the gold they trade.${latest?.previousAt ? ` New days: the same on only the starting days the ${dateOf(latest.previousAt)} run could not score yet.` : ''}
 <span class="key"><span style="background:var(--hl)">today's setting</span><span style="background:var(--best)">lowest gold-weighted error</span></span></p>
 <h2>Findings</h2>${flagHtml}
 ${houses}

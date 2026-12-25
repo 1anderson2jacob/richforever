@@ -19,7 +19,7 @@ pnpm 10 (`corepack enable`, or `npx pnpm@10`). Run from the repo root:
 - `pnpm gen:fixture`: regenerate `addon/ForeverAHPlanner/tests/fixtures/ForeverAHData.lua` after changing `packages/shared/fixtures/sample-data.ts` or the Lua writer (CI fails if stale)
 - `pnpm --filter @fahp/collector probe`: hit the real API (needs `packages/collector/.env` with Blizzard credentials)
 - `pnpm --filter @fahp/collector dev`: run the collector locally
-- `pnpm --filter @fahp/collector backtest <copy of fahp.sqlite>`: score sale-rate and price-trend forecasts against the recorded history (run on a backup copy; the collector also runs it weekly and serves `/backtest`)
+- `pnpm --filter @fahp/collector backtest <copy of fahp.sqlite>`: score sale-rate and price-trend forecasts against the recorded history (run on a backup copy; the collector also runs it weekly and serves `/backtest`; `--previous <report.json>` also scores the starting days new since that run)
 - `pnpm --filter @fahp/collector sources [--accept]`: review the newest AKForeverRecipes version against the accepted one; `--accept` takes it even if held back (on the VM: `docker compose exec collector node dist/sources-cli.js`)
 - `pnpm --filter @fahp/collector snapshot:wago [build]`: refresh `wowf-recipes.json`, the client-table snapshot a new database starts from (default: the newest live build). The running collector keeps its own copy current, so this is only needed to move the starting point
 

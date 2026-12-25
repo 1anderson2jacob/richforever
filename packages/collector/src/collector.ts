@@ -26,7 +26,7 @@ import { diffListings, isSuspiciousShrink, nextState } from './ingest/sales';
 import { streamAuctions } from './ingest/stream';
 import type { Logger } from './log';
 import { runBacktest } from './metrics/backtest';
-import { flags, loadReports, saveReport } from './metrics/backtest-report';
+import { dateOf, flags, loadReports, saveReport } from './metrics/backtest-report';
 import { buildDataFile, selectPublishHouses, writeOutputs } from './publish/build';
 import { clientTablesStatus, refreshClientTables, type ClientTablesStatus } from './static/client-tables';
 import { ensureStaticItems } from './static/items';
@@ -443,7 +443,9 @@ export class Collector {
     let copy: Database.Database | null = null;
     try {
       copy = new Database(join(this.cfg.BACKUP_DIR, files[0]!), { readonly: true, fileMustExist: true });
-      const report = await runBacktest(copy, {}, now);
+      // A rerun on the same day replaces that day's report, so it isn't the run before.
+      const previous = loadReports(this.cfg.OUTPUT_DIR, 2).find((r) => dateOf(r.generatedAt) !== dateOf(now));
+      const report = await runBacktest(copy, { previous }, now);
       saveReport(this.cfg.OUTPUT_DIR, report);
       setMeta(this.db, 'backtest_at', String(now));
       const found = flags(loadReports(this.cfg.OUTPUT_DIR, 2));

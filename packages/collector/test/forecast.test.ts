@@ -185,6 +185,41 @@ describe('backtest', () => {
     expect(one.risk).toHaveLength(5);
   });
 
+  it('scores the starting days the previous run could not apart', async () => {
+    const options = { horizons: [1, 3] };
+    const previous = await runBacktest(seed(10), options, T0 + 10 * DAY);
+    const plain = await runBacktest(seed(17), options, T0 + 17 * DAY);
+    const latest = await runBacktest(seed(17), { ...options, previous }, T0 + 17 * DAY);
+    expect(plain.houses[0]!.horizons.every((h) => h.fresh === undefined)).toBe(true);
+    expect(previous.previousAt).toBeUndefined();
+    expect(latest.previousAt).toBe(T0 + 10 * DAY);
+    for (const days of [1, 3]) {
+      const at = (r: typeof latest) => r.houses[0]!.horizons.find((h) => h.days === days)!;
+      const [old, all, whole] = [at(previous), at(latest), at(plain)];
+      const fresh = all.fresh!;
+      expect(fresh.cutoffs).toBe(7);
+      expect(old.cutoffs + fresh.cutoffs).toBe(all.cutoffs);
+      expect(all.cutoffs).toBe(whole.cutoffs);
+      // Old and new days add up to the whole, and splitting them leaves the whole's scores as they were.
+      const total = (h: typeof fresh, i: number) => h.price[i]!.scores.all.n * Math.log1p(h.price[i]!.scores.all.mean);
+      all.price.forEach((_, i) => expect(total(old, i) + total(fresh, i)).toBeCloseTo(total(all, i), 8));
+      all.sales.forEach((r, i) => {
+        expect(r.scores.all.typical).toBe(whole.sales[i]!.scores.all.typical);
+        expect(r.scores.all.gold).toBeCloseTo(whole.sales[i]!.scores.all.gold, 10);
+        expect(r.sellThru.mae).toBeCloseTo(whole.sales[i]!.sellThru.mae, 10);
+      });
+      all.trend.forEach((r, i) => expect(r.multiplier).toBeCloseTo(whole.trend[i]!.multiplier, 10));
+      all.risk.forEach((r, i) => expect(r.r2Both).toBeCloseTo(whole.risk[i]!.r2Both, 8));
+    }
+  });
+
+  it('has no new starting days when nothing was added since the previous run', async () => {
+    const previous = await runBacktest(seed(10), { horizons: [1] }, T0 + 10 * DAY);
+    const again = await runBacktest(seed(10), { horizons: [1], previous }, T0 + 10 * DAY + HOUR);
+    expect(again.houses[0]!.horizons[0]!.fresh!.cutoffs).toBe(0);
+    expect(again.houses[0]!.horizons[0]!.cutoffs).toBe(previous.houses[0]!.horizons[0]!.cutoffs);
+  });
+
   it('reports no horizons without enough history', async () => {
     const report = await runBacktest(seed(2), {}, T0 + 2 * DAY);
     expect(report.houses[0]!.horizons).toEqual([]);

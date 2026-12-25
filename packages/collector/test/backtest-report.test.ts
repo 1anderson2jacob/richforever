@@ -37,6 +37,14 @@ function report(at: number, o: { hl?: number; multiplier?: number; r2Both?: numb
   };
 }
 
+/** Adds the new starting days' own scores to a report's horizon. */
+function withFresh(r: BacktestReport, o: Parameters<typeof report>[1]): BacktestReport {
+  const { days: _, ...fresh } = report(r.generatedAt, o).houses[0]!.horizons[0]!;
+  r.houses[0]!.horizons[0]!.fresh = fresh;
+  r.previousAt = r.generatedAt - 7 * DAY;
+  return r;
+}
+
 describe('backtest findings', () => {
   it('needs two runs', () => {
     expect(flags([report(T0, { hl: 0.3 })])).toEqual([]);
@@ -68,6 +76,20 @@ describe('backtest findings', () => {
     expect(flags([loses, report(T0, { hl: 0.35 })])).toEqual([]);
     // No shared horizon: nothing to compare.
     expect(flags([report(T0 + 7 * DAY, { days: 7, hl: 0.3 }), report(T0, { hl: 0.3 })])).toEqual([]);
+  });
+
+  it('needs the win on the new starting days alone, and enough of them', () => {
+    const latest = (o: Parameters<typeof report>[1]) => withFresh(report(T0 + 7 * DAY, { hl: 0.3, r2Both: 0.12 }), o);
+    const before = report(T0, { hl: 0.35, r2Both: 0.12 });
+    const found = flags([latest({ hl: 0.32, r2Both: 0.12, cutoffs: 7 }), before]);
+    expect(found).toHaveLength(2);
+    expect(found[0]).toMatch(/30% vs 40% at 3 days; 32% vs 40% on the 7 new starting days alone/);
+    // The older days carried the win: no finding.
+    expect(flags([latest({ hl: 0.39, r2Both: 0.08, cutoffs: 7 }), before])).toEqual([]);
+    // Too few new days (a rerun soon after): the second run is the first one's days again.
+    const rerun = [latest({ hl: 0.3, r2Both: 0.12, cutoffs: 2 }), before];
+    expect(flags(rerun)).toEqual([]);
+    expect(renderHtml(rerun)).toContain('share no horizon');
   });
 
   it('never flags a method the previous run did not score', () => {
@@ -106,6 +128,15 @@ describe('backtest reports', () => {
     expect(html).toMatch(/half-life 4d.*beat/);
     expect(html).toContain('Run history');
     expect(html).toContain(`href="backtest.json?date=${new Date(T0 * 1000).toISOString().slice(0, 10)}"`);
+    expect(html).not.toContain('New days');
+    const split = renderHtml([withFresh(report(T0 + 7 * DAY, { hl: 0.3 }), { hl: 0.32, cutoffs: 7 }), report(T0, { hl: 0.35 })]);
+    expect(split).toContain('5 starting days, 7 new');
+    expect(split).toContain('<th>New days</th>');
+    expect(split).toContain('<td>32%</td>');
+    // No new starting day: a dash, not a perfect score.
+    const none = withFresh(report(T0 + 7 * DAY), { cutoffs: 0 });
+    for (const r of none.houses[0]!.horizons[0]!.fresh!.sales) r.scores.all = { n: 0, typical: 0, mean: 0, bias: 0, gold: 0 };
+    expect(renderHtml([none, report(T0)])).not.toContain('<td>0%</td>');
     expect(renderHtml([])).toContain('No backtest has run yet');
     expect(renderHtml([report(T0 + 7 * DAY), report(T0)])).toContain('Nothing beats today');
     expect(renderHtml([report(T0 + 7 * DAY, { days: 7 }), report(T0)])).toContain('share no horizon');
@@ -150,6 +181,11 @@ describe('weekly backtest in the collector', () => {
     expect(existsSync(join(config.OUTPUT_DIR, REPORT_DIR))).toBe(false);
     await collector.maybeBacktest(now + 7 * DAY);
     expect(loadReports(config.OUTPUT_DIR)).toHaveLength(1);
+    // The next week's run is measured against the one before.
+    await collector.maybeBacktest(now + 14 * DAY);
+    const [newest] = loadReports(config.OUTPUT_DIR);
+    expect(newest!.previousAt).toBe(now + 7 * DAY);
+    expect(newest!.houses[0]!.horizons[0]!.fresh!.cutoffs).toBe(0); // the same backup again
   });
 
   it('is off at BACKTEST_DAYS=0 and waits for a backup', async () => {
