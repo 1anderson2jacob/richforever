@@ -78,10 +78,16 @@ describe('server', () => {
     saveReport(dir, { generatedAt: 1000, options: { horizons: [1], minHistoryDays: 3, minFutureCoverage: 0.5, cap: 0.25, rising: 0.5 }, houses: [] });
     const page = await fetch(`${base}/backtest`);
     expect(page.headers.get('content-type')).toMatch(/text\/html/);
-    expect(await page.text()).toContain('Latest run: 1970-01-01');
+    expect(await page.text()).toContain('Run of 1 Jan 1970');
     const json = await fetch(`${base}/backtest.json`);
     expect(json.status).toBe(200);
     expect(await json.json()).toMatchObject({ generatedAt: 1000 });
+
+    // ?ruleset= reaches the page.
+    const h = { from: 0, to: 0, coveredDays: 1, items: 0, horizons: [] };
+    saveReport(dir, { generatedAt: 1000, options: { horizons: [1], minHistoryDays: 3, minFutureCoverage: 0.5, cap: 0.25, rising: 0.5 }, houses: [{ key: 'rp-alliance', ...h }] });
+    expect(await (await fetch(`${base}/backtest?ruleset=normal`)).text()).toContain('No backtest for Normal yet');
+    expect(await (await fetch(`${base}/backtest`)).text()).not.toContain('No backtest for');
 
     // An earlier run by date; the newest without one.
     saveReport(dir, { generatedAt: 1000 + 7 * 86400, options: { horizons: [1], minHistoryDays: 3, minFutureCoverage: 0.5, cap: 0.25, rising: 0.5 }, houses: [] });

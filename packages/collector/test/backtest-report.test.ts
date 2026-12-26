@@ -148,53 +148,111 @@ describe('backtest reports', () => {
 
   const older = report(T0, { hl: 0.35 });
 
-  it('renders a verdict per question, the reason, and the numbers', () => {
-    const html = renderHtml([report(T0 + 7 * DAY, { hl: 0.3 }), older]);
+  /** The page's part for one tab. */
+  const view = (html: string, id: string) => html.slice(html.indexOf(`<section class="view" id="${id}">`)).split('</section>')[0]!;
+  /** The headings and questions of the decisions tab, in order. */
+  const outline = (html: string) => [...view(html, 'verdicts').matchAll(/<h2>. ([^<]+?) <|<details class="q" id="(\w+)"/g)].map((m) => m[1] ?? m[2]);
+
+  it('groups the questions by what to do about them', () => {
+    const html = renderHtml([report(T0 + 7 * DAY, { hl: 0.3, r2Both: 0.12 }), older]);
     expect(html).toContain('<title>Forecast backtest</title>');
-    expect(html).toContain('<strong>Ready to change:</strong> how past sales are averaged (Alliance).');
-    expect(html).toMatch(/An average where recent days count more \(half-life 4 days\)<\/strong> misses by 25% less than today/);
-    expect(html).toContain('It won in the run before too');
-    expect(html).toContain('<code>half-life 4d</code>'); // the log's and the JSON's name for it
-    expect(html).toContain(`href="backtest.json?date=${new Date(T0 * 1000).toISOString().slice(0, 10)}"`);
+    expect(html).toContain('Run of 27 Nov 2026');
+    expect(outline(html)).toEqual(['Ready to change', 'window', 'Promising', 'risk', 'Keep as is', 'price', 'trend']);
+    expect(html).toContain('Counting recent days more (half-life 4 days): misses 25% smaller.');
+    expect(html).toMatch(/<strong>Counting recent days more \(half-life 4 days\)<\/strong> misses by 25% less\. It won in the run before too/);
+    // Nothing ready: the group stays, and says so.
+    expect(outline(renderHtml([report(T0 + 7 * DAY), older]))).toEqual(['Ready to change', 'Keep as is', 'window', 'price', 'trend', 'risk']);
+    expect(renderHtml([report(T0 + 7 * DAY), older])).toContain('Nothing this time.');
     expect(renderHtml([])).toContain('No backtest has run yet');
   });
 
-  it('words promising and hopeless candidates', () => {
-    const promising = renderHtml([report(T0 + 7 * DAY, { hl: 0.3 }), report(T0)]);
-    expect(promising).toContain('<strong>Nothing is ready to change.</strong> <strong>Promising, needs another run:</strong> how past sales are averaged (Alliance).');
-    expect(promising).toContain('In the run before, it fell short at 3 days ahead; it has to win twice.');
+  it('says what stands in the way of a candidate', () => {
+    expect(renderHtml([report(T0 + 7 * DAY, { hl: 0.3 }), report(T0)])).toContain('In the run before, it fell short at 3 days ahead; it has to win twice.');
     expect(renderHtml([report(T0 + 7 * DAY, { hl: 0.3 })])).toContain('There is no earlier run to back it up yet.');
-    const worse = renderHtml([report(T0 + 7 * DAY, { hl: 0.5 }), report(T0)]);
-    expect(worse).toContain("Nothing beats today's. The closest was an average where recent days count more (half-life 4 days): 25% worse at 3 days.");
-    // Too little history to judge: says so, and shows no verdicts.
+    expect(renderHtml([report(T0 + 7 * DAY, { hl: 0.5 }), report(T0)])).toContain("Nothing beats today's. Closest: counting recent days more (half-life 4 days), 25% worse at 3 days.");
+    // Too little history to judge: says so, and asks nothing.
     const thin = renderHtml([report(T0 + 7 * DAY, { cutoffs: 2 })]);
     expect(thin).toContain('Not enough history to judge yet');
-    expect(thin).not.toContain('The short version');
+    expect(outline(thin)).toEqual([]);
   });
 
   it('shows the new starting days alone', () => {
-    expect(renderHtml([report(T0 + 7 * DAY, { hl: 0.3 }), older])).not.toContain('New days only');
+    expect(view(renderHtml([report(T0 + 7 * DAY, { hl: 0.3 }), older]), 'numbers')).not.toContain('New days only');
     const split = renderHtml([withFresh(report(T0 + 7 * DAY, { hl: 0.3 }), { hl: 0.32, cutoffs: 7 }), older]);
-    expect(split).toContain('tested from 5 starting days, 7 new');
-    expect(split).toContain('new days: 20% less ✓');
-    expect(split).toContain('<th>New days only</th>');
+    expect(view(split, 'numbers')).toContain('Tested from 5 starting days, 7 new.');
+    expect(view(split, 'numbers')).toContain('<th>New days only</th>');
+    expect(view(split, 'verdicts')).toContain('new days: 20% less <span class="ok"');
     const oldDays = renderHtml([withFresh(report(T0 + 7 * DAY, { hl: 0.3 }), { hl: 0.4, cutoffs: 7 }), older]);
     expect(oldDays).toContain('But not on the new days alone, so older days carried the win.');
-    expect(oldDays).toContain('Nothing is ready to change');
+    expect(outline(oldDays)).toEqual(['Ready to change', 'Keep as is', 'window', 'price', 'trend', 'risk']);
     // No new starting day: a dash, not a perfect score.
     const none = withFresh(report(T0 + 7 * DAY), { cutoffs: 0 });
     for (const r of none.houses[0]!.horizons[0]!.fresh!.sales) r.scores.all = { n: 0, typical: 0, mean: 0, bias: 0, gold: 0 };
     expect(renderHtml([none, older])).not.toContain('<td>0%</td>');
   });
 
-  it("folds away houses that aren't published", () => {
+  it('puts the houses side by side, and those not published aside', () => {
+    const latest = report(T0 + 7 * DAY, { hl: 0.3 });
+    latest.houses.push({ ...report(T0 + 7 * DAY).houses[0]!, key: 'rp-horde' });
+    const both = renderHtml([latest, older]);
+    // One entry per question, whose line says which house it speaks for.
+    expect(outline(both).filter((x) => x === 'window')).toHaveLength(1);
+    expect(both).toContain('misses 25% smaller (Alliance).');
+    expect(both).not.toContain('not in the data file');
+    const own = renderHtml([latest, older], { published: (k) => k !== 'rp-horde' });
+    expect(own).toContain("<summary>Horde: not in the data file, so it doesn't affect your plans</summary>");
+    expect(own).toContain('misses 25% smaller.');
+    // Its numbers stay available; with nothing published, no house is set aside.
+    expect(view(own, 'numbers')).toContain('Horde: units sold');
+    const none = renderHtml([latest, older], { published: () => false });
+    expect(none).toContain('None of these houses are in the data file');
+    expect(none).not.toContain('<details class="others">');
+  });
+
+  it('picks a ruleset, and says what one without data needs', () => {
+    const runs = [report(T0 + 7 * DAY, { hl: 0.3 }), older].map((r) => {
+      const [h] = r.houses;
+      return { ...r, houses: [{ ...h!, key: 'pvp-alliance' }, h!, { ...h!, key: 'rp-blackwater' }] };
+    });
+    const published = (k: string) => k.startsWith('rp-') && !k.startsWith('rp-pvp');
+    const current = (html: string) => [...new Set([...html.matchAll(/<a href="\?ruleset=([\w-]+)#\w+" aria-current/g)].map((m) => m[1]))];
+    // The default is the ruleset in the data file, not the first one; names don't repeat it.
+    const own = renderHtml(runs, { published, ruleset: null });
+    expect(current(own)).toEqual(['rp']);
+    expect(renderHtml(runs, { published, ruleset: '<script>' })).toBe(own);
+    expect(own).toContain('<h3>Alliance <span');
+    expect(own).toContain('<h3>Blackwater <span');
+    // Each tab's links stay on it; Hardcore has no auction house.
+    expect(own).toContain('<div class="rulesets for-numbers" role="group" aria-label="Ruleset"><span class="muted">Ruleset</span><a href="?ruleset=normal#numbers" class="empty">Normal <small>no data yet</small></a><a href="?ruleset=pvp#numbers">PvP</a>');
+    expect(own).not.toContain('Hardcore');
+
+    const other = renderHtml(runs, { published, ruleset: 'pvp' });
+    expect(current(other)).toEqual(['pvp']);
+    expect(other).not.toContain('<h3>Blackwater');
+    expect(other).toContain('None of these houses are in the data file');
+    const empty = renderHtml(runs, { published, ruleset: 'normal' });
+    expect(current(empty)).toEqual(['normal']);
+    expect(empty).toContain('No backtest for Normal yet');
+    expect(empty).toContain('add <code>normal</code> to <code>RULESETS</code>');
+    expect(empty).not.toContain('class="view"');
+    // A saved file has no server to ask: every house, no picker.
+    const file = renderHtml(runs);
+    expect(file).not.toContain('?ruleset=');
+    expect(file).toContain('<h3>Alliance (PvP) <span');
+  });
+
+  it('has a table for every pick, one of them picked at first, and tabs that lead somewhere', () => {
     const latest = report(T0 + 7 * DAY);
-    latest.houses.push({ ...latest.houses[0]!, key: 'rp-horde' });
-    const html = renderHtml([latest], { published: (k) => k !== 'rp-horde' });
-    expect(html).toContain('<th>Alliance</th></tr>');
-    expect(html).toContain('<details><summary>Horde</summary>');
-    expect(renderHtml([latest])).toContain('<th>Alliance</th><th>Horde</th>');
-    expect(renderHtml([latest], { published: () => false })).toContain('<th>Alliance</th><th>Horde</th>');
+    latest.houses[0]!.horizons.push(report(T0 + 7 * DAY, { days: 7 }).houses[0]!.horizons[0]!);
+    const html = renderHtml([latest, older]);
+    const numbers = view(html, 'numbers');
+    expect(numbers.match(/<div class="pick /g)).toHaveLength(1 * 4 * 2);
+    expect(numbers.match(/ checked>/g)).toHaveLength(3);
+    const picked = [...numbers.matchAll(/id="(\w+?)(\d+)" checked/g)].map((m) => m[2]).join('-');
+    expect(numbers).toContain(`<div class="pick t${picked}">`);
+    expect(numbers).toContain('<code>half-life 4d</code>'); // the log's and the JSON's name for it
+    for (const [, id] of html.matchAll(/<a href="#(\w+)"/g)) expect(html).toContain(`<section class="view" id="${id}">`);
+    expect(view(html, 'runs')).toContain(`<a href="backtest.json?date=${new Date(T0 * 1000).toISOString().slice(0, 10)}">20 Nov 2026</a>`);
   });
 
   it('counts a ruleset\'s Blackwater house as published with its faction house', () => {

@@ -85,7 +85,7 @@ export function createAppServer(opts: ServerOptions): Server {
 
     if (url.pathname === '/backtest' || url.pathname === '/backtest.json') {
       const reports = loadReports(opts.outputDir);
-      if (url.pathname === '/backtest') return send(res, 200, renderHtml(reports, { published: opts.published }), { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+      if (url.pathname === '/backtest') return send(res, 200, renderHtml(reports, { published: opts.published, ruleset: url.searchParams.get('ruleset') }), { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
       // ?date=YYYY-MM-DD picks an earlier kept run; without it, the newest.
       const date = url.searchParams.get('date');
       const report = date ? reports.find((r) => dateOf(r.generatedAt) === date) : reports[0];
