@@ -78,7 +78,7 @@ describe('server', () => {
     saveReport(dir, { generatedAt: 1000, options: { horizons: [1], minHistoryDays: 3, minFutureCoverage: 0.5, cap: 0.25, rising: 0.5 }, houses: [] });
     const page = await fetch(`${base}/backtest`);
     expect(page.headers.get('content-type')).toMatch(/text\/html/);
-    expect(await page.text()).toContain('Latest run 1970-01-01');
+    expect(await page.text()).toContain('Latest run: 1970-01-01');
     const json = await fetch(`${base}/backtest.json`);
     expect(json.status).toBe(200);
     expect(await json.json()).toMatchObject({ generatedAt: 1000 });

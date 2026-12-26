@@ -8,7 +8,7 @@ import Database from 'better-sqlite3';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { type BacktestReport, BUCKETS, type MethodRow, type Score, runBacktest } from '../src/metrics/backtest';
-import { renderHtml } from '../src/metrics/backtest-report';
+import { renderHtml } from '../src/metrics/backtest-page';
 
 const houses: string[] = [];
 let json: string | undefined;

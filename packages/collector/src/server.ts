@@ -7,7 +7,8 @@ import { readFileSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import type { Status } from './collector';
-import { dateOf, loadReports, renderHtml } from './metrics/backtest-report';
+import { renderHtml } from './metrics/backtest-page';
+import { dateOf, loadReports } from './metrics/backtest-report';
 import type { Logger } from './log';
 import { JSON_FILE, LUA_FILE } from './publish/build';
 
@@ -19,6 +20,8 @@ export interface ServerOptions {
   /** Publishing older than this is reported unhealthy. */
   staleAfterSeconds: number;
   now?: () => number;
+  /** Whether a house is in the data file; the backtest page folds the others away. Default: all are. */
+  published?: (houseKey: string) => boolean;
 }
 
 interface Cached {
@@ -82,7 +85,7 @@ export function createAppServer(opts: ServerOptions): Server {
 
     if (url.pathname === '/backtest' || url.pathname === '/backtest.json') {
       const reports = loadReports(opts.outputDir);
-      if (url.pathname === '/backtest') return send(res, 200, renderHtml(reports), { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+      if (url.pathname === '/backtest') return send(res, 200, renderHtml(reports, { published: opts.published }), { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
       // ?date=YYYY-MM-DD picks an earlier kept run; without it, the newest.
       const date = url.searchParams.get('date');
       const report = date ? reports.find((r) => dateOf(r.generatedAt) === date) : reports[0];

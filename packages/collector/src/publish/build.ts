@@ -14,6 +14,7 @@ import {
   VENDOR_ITEMS,
   dataFileSchema,
   houseKey,
+  parseHouseKey,
   writeDataFileLua,
   type DataFile,
   type HouseKey,
@@ -35,9 +36,15 @@ export const JSON_FILE = 'data.json';
 export function selectPublishHouses(all: House[], wanted: HouseKey[]): House[] {
   const mapped = all.filter((h) => h.key);
   if (!wanted.length) return mapped;
-  const keys = new Set<string>(wanted);
-  for (const h of mapped) if (keys.has(h.key!)) keys.add(houseKey(h.ruleset!, 'blackwater'));
-  return mapped.filter((h) => keys.has(h.key!));
+  // Only houses the map has bring their Blackwater house along.
+  const found = wanted.filter((w) => mapped.some((h) => h.key === w));
+  return found.length ? mapped.filter((h) => isPublished(h.key!, found)) : [];
+}
+
+/** Whether a house key is one of the configured houses, or the Blackwater house of one's ruleset. */
+export function isPublished(key: string, wanted: HouseKey[]): boolean {
+  if (!wanted.length) return true;
+  return wanted.some((w) => w === key || houseKey(parseHouseKey(w)!.ruleset, 'blackwater') === key);
 }
 
 export interface BuildOptions {

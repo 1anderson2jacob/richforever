@@ -5,6 +5,7 @@ import { Collector } from './collector';
 import { loadConfig, loadDotEnv } from './config';
 import { openDb } from './db/db';
 import { createLogger } from './log';
+import { isPublished } from './publish/build';
 import { createAppServer } from './server';
 
 loadDotEnv();
@@ -31,6 +32,7 @@ const server = createAppServer({
   log,
   // Snapshots are hourly; three missed hours means something is wrong.
   staleAfterSeconds: 3 * 3600,
+  published: (key) => isPublished(key, config.PUBLISH_HOUSES),
 });
 server.listen(config.PORT, config.HOST, () => log.info('listening', { host: config.HOST, port: config.PORT }));
 

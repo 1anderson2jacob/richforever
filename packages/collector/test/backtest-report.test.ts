@@ -8,8 +8,10 @@ import { Collector, type CollectorConfig } from '../src/collector';
 import { configSchema } from '../src/config';
 import { getMeta, openDb } from '../src/db/db';
 import { silentLogger } from '../src/log';
-import { BUCKETS, type BacktestReport, type Bucket, type HorizonReport, type MethodRow, type Score } from '../src/metrics/backtest';
-import { REPORT_DIR, flags, loadReports, renderHtml, saveReport } from '../src/metrics/backtest-report';
+import { BUCKETS, SALE_METHODS, TREND_ESTIMATORS, type BacktestReport, type Bucket, type HorizonReport, type MethodRow, type Score } from '../src/metrics/backtest';
+import { methodName, renderHtml } from '../src/metrics/backtest-page';
+import { isPublished, selectPublishHouses } from '../src/publish/build';
+import { REPORT_DIR, flags, loadReports, saveReport, verdicts } from '../src/metrics/backtest-report';
 
 const T0 = Date.UTC(2026, 10, 20) / 1000;
 
@@ -89,7 +91,7 @@ describe('backtest findings', () => {
     // Too few new days (a rerun soon after): the second run is the first one's days again.
     const rerun = [latest({ hl: 0.3, r2Both: 0.12, cutoffs: 2 }), before];
     expect(flags(rerun)).toEqual([]);
-    expect(renderHtml(rerun)).toContain('share no horizon');
+    expect(verdicts(rerun[0]!.houses[0]!, before.houses[0]!)).toMatchObject([{ question: 'window', status: 'once', before: 'none' }, {}, {}, {}]);
   });
 
   it('never flags a method the previous run did not score', () => {
@@ -98,6 +100,29 @@ describe('backtest findings', () => {
     const found = flags([latest, report(T0, { hl: 0.35 })]);
     expect(found).toHaveLength(1);
     expect(found[0]).toMatch(/half-life 4d/);
+  });
+
+  it('judges the window and the shrink apart, so a shrunk window takes no credit for its window', () => {
+    const add = (r: BacktestReport, method: string, gold: number) => {
+      r.houses[0]!.horizons[0]!.sales.push({ ...row(method, gold), sellThru: { n: 10, mae: 0.1 } });
+      return r;
+    };
+    const runs = [report(T0 + 7 * DAY, { hl: 0.3 }), report(T0, { hl: 0.35 })].map((r) => add(add(r, 'half-life 4d shrink 1', 0.25), 'flat 14d shrink 1', 0.399));
+    expect(flags(runs)).toEqual([expect.stringContaining('"half-life 4d" beat')]);
+    const [window, shrink] = verdicts(runs[0]!.houses[0]!, runs[1]!.houses[0]!);
+    expect(window).toMatchObject({ question: 'window', status: 'change', method: 'half-life 4d' });
+    expect(shrink).toMatchObject({ question: 'shrink', status: 'keep', method: 'flat 14d shrink 1' });
+  });
+
+  it('says why a winner is not a change yet', () => {
+    const latest = report(T0 + 7 * DAY, { hl: 0.3 }).houses[0]!;
+    const window = (previous?: BacktestReport) => verdicts(latest, previous?.houses[0]).find((v) => v.question === 'window');
+    expect(window()).toMatchObject({ status: 'once', before: 'none' });
+    expect(window(report(T0, { hl: 0.39 }))).toMatchObject({ status: 'once', before: [3] });
+    const older = report(T0);
+    older.houses[0]!.horizons[0]!.sales.pop();
+    expect(window(older)).toMatchObject({ status: 'once', before: 'unscored' });
+    expect(window(report(T0, { hl: 0.35 }))).toMatchObject({ status: 'change', before: [] });
   });
 
   it('flags trends that continue and moves that explain risk', () => {
@@ -121,25 +146,73 @@ describe('backtest reports', () => {
     expect(loaded.map((r) => r.generatedAt)).toEqual([T0 + 21 * DAY, T0 + 14 * DAY, T0 + 7 * DAY]);
   });
 
-  it('renders a page with findings, history and tables', () => {
-    const html = renderHtml([report(T0 + 7 * DAY, { hl: 0.3 }), report(T0, { hl: 0.35 })]);
+  const older = report(T0, { hl: 0.35 });
+
+  it('renders a verdict per question, the reason, and the numbers', () => {
+    const html = renderHtml([report(T0 + 7 * DAY, { hl: 0.3 }), older]);
     expect(html).toContain('<title>Forecast backtest</title>');
-    expect(html).toContain('rp-alliance');
-    expect(html).toMatch(/half-life 4d.*beat/);
-    expect(html).toContain('Run history');
+    expect(html).toContain('<strong>Ready to change:</strong> how past sales are averaged (Alliance).');
+    expect(html).toMatch(/An average where recent days count more \(half-life 4 days\)<\/strong> misses by 25% less than today/);
+    expect(html).toContain('It won in the run before too');
+    expect(html).toContain('<code>half-life 4d</code>'); // the log's and the JSON's name for it
     expect(html).toContain(`href="backtest.json?date=${new Date(T0 * 1000).toISOString().slice(0, 10)}"`);
-    expect(html).not.toContain('New days');
-    const split = renderHtml([withFresh(report(T0 + 7 * DAY, { hl: 0.3 }), { hl: 0.32, cutoffs: 7 }), report(T0, { hl: 0.35 })]);
-    expect(split).toContain('5 starting days, 7 new');
-    expect(split).toContain('<th>New days</th>');
-    expect(split).toContain('<td>32%</td>');
+    expect(renderHtml([])).toContain('No backtest has run yet');
+  });
+
+  it('words promising and hopeless candidates', () => {
+    const promising = renderHtml([report(T0 + 7 * DAY, { hl: 0.3 }), report(T0)]);
+    expect(promising).toContain('<strong>Nothing is ready to change.</strong> <strong>Promising, needs another run:</strong> how past sales are averaged (Alliance).');
+    expect(promising).toContain('In the run before, it fell short at 3 days ahead; it has to win twice.');
+    expect(renderHtml([report(T0 + 7 * DAY, { hl: 0.3 })])).toContain('There is no earlier run to back it up yet.');
+    const worse = renderHtml([report(T0 + 7 * DAY, { hl: 0.5 }), report(T0)]);
+    expect(worse).toContain("Nothing beats today's. The closest was an average where recent days count more (half-life 4 days): 25% worse at 3 days.");
+    // Too little history to judge: says so, and shows no verdicts.
+    const thin = renderHtml([report(T0 + 7 * DAY, { cutoffs: 2 })]);
+    expect(thin).toContain('Not enough history to judge yet');
+    expect(thin).not.toContain('The short version');
+  });
+
+  it('shows the new starting days alone', () => {
+    expect(renderHtml([report(T0 + 7 * DAY, { hl: 0.3 }), older])).not.toContain('New days only');
+    const split = renderHtml([withFresh(report(T0 + 7 * DAY, { hl: 0.3 }), { hl: 0.32, cutoffs: 7 }), older]);
+    expect(split).toContain('tested from 5 starting days, 7 new');
+    expect(split).toContain('new days: 20% less ✓');
+    expect(split).toContain('<th>New days only</th>');
+    const oldDays = renderHtml([withFresh(report(T0 + 7 * DAY, { hl: 0.3 }), { hl: 0.4, cutoffs: 7 }), older]);
+    expect(oldDays).toContain('But not on the new days alone, so older days carried the win.');
+    expect(oldDays).toContain('Nothing is ready to change');
     // No new starting day: a dash, not a perfect score.
     const none = withFresh(report(T0 + 7 * DAY), { cutoffs: 0 });
     for (const r of none.houses[0]!.horizons[0]!.fresh!.sales) r.scores.all = { n: 0, typical: 0, mean: 0, bias: 0, gold: 0 };
-    expect(renderHtml([none, report(T0)])).not.toContain('<td>0%</td>');
-    expect(renderHtml([])).toContain('No backtest has run yet');
-    expect(renderHtml([report(T0 + 7 * DAY), report(T0)])).toContain('Nothing beats today');
-    expect(renderHtml([report(T0 + 7 * DAY, { days: 7 }), report(T0)])).toContain('share no horizon');
+    expect(renderHtml([none, older])).not.toContain('<td>0%</td>');
+  });
+
+  it("folds away houses that aren't published", () => {
+    const latest = report(T0 + 7 * DAY);
+    latest.houses.push({ ...latest.houses[0]!, key: 'rp-horde' });
+    const html = renderHtml([latest], { published: (k) => k !== 'rp-horde' });
+    expect(html).toContain('<th>Alliance</th></tr>');
+    expect(html).toContain('<details><summary>Horde</summary>');
+    expect(renderHtml([latest])).toContain('<th>Alliance</th><th>Horde</th>');
+    expect(renderHtml([latest], { published: () => false })).toContain('<th>Alliance</th><th>Horde</th>');
+  });
+
+  it('counts a ruleset\'s Blackwater house as published with its faction house', () => {
+    const house = (key: string) => ({ key, ruleset: 'rp' }) as Parameters<typeof selectPublishHouses>[0][number];
+    const all = ['rp-alliance', 'rp-horde', 'rp-blackwater'].map(house);
+    expect(selectPublishHouses(all, ['rp-alliance']).map((h) => h.key)).toEqual(['rp-alliance', 'rp-blackwater']);
+    expect(selectPublishHouses(all, [])).toHaveLength(3);
+    // A configured house the map lacks brings nothing along.
+    expect(selectPublishHouses(all, ['pvp-alliance'])).toEqual([]);
+    expect(selectPublishHouses(all.slice(1), ['rp-alliance'])).toEqual([]);
+    expect(isPublished('rp-horde', ['rp-alliance'])).toBe(false);
+    expect(isPublished('pvp-blackwater', ['rp-alliance'])).toBe(false);
+  });
+
+  it('puts every method it scores into words', () => {
+    for (const code of [...SALE_METHODS.map((m) => m.label), ...TREND_ESTIMATORS.flatMap((e) => ['', ' raw', ' shrunk', ' policy'].map((v) => e.label + v)), 'no trend (today)', 'value = latest mv', 'value = 72h median', 'value = mean of both']) {
+      expect(methodName(code)).not.toMatch(/shrink|flat|policy|shrunk|raw|mv|\d[dh]\b/);
+    }
   });
 });
 
